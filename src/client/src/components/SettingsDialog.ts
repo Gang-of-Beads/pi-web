@@ -434,7 +434,7 @@ export class SettingsDialog extends LitElement {
         .onSave=${(config: PiWebConfigValues) => this.saveConfig(config)}
         .onSaveMachineConfig=${(config: PiWebConfigValues) => this.saveMachineAccessConfig(config)}
         .onSaveMachineLogging=${(config: PiWebConfigValues) => this.saveMachinePatch(config, "log settings")}
-        .onSaveMachineUpdateCommand=${(config: PiWebConfigValues) => this.saveMachinePatch(config, "the update command")}
+        .onSaveMachineUpdateCommand=${(config: PiWebConfigValues) => this.saveMachinePatch(config, config.autoUpdate === undefined ? "the update command" : "background updates")}
         .reveal=${this.reveal}
         .onRevealed=${() => { this.onRevealed?.(); }}
         ?accessGate=${this.accessGate}

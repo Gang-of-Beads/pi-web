@@ -1,5 +1,6 @@
 import type { TemplateResult } from "lit";
 import { answeredVersionsFrom, piWebOfferFacts, piWebUpdateOffer, updateCommandOf } from "./piWebUpdateOffer.js";
+import { autoUpdateOffered, autoUpdateRuns } from "./autoUpdate.js";
 import { createPiPackageUpdater, type PiPackageUpdater } from "./piPackageUpdater.js";
 import { showPiWebUpdateNotice, showUpdatesOffer, type PiWebLineAction } from "./updateOfferDialog.js";
 import { piPackagesFrom, piWebOnlyOfferMemory, updatesOffer, updatesOfferMemoryFrom, type UpdatesOfferMemory } from "./updatesOffer.js";
@@ -89,6 +90,11 @@ type PopupSave = { readonly kind: "settled" } | { readonly kind: "saving"; reado
 /** One activation's state: one machine, since the plugin is machine-specific. */
 interface UpdatesPluginState {
   readonly checking: Set<string>;
+  /** Machines whose automatic-update switch is being saved. */
+  readonly autoUpdateSaving: Set<string>;
+  /** What was last saved for a machine's switch from this page or the pop-up; its status follows within a read. */
+  readonly autoUpdateSaved: Map<string, { enabled: boolean; at: number }>;
+  readonly autoUpdateFailed: Set<string>;
   readonly updaters: Map<string, PiPackageUpdater>;
   piWebUpdateIntent: PiWebUpdateIntent | undefined;
   /** The machine's pop-up switch for package lines as stored; undefined until `offer.read` answered. */
@@ -139,6 +145,17 @@ function connection(): ConnectionLike | undefined {
   return typeof value === "object" && value !== null ? value : undefined;
 }
 
+/** The page's cached status is at most this old, so a saved switch stands in for it no longer than that. */
+const AUTO_UPDATE_SAVED_STANDS_MS = 60_000;
+
+function savedAutoUpdate(state: UpdatesPluginState, machineId: string, now: number): boolean | undefined {
+  const saved = state.autoUpdateSaved.get(machineId);
+  if (saved === undefined) return undefined;
+  if (now - saved.at <= AUTO_UPDATE_SAVED_STANDS_MS) return saved.enabled;
+  state.autoUpdateSaved.delete(machineId);
+  return undefined;
+}
+
 function pageActions(context: GlobalPanelContext, activation: PluginActivationContext, ui: PluginHostUi | undefined, state: UpdatesPluginState): UpdatesPageActions {
   const machineId = context.machine.id;
   const check = context.checkForPiWebUpdates;
@@ -166,6 +183,26 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
       });
     },
     setUpdateCommand: context.openUpdateCommandSetting,
+    autoUpdateSaving: state.autoUpdateSaving.has(machineId),
+    autoUpdateSaved: savedAutoUpdate(state, machineId, Date.now()),
+    autoUpdateFailed: state.autoUpdateFailed.has(machineId),
+    setAutoUpdate: activation.savePiWebAutoUpdate === undefined ? undefined : (enabled) => {
+      const save = activation.savePiWebAutoUpdate;
+      if (save === undefined || state.autoUpdateSaving.has(machineId)) return;
+      state.autoUpdateSaving.add(machineId);
+      state.autoUpdateFailed.delete(machineId);
+      context.host.requestRender();
+      void save(enabled)
+        .then(() => { state.autoUpdateSaved.set(machineId, { enabled, at: Date.now() }); })
+        .catch((error: unknown) => {
+          console.error("Updates plugin could not save the background update switch", error);
+          state.autoUpdateFailed.add(machineId);
+        })
+        .finally(() => {
+          state.autoUpdateSaving.delete(machineId);
+          context.host.requestRender();
+        });
+    },
     get mobileData(): MobileDataChoice {
       state.mobileData ??= readMobileDataChoice(browserStorage());
       return state.mobileData;
@@ -273,6 +310,7 @@ const OFFER_REREAD_MS = 31_000;
  */
 function offerUpdates(context: PluginActivationContext, state: UpdatesPluginState): () => void {
   const { callOperation, fetchJson, ui } = context;
+  const save = context.savePiWebAutoUpdate;
   if (callOperation === undefined || fetchJson === undefined || ui === undefined) return () => undefined;
   const machineId = machineIdFromRuntimePluginId(context.runtimePluginId);
   const readStatus = (): Promise<unknown> => context.readPiWebStatus?.() ?? fetchJson("api/pi-web/status");
@@ -296,7 +334,7 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
     if (settled()) return;
     const memory = current || state.packagesEnabled === undefined ? read.memory : { ...read.memory, packagesEnabled: state.packagesEnabled };
     const facts = piWebOfferFacts(status);
-    const piWeb = piWebUpdateOffer({ running: facts.running, release: facts.release, answeredVersions: memory.answeredVersions });
+    const piWeb = piWebUpdateOffer({ running: facts.running, release: facts.release, answeredVersions: memory.answeredVersions, automatic: autoUpdateRuns(status, Date.now()) });
     const piPackages = piPackagesFrom(status);
     const verdict = updatesOffer({ piWeb, piPackages, memory, now: Date.now() });
     if (verdict.kind !== "offer") {
@@ -325,6 +363,10 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
       },
       notify: (message, kind) => { showPiWebUpdateNotice(context.html, ui, message, kind); },
       now: Date.now,
+      setAutoUpdate: autoUpdateOffered(status) && save !== undefined ? (enabled) => save(enabled).then(() => {
+        state.autoUpdateSaved.set(machineId, { enabled, at: Date.now() });
+        state.rerenderPage?.();
+      }) : undefined,
     });
   };
 
@@ -366,7 +408,7 @@ const plugin: PiWebPlugin = {
   name: "Updates",
   activate: (context) => {
     const { html, svg } = context;
-    const state: UpdatesPluginState = { checking: new Set(), updaters: new Map(), piWebUpdateIntent: undefined, packagesEnabled: undefined, popupSave: { kind: "settled" }, popupWrites: 0, rerenderPage: undefined, considerOffer: undefined, mobileData: undefined };
+    const state: UpdatesPluginState = { checking: new Set(), autoUpdateSaving: new Set(), autoUpdateSaved: new Map(), autoUpdateFailed: new Set(), updaters: new Map(), piWebUpdateIntent: undefined, packagesEnabled: undefined, popupSave: { kind: "settled" }, popupWrites: 0, rerenderPage: undefined, considerOffer: undefined, mobileData: undefined };
     const stopOffering = offerUpdates(context, state);
     const openPage = context.openPage;
     return {

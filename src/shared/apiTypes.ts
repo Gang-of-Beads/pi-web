@@ -255,6 +255,12 @@ export interface PiWebConfigValues {
    * and over the command PI WEB derives from the install method; empty is none.
    */
   updateCommand?: string;
+  /**
+   * Update this machine's PI WEB in the background when a release appears, without asking. Off
+   * unless set. The session daemon is not restarted by it: running sessions go on, on the old
+   * daemon, until the reader restarts it.
+   */
+  autoUpdate?: boolean;
   /** Tiles per row in the Navigate lists, per layout; see PiWebListTilesConfig. */
   listTiles?: PiWebListTilesConfig;
   /**

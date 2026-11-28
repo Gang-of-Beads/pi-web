@@ -136,6 +136,12 @@ export interface PluginActivationContext {
    * `api/pi-web/status` through `fetchJson` there, which answers for the machine serving the page.
    */
   readonly readPiWebStatus?: () => Promise<unknown>;
+  /**
+   * Turn the background update of the machine this registration belongs to on or off (its
+   * `autoUpdate` config). Rejects when the machine could not save it. Absent on hosts older than
+   * the background update.
+   */
+  readonly savePiWebAutoUpdate?: (enabled: boolean) => Promise<void>;
   readonly openPage?: (pageId: QualifiedContributionId) => void;
   /**
    * Host utilities a plugin surface needs but must not reimplement: the same

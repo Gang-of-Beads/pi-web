@@ -41,6 +41,7 @@ const app = await buildApp({
   bodyLimit: maxUploadBytes(process.env, config),
   ...(httpsServer === undefined ? {} : { serverFactory: httpsServerFactory(httpsServer) }),
   ...(access === undefined ? {} : { access: { tokens: access.tokens, listenPort: port } }),
+  autoUpdate: true,
 });
 startProcessLogging(app, "web.log");
 await app.listen({ port, host: config.host ?? "127.0.0.1" });

@@ -15,8 +15,8 @@ import { currentNativeServiceBackendKind, startDetachedCommand, termuxLoginShell
  * installer script, a custom pipeline), so this route runs the configured
  * `updateCommand` and nothing else, and a machine without one answers with a
  * clear refusal (a git checkout is updated by whoever runs it: pull and restart,
- * docs/install.md). Applying restarts the web process and the session daemon, so
- * the command runs detached: through systemd-run on Linux, since the update
+ * docs/install.md). Applying restarts the web process (and, for a watched update, the session
+ * daemon), so the command runs detached: through systemd-run on Linux, since the update
  * restarts this very process, and as a detached bash child on macOS, which has
  * no systemd-run and whose update command performs the service cutover itself,
  * and on Termux, whose runsv restarts services without killing a detached
@@ -31,6 +31,8 @@ import { currentNativeServiceBackendKind, startDetachedCommand, termuxLoginShell
 export interface SelfUpdateService {
   /** Resolves when the command started detached; throws when there is nothing to run. */
   apply(): Promise<void>;
+  /** Starts a command the status already offered for this installation (the automatic update's), detached as `apply` does. */
+  start(command: string): Promise<void>;
 }
 
 /** The saved command, else the services' one; a config that cannot be read saves none. */
@@ -69,20 +71,24 @@ export function createSelfUpdateService(
   logger: { warn: (obj: unknown, msg: string) => void } | undefined,
   installation: () => Promise<{ state: InstallationRestartState }> = () => installationRestartCheck(),
 ): SelfUpdateService {
+  const start = async (command: string): Promise<void> => {
+    if (supervisedByPiWebRun(process.env)) throw new Error(supervisedUpdateRefusal);
+    const backend = currentNativeServiceBackendKind();
+    if (backend === undefined) throw new Error(`the update command cannot be started detached on ${process.platform}`);
+    const runner = selfUpdateRunners[backend](command);
+    await startDetachedCommand(runner, (error) => {
+      logger?.warn({ err: error }, `${runner.launcher} failed to start command self-update`);
+      return new Error(`the update command could not be started: ${error.message}`);
+    });
+  };
   return {
     async apply() {
       const declared = updateCommand();
       if (declared === undefined) throw new Error("no update command configured (set updateCommand in Settings)");
-      if (supervisedByPiWebRun(process.env)) throw new Error(supervisedUpdateRefusal);
-      const backend = currentNativeServiceBackendKind();
-      if (backend === undefined) throw new Error(`the update command cannot be started detached on ${process.platform}`);
-      if (declared.source === "environment" && !declaredUpdateOffered(declared, (await installation()).state)) throw new Error(inheritedUpdateRefusal);
-      const runner = selfUpdateRunners[backend](declared.command);
-      await startDetachedCommand(runner, (error) => {
-        logger?.warn({ err: error }, `${runner.launcher} failed to start command self-update`);
-        return new Error(`the update command could not be started: ${error.message}`);
-      });
+      if (declared.source === "environment" && !supervisedByPiWebRun(process.env) && currentNativeServiceBackendKind() !== undefined && !declaredUpdateOffered(declared, (await installation()).state)) throw new Error(inheritedUpdateRefusal);
+      await start(declared.command);
     },
+    start,
   };
 }
 

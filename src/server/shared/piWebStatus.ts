@@ -97,6 +97,8 @@ export interface PiWebStatusOptions {
   nixProfile?: () => Promise<NixProfileElements | undefined>;
   /** The web process's pi package update check, already read: this module asks no registry for packages. */
   piPackages?: PiPackageUpdates;
+  /** The background update's last attempt, already read by the web process. */
+  autoUpdateAttempt?: { version: string; at: string };
   /** The service this web/API process runs as; the session daemon reports its own. */
   webOwnService?: () => Promise<PiWebOwnService>;
 }
@@ -222,6 +224,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
     components,
     release,
     commands,
+    autoUpdate: { enabled: autoUpdateEnabled(options.loadConfig ?? loadPiWebConfig), ...(options.autoUpdateAttempt === undefined ? {} : { attempted: options.autoUpdateAttempt }) },
     messages,
     ...(options.piPackages === undefined ? {} : { piPackages: options.piPackages }),
   };
@@ -520,6 +523,7 @@ async function commandsFor(components: PiWebStatusResponse["components"], ownSer
   const restartSessiond = serviceCommands.restartSessiond ?? cliCommands.restart;
   const status = serviceCommands.status ?? cliCommands.status;
   const update = browserUpdatesRefused() ? undefined : declaredUpdate ?? await updateCommandFor(installation, restart, options);
+  const autoUpdate = browserUpdatesRefused() ? undefined : await autoUpdateCommandFor(installation, declaredUpdate, restartWeb, options);
 
   return {
     commands: {
@@ -528,9 +532,33 @@ async function commandsFor(components: PiWebStatusResponse["components"], ownSer
       ...(restartWeb === undefined ? {} : { restartWeb }),
       ...(restartSessiond === undefined ? {} : { restartSessiond }),
       ...(status === undefined ? {} : { status }),
+      ...(autoUpdate === undefined ? {} : { autoUpdate }),
     },
     ...(scope === undefined ? {} : { restartStates: scope.states }),
   };
+}
+
+/** Set for an update command the automatic update runs, so a deployment's own command can tell and keep the session daemon running. */
+export const PI_WEB_AUTO_UPDATE_ENV = "PI_WEB_AUTO_UPDATE";
+
+/**
+ * What an automatic update runs (owner, 2026-11-28). An npm install updates fully by itself: the new
+ * package, then a restart of the web process only, so the sessions on the daemon go on and the
+ * reader restarts the daemon when it suits. A deployment that declared its own update command (a
+ * nix flake) runs that command, told through the environment that nobody is watching; what it
+ * restarts is its own to decide. Every other installation has no unattended update.
+ */
+async function autoUpdateCommandFor(
+  installation: PiWebInstallationInfo | undefined,
+  declaredUpdate: string | undefined,
+  restartWeb: string | undefined,
+  options: Parameters<typeof updateCommandFor>[2],
+): Promise<string | undefined> {
+  /** Without a web service of this PI WEB's own nothing here may update unattended: a second PI WEB sharing the config (a dev stack) would run the first one's command, every day, and never get newer. */
+  if (restartWeb === undefined) return undefined;
+  if (declaredUpdate !== undefined) return `export ${PI_WEB_AUTO_UPDATE_ENV}=1; ${declaredUpdate}`;
+  if (installation?.kind !== "npm-global") return undefined;
+  return updateCommandFor(installation, restartWeb, options);
 }
 
 type OwnServices = Readonly<Record<PiWebServiceComponent, PiWebOwnService | undefined>>;
@@ -764,6 +792,15 @@ async function isGitCheckoutWithUpstream(path: string): Promise<boolean> {
 }
 
 /** The saved update command; a config that cannot be read saves none, and the status still answers. */
+/** Off when the config cannot be read: an update nobody asked for is the worse mistake. */
+function autoUpdateEnabled(loadConfig: () => LoadedPiWebConfig): boolean {
+  try {
+    return loadConfig().config.autoUpdate === true;
+  } catch {
+    return false;
+  }
+}
+
 function savedUpdateCommand(loadConfig: () => LoadedPiWebConfig): string | undefined {
   try {
     return loadConfig().config.updateCommand;

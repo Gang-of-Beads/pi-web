@@ -231,7 +231,7 @@ export function resolveEffectivePiWebConfig(loaded: LoadedPiWebConfig, options: 
  */
 const SAVED_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "host", "port", "allowedHosts", "shortcuts", "plugins", "pathAccess", "uploads", "maxUploadBytes",
-  "logging", "listTiles", "askUser", "respectProjectTrust", "environmentFacts", "piBuiltInExtensions", "agent", "updateCommand",
+  "logging", "listTiles", "askUser", "respectProjectTrust", "environmentFacts", "piBuiltInExtensions", "agent", "updateCommand", "autoUpdate",
 ]);
 
 export function savePiWebConfig(config: PiWebConfig, options: LoadOptions = {}, serverSettingsUpdates?: PiWebServerSettingsUpdates): LoadedPiWebConfig {
@@ -343,6 +343,7 @@ function piWebConfigRecord(config: PiWebConfig): Record<string, unknown> {
     ...(config.agent !== undefined ? { agent: config.agent } : {}),
     ...(config.listTiles !== undefined ? { listTiles: config.listTiles } : {}),
     ...(config.updateCommand !== undefined ? { updateCommand: config.updateCommand } : {}),
+    ...(config.autoUpdate !== undefined ? { autoUpdate: config.autoUpdate } : {}),
   };
 }
 
@@ -368,6 +369,7 @@ export function parsePiWebConfig(value: Record<string, unknown>, path: string, a
     ...(value["extensionDialogsTimeoutMs"] !== undefined ? { extensionDialogsTimeoutMs: parseExtensionDialogsTimeoutMs(value["extensionDialogsTimeoutMs"], path) } : {}),
     ...(value["agent"] !== undefined ? { agent: parseAgentConfig(value["agent"], path, agentPathHost) } : {}),
     ...(value["updateCommand"] !== undefined ? { updateCommand: parseUpdateCommand(value["updateCommand"], path) } : {}),
+    ...(value["autoUpdate"] !== undefined ? { autoUpdate: parseAutoUpdate(value["autoUpdate"], path) } : {}),
   };
 }
 
@@ -411,6 +413,11 @@ function parseTlsConfig(value: unknown, path: string): PiWebTlsConfig {
 function parseTlsPath(value: unknown, key: string, path: string): string {
   if (typeof value !== "string" || value === "") throw new PiWebConfigError(`PI WEB config ${key} must be a non-empty file path: ${path}`);
   if (!isAbsolute(value) && !isHomePath(value, "current")) throw new PiWebConfigError(`PI WEB config ${key} must be an absolute or ~/ path: ${path}`);
+  return value;
+}
+
+function parseAutoUpdate(value: unknown, path: string): boolean {
+  if (typeof value !== "boolean") throw new PiWebConfigError(`PI WEB config autoUpdate must be true or false: ${path}`);
   return value;
 }
 

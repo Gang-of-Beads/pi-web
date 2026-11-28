@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 function fakeService(onApply: () => void | Promise<void>): SelfUpdateService {
-  return { apply: () => Promise.resolve(onApply()) };
+  return { apply: () => Promise.resolve(onApply()), start: () => Promise.resolve() };
 }
 
 describe("self-update routes", () => {
