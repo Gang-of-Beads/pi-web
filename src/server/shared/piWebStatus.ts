@@ -97,6 +97,8 @@ export interface PiWebStatusOptions {
   nixProfile?: () => Promise<NixProfileElements | undefined>;
   /** The web process's pi package update check, already read: this module asks no registry for packages. */
   piPackages?: PiPackageUpdates;
+  /** The background update's last attempt, already read by the web process. */
+  autoUpdateAttempt?: { version: string; at: string };
   /** The service this web/API process runs as; the session daemon reports its own. */
   webOwnService?: () => Promise<PiWebOwnService>;
 }
@@ -222,7 +224,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
     components,
     release,
     commands,
-    autoUpdate: { enabled: autoUpdateEnabled(options.loadConfig ?? loadPiWebConfig) },
+    autoUpdate: { enabled: autoUpdateEnabled(options.loadConfig ?? loadPiWebConfig), ...(options.autoUpdateAttempt === undefined ? {} : { attempted: options.autoUpdateAttempt }) },
     messages,
     ...(options.piPackages === undefined ? {} : { piPackages: options.piPackages }),
   };
@@ -552,8 +554,10 @@ async function autoUpdateCommandFor(
   restartWeb: string | undefined,
   options: Parameters<typeof updateCommandFor>[2],
 ): Promise<string | undefined> {
+  /** Without a web service of this PI WEB's own nothing here may update unattended: a second PI WEB sharing the config (a dev stack) would run the first one's command, every day, and never get newer. */
+  if (restartWeb === undefined) return undefined;
   if (declaredUpdate !== undefined) return `export ${PI_WEB_AUTO_UPDATE_ENV}=1; ${declaredUpdate}`;
-  if (installation?.kind !== "npm-global" || installation.manager !== undefined) return undefined;
+  if (installation?.kind !== "npm-global") return undefined;
   return updateCommandFor(installation, restartWeb, options);
 }
 

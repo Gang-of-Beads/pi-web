@@ -7,7 +7,7 @@ import { notFoundAnswer, type NotFoundAnswer } from "./notFoundAnswer.js";
 import fastifyCompress from "@fastify/compress";
 import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
-import { DEFAULT_MAX_UPLOAD_BYTES, piWebDataDir } from "../../config.js";
+import { DEFAULT_MAX_UPLOAD_BYTES, loadPiWebConfig, piWebDataDir } from "../../config.js";
 import { folderPresenceAsync } from "../shared/folderPresence.js";
 import { ProjectStore } from "../shared/storage/projectStore.js";
 import { ProjectFolderError, ProjectService } from "../shared/projects/projectService.js";
@@ -58,7 +58,7 @@ import {
 import { registerFleetRoutes } from "./updates/fleetRoutes.js";
 import { createRestartService, registerRestartRoutes } from "./updates/restartRoutes.js";
 import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/selfUpdateRoutes.js";
-import { createAutoUpdater } from "./updates/autoUpdate.js";
+import { autoUpdateAttemptFile, createAutoUpdater, readAutoUpdateAttempt } from "./updates/autoUpdate.js";
 import { currentNativeServiceBackendKind } from "./updates/detachedCommand.js";
 import { registerMachineProxyRoutes } from "./machines/machineProxyRoutes.js";
 import { registerPluginBackendProxyRoutes } from "./plugins/pluginBackendProxyRoutes.js";
@@ -94,8 +94,8 @@ export interface AppDependencies {
   sessionPins?: SessionPinStore;
   machineAccess?: MachineAccessStore;
   piWebStatusCache?: PiWebStatusCache;
-  /** False keeps the automatic update's timers out of an app built for a test. */
-  autoUpdate?: false;
+  /** The server entry turns the background update on; an app built for a test has none. */
+  autoUpdate?: true;
   config?: PiWebConfigService;
   clientDist?: string | false;
   logger?: FastifyServerOptions["logger"];
@@ -412,10 +412,12 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
         app.log.warn({ err: error }, "Could not read this machine's pi packages for the update check");
         return undefined;
       });
+      const autoUpdateAttempt = await readAutoUpdateAttempt(autoUpdateAttemptFile());
       return getPiWebStatus(sessionDaemon, {
         forceReleaseCheck: force,
         ...(profile === undefined ? {} : { activeAgentProfile: profile }),
         ...(piPackages === undefined ? {} : { piPackages }),
+        ...(autoUpdateAttempt === undefined ? {} : { autoUpdateAttempt }),
       });
     },
     { onError: (error) => { app.log.warn({ err: error }, "failed to refresh PI WEB status cache"); } },
@@ -594,12 +596,20 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   const restartService = createRestartService(app.log, installation);
   const selfUpdateService = createSelfUpdateService(app.log, installation);
   registerSelfUpdateRoutes(app, { selfUpdate: selfUpdateService });
-  if (deps.autoUpdate !== false) {
+  if (deps.autoUpdate === true) {
+    const attemptFile = autoUpdateAttemptFile();
     const autoUpdater = createAutoUpdater({
-      status: () => piWebStatusCache.refresh({ force: true }),
+      enabled: () => {
+        try {
+          return loadPiWebConfig().config.autoUpdate === true;
+        } catch {
+          return false;
+        }
+      },
+      status: () => piWebStatusCache.refresh(),
       start: (command) => selfUpdateService.start(command),
       backend: currentNativeServiceBackendKind,
-      attemptFile: join(piWebDataDir(), "auto-update.json"),
+      attemptFile,
       log: app.log,
     });
     app.addHook("onClose", (_instance, done) => { autoUpdater.stop(); done(); });

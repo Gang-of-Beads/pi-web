@@ -15,8 +15,8 @@ import { currentNativeServiceBackendKind, startDetachedCommand, termuxLoginShell
  * installer script, a custom pipeline), so this route runs the configured
  * `updateCommand` and nothing else, and a machine without one answers with a
  * clear refusal (a git checkout is updated by whoever runs it: pull and restart,
- * docs/install.md). Applying restarts the web process and the session daemon, so
- * the command runs detached: through systemd-run on Linux, since the update
+ * docs/install.md). Applying restarts the web process (and, for a watched update, the session
+ * daemon), so the command runs detached: through systemd-run on Linux, since the update
  * restarts this very process, and as a detached bash child on macOS, which has
  * no systemd-run and whose update command performs the service cutover itself,
  * and on Termux, whose runsv restarts services without killing a detached

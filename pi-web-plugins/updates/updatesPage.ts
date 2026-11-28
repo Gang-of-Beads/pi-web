@@ -1,5 +1,5 @@
 import { SERVICE_RESTART_NOTES, type PiWebComponentStatus, type PiWebInstallationInfo, type PiWebPackageManager, type PiWebReleaseStatus, type PiWebStatusMessage, type PiWebStatusResponse, type PiWebStatusSeverity, type PluginListAction, type PluginListModel, type PluginListRow, type PluginListTone } from "@gang-of-beads/pi-web/plugin-api";
-import { AUTO_UPDATE_WORDS, autoUpdateState } from "./autoUpdate.js";
+import { AUTO_UPDATE_WORDS, autoUpdateStalled, autoUpdateState } from "./autoUpdate.js";
 import { MOBILE_DATA_LABEL, MOBILE_DATA_WORDS, updateGate, type MobileDataChoice } from "./mobileData.js";
 import { formatVersion, installationLabel } from "./updatesLogic.js";
 import { piPackagesGroup, type PiPackageGroupActions } from "./piPackageRows.js";
@@ -36,12 +36,17 @@ export interface UpdatesPageActions {
   readonly setAutoUpdate?: ((enabled: boolean) => void) | undefined;
   /** A save of the switch is in flight. */
   readonly autoUpdateSaving?: boolean;
+  /** What the reader last saved here, shown until the machine's status says the same. */
+  readonly autoUpdateSaved?: boolean | undefined;
+  /** The last save of the switch failed. */
+  readonly autoUpdateFailed?: boolean;
 }
 
 /** The automatic update's row and its key; no row for a machine whose PI WEB is older than the switch. */
 function autoUpdateRow(status: PiWebStatusResponse, actions: UpdatesPageActions): { rows: PluginListRow[]; actions: PluginListAction[] } {
-  const state = autoUpdateState(status);
-  if (state === "unknown") return { rows: [], actions: [] };
+  const read = autoUpdateState(status);
+  if (read === "unknown") return { rows: [], actions: [] };
+  const state = read === "unavailable" || actions.autoUpdateSaved === undefined ? read : actions.autoUpdateSaved ? "on" : "off";
   const set = actions.setAutoUpdate;
   const key: PluginListAction[] = set === undefined || state === "unavailable" ? [] : [{
     id: "auto-update",
@@ -49,7 +54,11 @@ function autoUpdateRow(status: PiWebStatusResponse, actions: UpdatesPageActions)
     disabled: actions.autoUpdateSaving === true,
     run: () => { set(state !== "on"); },
   }];
-  return { rows: [{ id: "automatic", title: "Background updates", ...AUTO_UPDATE_WORDS[state] }], actions: key };
+  const words = state === "on" && autoUpdateStalled(status, Date.now())
+    ? { value: "On", detail: `The background update to ${status.release.latestVersion ?? "the newest release"} did not install. It is tried again once a day; Update below runs it where you can follow it.` }
+    : AUTO_UPDATE_WORDS[state];
+  const said = actions.autoUpdateFailed === true ? { ...words, detail: `Could not save this. ${words.detail}` } : words;
+  return { rows: [{ id: "automatic", title: "Background updates", ...said }], actions: key };
 }
 
 export type ClockTime = (iso: string) => string | undefined;

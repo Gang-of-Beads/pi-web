@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { piWebDataDir } from "../../../config.js";
 import type { PiWebStatusResponse } from "../../../shared/apiTypes.js";
 import type { NativeServiceBackendKind } from "../../../nativeServices/servicePlan.js";
 
@@ -46,20 +47,32 @@ export function autoUpdateDecision(facts: AutoUpdateFacts): AutoUpdateDecision {
   if (facts.command === undefined) return "no-command";
   if (!facts.unmetered) return "mobile-data";
   const attempted = facts.lastAttempt;
-  if (attempted?.version === facts.latestVersion && facts.nowMs - Date.parse(attempted.at) < AUTO_UPDATE_RETRY_MS) return "tried";
+  /** A stamp from the future (a clock since corrected) is no attempt, or it would hold the version back until the clock caught up. */
+  const age = attempted === undefined ? Number.NaN : facts.nowMs - Date.parse(attempted.at);
+  if (attempted?.version === facts.latestVersion && age >= 0 && age < AUTO_UPDATE_RETRY_MS) return "tried";
   return "update";
 }
 
 type Interfaces = ReturnType<typeof networkInterfaces>;
 
 /**
- * Whether a download here is not on a phone's mobile data. Only Termux is a phone (owner): there a
- * Wi-Fi interface with an address means Wi-Fi carries the traffic, since Android prefers it, and
- * without one the update waits. Every other machine has no mobile data to spare.
+ * Whether a download here is not on a phone's mobile data. Only Termux is a phone (owner): there
+ * `wlan0` with a routable address means Wi-Fi carries the traffic, since Android prefers it, and
+ * without one the update waits. Other `wlan` interfaces are the phone's own hotspot. Interfaces that
+ * cannot be read are not Wi-Fi: waiting is the mistake that costs nothing. Every other machine has
+ * no mobile data to spare.
  */
-export function unmeteredNetwork(backend: NativeServiceBackendKind | undefined, interfaces: Interfaces): boolean {
+export function unmeteredNetwork(backend: NativeServiceBackendKind | undefined, interfaces: () => Interfaces): boolean {
   if (backend !== "termux") return true;
-  return Object.entries(interfaces).some(([name, addresses]) => name.startsWith("wlan") && (addresses ?? []).some((address) => !address.internal));
+  try {
+    return (interfaces()["wlan0"] ?? []).some((address) => !address.internal && !address.address.toLowerCase().startsWith("fe80:"));
+  } catch {
+    return false;
+  }
+}
+
+export function autoUpdateAttemptFile(): string {
+  return join(piWebDataDir(), "auto-update.json");
 }
 
 export async function readAutoUpdateAttempt(file: string): Promise<AutoUpdateAttempt | undefined> {
@@ -75,6 +88,8 @@ export async function readAutoUpdateAttempt(file: string): Promise<AutoUpdateAtt
 }
 
 export interface AutoUpdaterDeps {
+  /** The reader's switch, read before anything is asked of the registry or the daemon: off costs nothing. */
+  readonly enabled: () => boolean;
   readonly status: () => Promise<PiWebStatusResponse>;
   /** Starts the command detached; rejects when it could not be started. */
   readonly start: (command: string) => Promise<void>;
@@ -96,6 +111,7 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): AutoUpdater {
   let checking: Promise<AutoUpdateDecision> | undefined;
 
   const decide = async (): Promise<AutoUpdateDecision> => {
+    if (!deps.enabled()) return "off";
     const status = await deps.status();
     const latestVersion = status.release.latestVersion;
     const command = status.commands.autoUpdate;
@@ -104,7 +120,7 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): AutoUpdater {
       latestVersion,
       updateAvailable: status.release.updateAvailable,
       command,
-      unmetered: unmeteredNetwork(deps.backend(), (deps.interfaces ?? networkInterfaces)()),
+      unmetered: unmeteredNetwork(deps.backend(), deps.interfaces ?? networkInterfaces),
       lastAttempt: await readAutoUpdateAttempt(deps.attemptFile),
       nowMs: now(),
     });

@@ -2434,7 +2434,12 @@ function parsePiWebReleaseStatus(value: unknown): PiWebReleaseStatus {
 
 /** Read leniently: a status from another machine's PI WEB may not carry it, or may carry a later shape. */
 function lenientAutoUpdateStatus(value: unknown): PiWebStatusResponse["autoUpdate"] {
-  return isRecord(value) && typeof value["enabled"] === "boolean" ? { enabled: value["enabled"] } : undefined;
+  if (!isRecord(value) || typeof value["enabled"] !== "boolean") return undefined;
+  const attempted = value["attempted"];
+  return {
+    enabled: value["enabled"],
+    ...(isRecord(attempted) && typeof attempted["version"] === "string" && typeof attempted["at"] === "string" ? { attempted: { version: attempted["version"], at: attempted["at"] } } : {}),
+  };
 }
 
 function parsePiWebCommands(value: unknown): PiWebStatusResponse["commands"] {

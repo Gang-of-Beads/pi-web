@@ -56,7 +56,7 @@ const OFFER_STYLES = `
   .pi-update-offer > footer { display: grid; gap: var(--pi-space-4); padding: var(--pi-space-5) var(--pi-space-6) var(--pi-space-6); border-top: 1px solid var(--pi-border); }
   .pi-update-offer .later { display: grid; grid-template-columns: auto 1fr 1fr 1fr; align-items: center; gap: var(--pi-space-3); }
   .pi-update-offer .automatic { display: flex; align-items: center; gap: var(--pi-space-4); min-height: var(--pi-control-height); color: var(--pi-muted); font-size: var(--pi-text-sm); }
-  .pi-update-offer .automatic .why { color: var(--pi-danger); font-style: normal; }
+  .pi-update-offer > footer > .why { color: var(--pi-danger); font-size: var(--pi-text-xs); }
   .pi-update-offer .later > span { margin-inline-end: var(--pi-space-2); color: var(--pi-muted); font-size: var(--pi-text-xs); }
   .pi-update-notice { display: grid; gap: var(--pi-space-5); padding: var(--pi-space-6); color: var(--pi-text); }
   .pi-update-notice p { margin: 0; color: var(--pi-muted); }
@@ -245,13 +245,17 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
   };
 
   /** The reader's tick stands while it saves; a save that failed unticks it and says so. */
-  let automatic: "off" | "saving" | "on" | "failed" = "off";
+  const automatic: { saved: boolean; wanted: boolean | undefined; failed: boolean } = { saved: false, wanted: undefined, failed: false };
   const setAutomatic = (enabled: boolean): void => {
     const save = ports.setAutoUpdate;
-    if (save === undefined) return;
-    automatic = "saving";
+    if (save === undefined || automatic.wanted !== undefined) return;
+    automatic.wanted = enabled;
+    automatic.failed = false;
     draw();
-    save(enabled).then(() => { automatic = enabled ? "on" : "off"; }, () => { automatic = "failed"; }).finally(draw);
+    save(enabled).then(() => { automatic.saved = enabled; }, () => { automatic.failed = true; }).finally(() => {
+      automatic.wanted = undefined;
+      draw();
+    });
   };
   const draw = (): void => {
     const updatable = (updater === undefined ? 0 : lines.packages.filter((update) => updater.outcome(update)?.kind !== "updated").length) + (piWebAction?.kind === "update" ? 1 : 0);
@@ -270,9 +274,10 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
         <button type="button" class="quiet wide" @click=${() => { leave({ kind: "dont-remind" }); }}>Don't remind me about these versions</button>
         ${ports.setAutoUpdate === undefined || lines.piWeb === undefined ? null : html`
           <label class="automatic">
-            <input type="checkbox" .checked=${automatic === "on" || automatic === "saving"} ?disabled=${automatic === "saving"} @change=${(event: Event) => { if (event.target instanceof HTMLInputElement) setAutomatic(event.target.checked); }} />
-            <span>Update PI WEB in the background from now on, without asking${automatic === "failed" ? html` <em class="why">Could not save this.</em>` : null}</span>
-          </label>`}
+            <input type="checkbox" .checked=${automatic.wanted ?? automatic.saved} aria-disabled=${automatic.wanted === undefined ? "false" : "true"} @change=${(event: Event) => { if (event.target instanceof HTMLInputElement) setAutomatic(event.target.checked); }} />
+            <span>Update PI WEB in the background from now on, without asking</span>
+          </label>
+          ${automatic.failed ? html`<div class="why" role="alert">Could not save this; it is still ${automatic.saved ? "on" : "off"}.</div>` : null}`}
       </footer>
     `, container);
   };

@@ -321,6 +321,11 @@ export interface PiWebVersionResponse {
 export interface PiWebAutoUpdateStatus {
     /** The reader's switch (`autoUpdate` in the machine's config). */
     enabled: boolean;
+    /** The last version a background update was started for, and when: one that is still not installed did not work. */
+    attempted?: {
+        version: string;
+        at: string;
+    };
 }
 export interface PiWebStatusResponse extends PiWebVersionResponse {
     release: PiWebReleaseStatus;
