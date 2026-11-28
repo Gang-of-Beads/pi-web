@@ -3,7 +3,7 @@ import { sessionActivityLabel } from "./sessionActivityLabel.js";
 import { EMPTY_HOST_CONTRIBUTIONS, type HostContributions } from "./hostContributions.js";
 import { takeUnfiledWarnings } from "./warningFiling.js";
 import { dirname, join } from "node:path";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import {
@@ -4548,14 +4548,16 @@ export class PiSessionService implements SessionRouteService {
         ...(result.fullOutputPath === undefined ? {} : { fullOutputPath: result.fullOutputPath }),
         ...(result.fullOutputError === undefined ? {} : { fullOutputError: result.fullOutputError }),
       });
-      this.recordWorkEnded(session.sessionId, beforeShellEnd);
+      this.recordWorkEnded(session, beforeShellEnd);
       this.publishActivityForEvent(session, { type: "bash_execution_end" });
       this.publishActivity(session, "bash complete", result.exitCode === 0 ? "idle" : "error", command);
       this.publishStatus(session);
     }).catch((error: unknown) => {
       this.shellStartedAt.delete(session.sessionId);
       const message = error instanceof Error ? error.message : String(error);
+      const beforeShellEnd = this.events.currentSeq(session.sessionId);
       this.events.publish(session.sessionId, { type: "shell.end", output: message, isError: true });
+      this.recordWorkEnded(session, beforeShellEnd);
       this.events.publish(session.sessionId, { type: "session.error", message });
       this.publishActivityForEvent(session, { type: "bash_execution_end" });
       this.publishActivity(session, "bash failed", "error", message);
@@ -5681,6 +5683,8 @@ export class PiSessionService implements SessionRouteService {
 
   /** A run still open when its session closes, or the daemon shuts down, is cut off: stopped when the reader's Stop or `/new` cut it, interrupted otherwise. */
   private cutOpenRun(session: PiAgentSession): void {
+    /** A run cut by its session closing ends with no frame of its own; a page behind the stream as it stands pressed Stop for that run. */
+    if (this.openRuns.has(session.sessionId)) this.workEndedAt.set(session.sessionId, { seq: this.events.currentSeq(session.sessionId), epoch: this.events.currentEpoch(session.sessionId) });
     this.endRun(session, cutRunEnding(this.openRuns.get(session.sessionId)?.cutByReader === true));
   }
 
@@ -5712,20 +5716,32 @@ export class PiSessionService implements SessionRouteService {
    */
   /**
    * Write, into each session a previous daemon left mid-run, the row that says so
-   * (`RUN_INTERRUPTED_CUSTOM_TYPE`). Called once at start, before any session is open, so the file
-   * has no other writer. A session with no file yet had nothing a reader would look for; one that
-   * cannot be written is logged and left, since the list still marks it.
+   * (`RUN_INTERRUPTED_CUSTOM_TYPE`). The caller runs this at start before anything opens a session
+   * (the waiting inboxes are resumed after it): a runtime that had the file open would append its
+   * next message beside the row, on another branch, and the row would never be drawn.
+   *
+   * Opening a transcript parses all of it, before the daemon listens, so a very large one is left
+   * without the row; the list still marks it. A session whose last entry is already the row gets no
+   * second one. The file's modified time is put back, so a restart does not move every interrupted
+   * session to the top of the lists as "just now".
    */
   async recordRunsInterruptedByRestart(runs: readonly { sessionId: string; cwd: string }[]): Promise<string[]> {
     const written: string[] = [];
     for (const run of runs) {
       try {
-        const entry = await this.sessionManager.findSession(run.cwd, run.sessionId);
-        if (entry === undefined) continue;
-        const manager = this.sessionManager.open(entry.path);
-        if (manager.appendCustomEntry === undefined) continue;
+        const file = await this.sessionManager.resolveSessionFile(run.cwd, run.sessionId);
+        if (file === undefined) continue;
+        const before = await stat(file.path);
+        if (before.size > RUN_INTERRUPTED_ROW_MAX_FILE_BYTES) {
+          console.warn(`[session ${run.sessionId}] a restart interrupted its run; its transcript is too large to open at start, so no row was written`);
+          continue;
+        }
+        const manager = this.sessionManager.open(file.path);
+        const last = manager.getBranch().at(-1);
+        if (manager.appendCustomEntry === undefined || (isRecord(last) && last["type"] === "custom" && last["customType"] === RUN_INTERRUPTED_CUSTOM_TYPE)) continue;
         /** The record's own time is when the run began. When it stopped is not known; this start of the next daemon is the first moment it is known to have. */
         manager.appendCustomEntry(RUN_INTERRUPTED_CUSTOM_TYPE, { by: "restart", at: new Date(this.now()).toISOString() });
+        await utimes(file.path, before.atime, before.mtime);
         written.push(run.sessionId);
       } catch (error: unknown) {
         console.warn(`[session ${run.sessionId}] could not record that a restart interrupted its run: ${error instanceof Error ? error.message : String(error)}`);
@@ -6785,7 +6801,14 @@ export class PiSessionService implements SessionRouteService {
    * ended for a page (`stopTurn.ts`). With none published, a page level with `before` has seen all
    * there is to see of it.
    */
-  private recordWorkEnded(sessionId: string, before: number): void {
+  private recordWorkEnded(session: PiAgentSession, before: number): void {
+    /**
+     * Only when nothing else goes on: a `!` command can end inside a run and a run can settle while
+     * a `!` command runs, and a compaction before a run's first reply is that run's. A Stop for
+     * what still goes on must not be read as one for what just ended; unrecorded, it is taken as before.
+     */
+    if (session.isStreaming || session.isCompacting || session.isBashRunning) return;
+    const sessionId = session.sessionId;
     const published = this.events.currentSeq(sessionId) > before;
     this.workEndedAt.set(sessionId, { seq: published ? before + 1 : before, epoch: this.events.currentEpoch(sessionId) });
   }
@@ -6796,7 +6819,7 @@ export class PiSessionService implements SessionRouteService {
     try {
       this.handleRuntimeEventFrames(session, event);
     } finally {
-      if (endsWork) this.recordWorkEnded(session.sessionId, before);
+      if (endsWork) this.recordWorkEnded(session, before);
     }
   }
 
@@ -8453,6 +8476,9 @@ function isStreamingDeltaEvent(event: unknown): boolean {
 }
 
 /** The events that end work a reader's Stop can land in without a reply to carry it. */
+/** Above this a transcript is not opened at start to add the interrupted-run row: opening parses the whole file. */
+const RUN_INTERRUPTED_ROW_MAX_FILE_BYTES = 64 * 1024 * 1024;
+
 const STOP_SETTLING_EVENTS: ReadonlySet<string> = new Set(["agent_end", "auto_retry_end", "compaction_end"]);
 
 /**

@@ -442,7 +442,6 @@ async function createSessionDaemonRuntime() {
     await projectRenames.recover();
     transcriptReader = { list: (cwd) => sessions.listPassive(cwd), messages: (ref, page) => sessions.messagesPassive(ref, page) };
     eventHub.setTranscriptHeadSource((sessionId) => sessions.transcriptHeadFor(sessionId));
-    void sessions.resumeWaitingInboxes().catch((error: unknown) => { app.log.warn({ err: error }, "resuming waiting inboxes failed"); });
     auth.subscribe((change) => { sessions.applyAuthChange(change); });
     const workspaceRemovals = new WorkspaceRemovalService(workspaceProviders, terminals);
     const ownService = ownServiceReader(processOwnServiceProbe(daemonEnvironment));
@@ -641,8 +640,11 @@ async function listenSessionDaemon({ shutdown, archiveStore, sessions }: Session
     );
     await recordInterruptedRuns(leftOverRuns);
     const written = await sessions.recordRunsInterruptedByRestart(leftOverRuns);
-    app.log.info({ sessionIds: written }, "wrote the interruption into the transcripts of the runs the previous session daemon left");
+    if (written.length > 0) app.log.info({ sessionIds: written }, "wrote the interruption into the transcripts of the runs the previous session daemon left");
   }
+  // After the rows are written: resuming an inbox opens its session, and a session opened first
+  // would append its next message beside the row instead of after it.
+  void sessions.resumeWaitingInboxes().catch((error: unknown) => { app.log.warn({ err: error }, "resuming waiting inboxes failed"); });
 
   const portValue = daemonEnvironment["PI_WEB_SESSIOND_PORT"];
   const port = portValue !== undefined && portValue !== "" ? Number(portValue) : undefined;

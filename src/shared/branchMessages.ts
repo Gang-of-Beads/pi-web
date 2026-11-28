@@ -98,9 +98,9 @@ function recordedCompactionFailure(entry: Record<string, unknown>): CompactionFa
  */
 export const RUN_INTERRUPTED_CUSTOM_TYPE = "pi-web.run.interrupted";
 
-/** The row an interrupted run leaves; `at` is when the daemon that was running it was last known to. */
+/** The row an interrupted run leaves; `at` is when the next daemon started, the first moment the run is known to have stopped. */
 export function runInterruptedMessage(at: string | undefined): Record<string, unknown> {
-  return { role: "system", content: "This turn was interrupted: the session daemon restarted while it was running. Send a message to go on.", ...(at === undefined ? {} : { timestamp: at }) };
+  return { role: "system", content: "This turn was interrupted: the session daemon stopped while it was running. Send a message to go on.", ...(at === undefined ? {} : { timestamp: at }) };
 }
 
 function isRunInterruptedEntry(entry: Record<string, unknown>): boolean {
