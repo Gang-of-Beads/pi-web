@@ -7107,6 +7107,7 @@ function createPluginRegistry(dialogHost: PluginDialogHost, readPiWebStatus: (ma
   const registry = new PluginRegistry({
     ui: createPluginHostUi(dialogHost),
     readPiWebStatus,
+    savePiWebAutoUpdate: async (machineId, enabled) => { await configApi.saveConfig({ autoUpdate: enabled }, machineId); },
     openPage,
     fleet,
     fetchJson: (path, init) => request<unknown>(path, (value) => value, {

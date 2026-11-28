@@ -1,6 +1,6 @@
 import type { TemplateResult } from "lit";
 import { answeredVersionsFrom, piWebOfferFacts, piWebUpdateOffer, updateCommandOf } from "./piWebUpdateOffer.js";
-import { autoUpdateOffered, autoUpdateRuns, saveAutoUpdate } from "./autoUpdate.js";
+import { autoUpdateOffered, autoUpdateRuns } from "./autoUpdate.js";
 import { createPiPackageUpdater, type PiPackageUpdater } from "./piPackageUpdater.js";
 import { showPiWebUpdateNotice, showUpdatesOffer, type PiWebLineAction } from "./updateOfferDialog.js";
 import { piPackagesFrom, piWebOnlyOfferMemory, updatesOffer, updatesOfferMemoryFrom, type UpdatesOfferMemory } from "./updatesOffer.js";
@@ -186,13 +186,13 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
     autoUpdateSaving: state.autoUpdateSaving.has(machineId),
     autoUpdateSaved: savedAutoUpdate(state, machineId, Date.now()),
     autoUpdateFailed: state.autoUpdateFailed.has(machineId),
-    setAutoUpdate: activation.fetchJson === undefined ? undefined : (enabled) => {
-      const fetchJson = activation.fetchJson;
-      if (fetchJson === undefined || state.autoUpdateSaving.has(machineId)) return;
+    setAutoUpdate: activation.savePiWebAutoUpdate === undefined ? undefined : (enabled) => {
+      const save = activation.savePiWebAutoUpdate;
+      if (save === undefined || state.autoUpdateSaving.has(machineId)) return;
       state.autoUpdateSaving.add(machineId);
       state.autoUpdateFailed.delete(machineId);
       context.host.requestRender();
-      void saveAutoUpdate(fetchJson, machineId, enabled)
+      void save(enabled)
         .then(() => { state.autoUpdateSaved.set(machineId, { enabled, at: Date.now() }); })
         .catch((error: unknown) => {
           console.error("Updates plugin could not save the background update switch", error);
@@ -310,6 +310,7 @@ const OFFER_REREAD_MS = 31_000;
  */
 function offerUpdates(context: PluginActivationContext, state: UpdatesPluginState): () => void {
   const { callOperation, fetchJson, ui } = context;
+  const save = context.savePiWebAutoUpdate;
   if (callOperation === undefined || fetchJson === undefined || ui === undefined) return () => undefined;
   const machineId = machineIdFromRuntimePluginId(context.runtimePluginId);
   const readStatus = (): Promise<unknown> => context.readPiWebStatus?.() ?? fetchJson("api/pi-web/status");
@@ -362,7 +363,7 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
       },
       notify: (message, kind) => { showPiWebUpdateNotice(context.html, ui, message, kind); },
       now: Date.now,
-      setAutoUpdate: autoUpdateOffered(status) ? (enabled) => saveAutoUpdate(fetchJson, machineId, enabled).then(() => {
+      setAutoUpdate: autoUpdateOffered(status) && save !== undefined ? (enabled) => save(enabled).then(() => {
         state.autoUpdateSaved.set(machineId, { enabled, at: Date.now() });
         state.rerenderPage?.();
       }) : undefined,

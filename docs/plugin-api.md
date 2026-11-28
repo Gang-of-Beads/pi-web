@@ -185,6 +185,7 @@ The module's default export has `apiVersion: 2`, a non-empty `name` and `activat
 | `ui` | [Host UI](#host-ui) helpers. Optional. |
 | `openPage(pageId)` | Show a page by its qualified id, as Go to does (for example `${runtimePluginId}:global.example`). Optional. |
 | `readPiWebStatus()` | **Host-internal, unstable.** The PI WEB status of the machine this copy belongs to. |
+| `savePiWebAutoUpdate(enabled)` | **Host-internal, unstable.** Turns the background update of the machine this copy belongs to on or off. |
 | `fetchJson(path, init)` | **Host-internal, unstable.** Calls a PI WEB JSON endpoint by its application path. Use `callOperation` for your own server half. |
 
 ### Lifecycle events

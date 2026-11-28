@@ -20,11 +20,6 @@ export const AUTO_UPDATE_WORDS: Readonly<Record<Exclude<AutoUpdateState, "unknow
   unavailable: { value: "Not available", detail: "This machine has no update it can run in the background. That takes PI WEB running under its own service, from an npm install or with an update command; Windows and Docker have none." },
 };
 
-/** Saves the switch in the machine's config through the host, which resolves the path. */
-export function saveAutoUpdate(fetchJson: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>, machineId: string, enabled: boolean): Promise<unknown> {
-  return fetchJson(`api/machines/${encodeURIComponent(machineId)}/config`, { method: "PUT", body: { config: { autoUpdate: enabled } } });
-}
-
 function field(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 }
