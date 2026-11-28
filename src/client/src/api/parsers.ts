@@ -1909,6 +1909,7 @@ function parsePiWebConfigValues(value: unknown, reading: PluginConfigReading): P
     ...optionalField("piBuiltInExtensions", optionalBoolean(record, "piBuiltInExtensions")),
     ...optionalField("extensionDialogsTimeoutMs", optionalNumber(record, "extensionDialogsTimeoutMs")),
     ...optionalField("updateCommand", optionalString(record, "updateCommand")),
+    ...optionalField("autoUpdate", optionalBoolean(record, "autoUpdate")),
   };
 }
 
@@ -2230,6 +2231,7 @@ export function parsePiWebStatusResponse(value: unknown): PiWebStatusResponse {
     components: parsePiWebComponents(record["components"]),
     release: parsePiWebReleaseStatus(record["release"]),
     commands: parsePiWebCommands(record["commands"]),
+    ...optionalField("autoUpdate", lenientAutoUpdateStatus(record["autoUpdate"])),
     messages: arrayOf(parsePiWebStatusMessage)(record["messages"]),
     ...optionalField("piPackages", lenientPiPackageUpdates(record["piPackages"])),
   };
@@ -2430,6 +2432,11 @@ function parsePiWebReleaseStatus(value: unknown): PiWebReleaseStatus {
   };
 }
 
+/** Read leniently: a status from another machine's PI WEB may not carry it, or may carry a later shape. */
+function lenientAutoUpdateStatus(value: unknown): PiWebStatusResponse["autoUpdate"] {
+  return isRecord(value) && typeof value["enabled"] === "boolean" ? { enabled: value["enabled"] } : undefined;
+}
+
 function parsePiWebCommands(value: unknown): PiWebStatusResponse["commands"] {
   const record = requireRecord(value);
   return {
@@ -2438,6 +2445,7 @@ function parsePiWebCommands(value: unknown): PiWebStatusResponse["commands"] {
     ...optionalField("restartWeb", optionalString(record, "restartWeb")),
     ...optionalField("restartSessiond", optionalString(record, "restartSessiond")),
     ...optionalField("status", optionalString(record, "status")),
+    ...optionalField("autoUpdate", optionalString(record, "autoUpdate")),
   };
 }
 

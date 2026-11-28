@@ -318,6 +318,10 @@ export interface PiWebVersionResponse {
         sessiond: PiWebComponentStatus;
     };
 }
+export interface PiWebAutoUpdateStatus {
+    /** The reader's switch (`autoUpdate` in the machine's config). */
+    enabled: boolean;
+}
 export interface PiWebStatusResponse extends PiWebVersionResponse {
     release: PiWebReleaseStatus;
     commands: {
@@ -326,7 +330,15 @@ export interface PiWebStatusResponse extends PiWebVersionResponse {
         restartWeb?: string;
         restartSessiond?: string;
         status?: string;
+        /**
+         * What an automatic update runs: it installs the new PI WEB and leaves the session daemon, and
+         * with it the running sessions, alone until someone restarts it. Absent where this machine has
+         * no way to update itself unattended.
+         */
+        autoUpdate?: string;
     };
+    /** Whether this machine updates PI WEB by itself in the background; absent from a PI WEB older than the setting. */
+    autoUpdate?: PiWebAutoUpdateStatus;
     messages: PiWebStatusMessage[];
     /** The machine's user-scope pi packages and their newest versions; absent from a PI WEB that does not report them, which says nothing about updates. */
     piPackages?: PiPackageUpdates;

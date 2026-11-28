@@ -1,4 +1,5 @@
 import { SERVICE_RESTART_NOTES, type PiWebComponentStatus, type PiWebInstallationInfo, type PiWebPackageManager, type PiWebReleaseStatus, type PiWebStatusMessage, type PiWebStatusResponse, type PiWebStatusSeverity, type PluginListAction, type PluginListModel, type PluginListRow, type PluginListTone } from "@gang-of-beads/pi-web/plugin-api";
+import { AUTO_UPDATE_WORDS, autoUpdateState } from "./autoUpdate.js";
 import { MOBILE_DATA_LABEL, MOBILE_DATA_WORDS, updateGate, type MobileDataChoice } from "./mobileData.js";
 import { formatVersion, installationLabel } from "./updatesLogic.js";
 import { piPackagesGroup, type PiPackageGroupActions } from "./piPackageRows.js";
@@ -31,6 +32,24 @@ export interface UpdatesPageActions {
   readonly setMobileData: ((choice: MobileDataChoice) => void) | undefined;
   /** Whether the connection this page is drawn on is metered. */
   readonly metered: boolean;
+  /** Turn the machine's automatic update on or off; absent when this page cannot save it. */
+  readonly setAutoUpdate?: ((enabled: boolean) => void) | undefined;
+  /** A save of the switch is in flight. */
+  readonly autoUpdateSaving?: boolean;
+}
+
+/** The automatic update's row and its key; no row for a machine whose PI WEB is older than the switch. */
+function autoUpdateRow(status: PiWebStatusResponse, actions: UpdatesPageActions): { rows: PluginListRow[]; actions: PluginListAction[] } {
+  const state = autoUpdateState(status);
+  if (state === "unknown") return { rows: [], actions: [] };
+  const set = actions.setAutoUpdate;
+  const key: PluginListAction[] = set === undefined || state === "unavailable" ? [] : [{
+    id: "auto-update",
+    label: state === "on" ? "Stop updating in the background" : "Update in the background",
+    disabled: actions.autoUpdateSaving === true,
+    run: () => { set(state !== "on"); },
+  }];
+  return { rows: [{ id: "automatic", title: "Background updates", ...AUTO_UPDATE_WORDS[state] }], actions: key };
 }
 
 export type ClockTime = (iso: string) => string | undefined;
@@ -195,7 +214,8 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
   const hasUpdateCommand = status.commands.update !== undefined && status.commands.update !== "";
   const restarts = restartActions(status, actions);
   const update = updateAction(status, actions);
-  const piWeb = [checkAction(actions), update, setCommandAction(web.installation, hasUpdateCommand, actions)].filter((action) => action !== undefined);
+  const automatic = autoUpdateRow(status, actions);
+  const piWeb = [checkAction(actions), update, setCommandAction(web.installation, hasUpdateCommand, actions), ...automatic.actions].filter((action) => action !== undefined);
   const runs = restarts.length > 0 || update !== undefined;
   const packagesCheckedAt = status.piPackages?.checkedAt === undefined ? undefined : clock(status.piPackages.checkedAt);
   const packages = piPackagesGroup(status.piPackages, actions.piPackages, packagesCheckedAt);
@@ -211,6 +231,7 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
           { id: "version", title: "Version", value: formatVersion(web.runtimeVersion) },
           { id: "latest", title: "Latest", ...LATEST_ROW[latestState(release)](release, checked) },
           { id: "installed", title: "Installed from", value: installationLabel(web.installation), ...detailOf(installedDetail(web.installation, hasUpdateCommand)) },
+          ...automatic.rows,
         ],
         actions: piWeb,
       },

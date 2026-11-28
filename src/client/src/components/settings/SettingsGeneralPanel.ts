@@ -333,6 +333,13 @@ export class SettingsGeneralPanel extends LitElement {
         </div>
         ${this.updateCommandError === "" ? null : html`<div class="message error-message">${this.updateCommandError}</div>`}
         ${config === undefined ? html`<div class="loading-card">${this.machineLoading ? "Loading selected-machine update settings…" : "Selected-machine update settings are unavailable. Reload before saving."}</div>` : html`
+          <label class="auto-update">
+            <input type="checkbox" .checked=${config.config.autoUpdate === true} ?disabled=${this.machineLoading || this.saving} @change=${(event: Event) => { void this.saveMachineAutoUpdate(event); }} />
+            <span>
+              <strong>Update PI WEB in the background</strong>
+              <small>A new release is installed in the background: no question, no pop-up. The session daemon keeps its sessions and the old version until you restart it. It needs an npm install or the update command below; a phone on mobile data waits for Wi-Fi.</small>
+            </span>
+          </label>
           <form class="config-form" @submit=${(event: Event) => { void this.saveMachineUpdateCommand(event); }}>
             <label class="field">
               <span class="field-heading"><span>Update command</span></span>
@@ -354,6 +361,18 @@ export class SettingsGeneralPanel extends LitElement {
     try {
       await this.onSaveMachineUpdateCommand?.(updateCommandPatchFromDraft(this.updateCommandDraft));
     } catch (error) {
+      this.updateCommandError = describeError(error);
+    }
+  }
+
+  private async saveMachineAutoUpdate(event: Event): Promise<void> {
+    const box = event.target;
+    if (!(box instanceof HTMLInputElement)) return;
+    this.updateCommandError = "";
+    try {
+      await this.onSaveMachineUpdateCommand?.({ autoUpdate: box.checked });
+    } catch (error) {
+      box.checked = !box.checked;
       this.updateCommandError = describeError(error);
     }
   }
@@ -465,6 +484,10 @@ export class SettingsGeneralPanel extends LitElement {
     p { margin: 0; color: var(--pi-muted); line-height: 1.45; }
     button, input, select, textarea { font: inherit; }
     .command-field { font-family: var(--pi-font-mono); }
+    .auto-update { display: flex; align-items: flex-start; gap: var(--pi-space-4); margin-bottom: var(--pi-space-6); min-width: 0; cursor: pointer; }
+    .auto-update input { flex: 0 0 auto; margin: var(--pi-space-1) 0 0; width: var(--pi-checkbox-size); height: var(--pi-checkbox-size); accent-color: var(--pi-accent); }
+    .auto-update span { display: grid; gap: var(--pi-space-1); min-width: 0; }
+    .auto-update small { color: var(--pi-muted); }
     button { border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-surface); color: var(--pi-text); padding: var(--pi-space-4) var(--pi-space-5); cursor: pointer; }
     button:disabled { opacity: var(--pi-disabled-opacity); cursor: not-allowed; }
     .settings-sections { display: grid; gap: var(--pi-space-7); }

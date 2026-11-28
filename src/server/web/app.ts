@@ -58,6 +58,8 @@ import {
 import { registerFleetRoutes } from "./updates/fleetRoutes.js";
 import { createRestartService, registerRestartRoutes } from "./updates/restartRoutes.js";
 import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/selfUpdateRoutes.js";
+import { createAutoUpdater } from "./updates/autoUpdate.js";
+import { currentNativeServiceBackendKind } from "./updates/detachedCommand.js";
 import { registerMachineProxyRoutes } from "./machines/machineProxyRoutes.js";
 import { registerPluginBackendProxyRoutes } from "./plugins/pluginBackendProxyRoutes.js";
 import { registerPluginOperationProxyRoutes } from "./plugins/pluginOperationProxyRoutes.js";
@@ -92,6 +94,8 @@ export interface AppDependencies {
   sessionPins?: SessionPinStore;
   machineAccess?: MachineAccessStore;
   piWebStatusCache?: PiWebStatusCache;
+  /** False keeps the automatic update's timers out of an app built for a test. */
+  autoUpdate?: false;
   config?: PiWebConfigService;
   clientDist?: string | false;
   logger?: FastifyServerOptions["logger"];
@@ -590,6 +594,16 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   const restartService = createRestartService(app.log, installation);
   const selfUpdateService = createSelfUpdateService(app.log, installation);
   registerSelfUpdateRoutes(app, { selfUpdate: selfUpdateService });
+  if (deps.autoUpdate !== false) {
+    const autoUpdater = createAutoUpdater({
+      status: () => piWebStatusCache.refresh({ force: true }),
+      start: (command) => selfUpdateService.start(command),
+      backend: currentNativeServiceBackendKind,
+      attemptFile: join(piWebDataDir(), "auto-update.json"),
+      log: app.log,
+    });
+    app.addHook("onClose", (_instance, done) => { autoUpdater.stop(); done(); });
+  }
   registerRestartRoutes(app, { restart: restartService });
   registerFleetRoutes(app, machines, { restart: restartService, selfUpdate: selfUpdateService });
 

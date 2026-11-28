@@ -1,5 +1,6 @@
 import type { TemplateResult } from "lit";
 import { answeredVersionsFrom, piWebOfferFacts, piWebUpdateOffer, updateCommandOf } from "./piWebUpdateOffer.js";
+import { autoUpdateOffered, autoUpdateRuns, saveAutoUpdate } from "./autoUpdate.js";
 import { createPiPackageUpdater, type PiPackageUpdater } from "./piPackageUpdater.js";
 import { showPiWebUpdateNotice, showUpdatesOffer, type PiWebLineAction } from "./updateOfferDialog.js";
 import { piPackagesFrom, piWebOnlyOfferMemory, updatesOffer, updatesOfferMemoryFrom, type UpdatesOfferMemory } from "./updatesOffer.js";
@@ -89,6 +90,8 @@ type PopupSave = { readonly kind: "settled" } | { readonly kind: "saving"; reado
 /** One activation's state: one machine, since the plugin is machine-specific. */
 interface UpdatesPluginState {
   readonly checking: Set<string>;
+  /** Machines whose automatic-update switch is being saved. */
+  readonly autoUpdateSaving: Set<string>;
   readonly updaters: Map<string, PiPackageUpdater>;
   piWebUpdateIntent: PiWebUpdateIntent | undefined;
   /** The machine's pop-up switch for package lines as stored; undefined until `offer.read` answered. */
@@ -166,6 +169,20 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
       });
     },
     setUpdateCommand: context.openUpdateCommandSetting,
+    autoUpdateSaving: state.autoUpdateSaving.has(machineId),
+    setAutoUpdate: activation.fetchJson === undefined ? undefined : (enabled) => {
+      const fetchJson = activation.fetchJson;
+      if (fetchJson === undefined || state.autoUpdateSaving.has(machineId)) return;
+      state.autoUpdateSaving.add(machineId);
+      context.host.requestRender();
+      void saveAutoUpdate(fetchJson, machineId, enabled)
+        .then(() => check?.())
+        .catch((error: unknown) => { console.error("Updates plugin could not save the automatic update switch", error); })
+        .finally(() => {
+          state.autoUpdateSaving.delete(machineId);
+          context.host.requestRender();
+        });
+    },
     get mobileData(): MobileDataChoice {
       state.mobileData ??= readMobileDataChoice(browserStorage());
       return state.mobileData;
@@ -296,7 +313,7 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
     if (settled()) return;
     const memory = current || state.packagesEnabled === undefined ? read.memory : { ...read.memory, packagesEnabled: state.packagesEnabled };
     const facts = piWebOfferFacts(status);
-    const piWeb = piWebUpdateOffer({ running: facts.running, release: facts.release, answeredVersions: memory.answeredVersions });
+    const piWeb = piWebUpdateOffer({ running: facts.running, release: facts.release, answeredVersions: memory.answeredVersions, automatic: autoUpdateRuns(status) });
     const piPackages = piPackagesFrom(status);
     const verdict = updatesOffer({ piWeb, piPackages, memory, now: Date.now() });
     if (verdict.kind !== "offer") {
@@ -325,6 +342,7 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
       },
       notify: (message, kind) => { showPiWebUpdateNotice(context.html, ui, message, kind); },
       now: Date.now,
+      setAutoUpdate: autoUpdateOffered(status) ? (enabled) => saveAutoUpdate(fetchJson, machineId, enabled) : undefined,
     });
   };
 
@@ -366,7 +384,7 @@ const plugin: PiWebPlugin = {
   name: "Updates",
   activate: (context) => {
     const { html, svg } = context;
-    const state: UpdatesPluginState = { checking: new Set(), updaters: new Map(), piWebUpdateIntent: undefined, packagesEnabled: undefined, popupSave: { kind: "settled" }, popupWrites: 0, rerenderPage: undefined, considerOffer: undefined, mobileData: undefined };
+    const state: UpdatesPluginState = { checking: new Set(), autoUpdateSaving: new Set(), updaters: new Map(), piWebUpdateIntent: undefined, packagesEnabled: undefined, popupSave: { kind: "settled" }, popupWrites: 0, rerenderPage: undefined, considerOffer: undefined, mobileData: undefined };
     const stopOffering = offerUpdates(context, state);
     const openPage = context.openPage;
     return {

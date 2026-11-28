@@ -18,14 +18,17 @@ export interface PiWebRelease {
 }
 
 export type PiWebUpdateVerdict =
-  | { kind: "none"; reason: "unknown-release" | "up-to-date" | "answered" }
+  | { kind: "none"; reason: "unknown-release" | "up-to-date" | "answered" | "automatic" }
   | { kind: "offer"; running: string; latest: string };
 
 export function piWebUpdateOffer(input: {
   running: string | undefined;
   release: PiWebRelease | undefined;
   answeredVersions: readonly string[];
+  /** The machine updates itself in the background, so there is nothing to ask. */
+  automatic?: boolean;
 }): PiWebUpdateVerdict {
+  if (input.automatic === true) return { kind: "none", reason: "automatic" };
   const latest = input.release?.latestVersion;
   if (input.running === undefined || input.running === "" || latest === undefined || latest === "") {
     return { kind: "none", reason: "unknown-release" };

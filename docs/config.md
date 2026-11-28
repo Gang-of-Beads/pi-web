@@ -44,6 +44,7 @@ Process restarts depend on the key:
 - `uploads.defaultFolder`: applies to newly opened Files upload dialogs and new direct drag/drop batches after config/workspace refresh.
 - `logging`: the web/API process and the session daemon re-read it within a minute; no restart.
 - `updateCommand`: the Updates page uses it from its next status check; no restart.
+- `autoUpdate`: read at the next hourly check; no restart.
 - `plugins`: a toggle saved in **Settings → PI WEB Plugins** applies at once, without a restart or reload, except for the cases [Turn plugins on and off](plugins.md#turn-plugins-on-and-off) lists (a workspace-provider or machine-registry plugin, a changed `settings` object, `serverSettings` block or `models` list of a plugin with a server half, a new package revision, and hand edits of this file, which wait for the next page load or session-daemon start).
 - `serverPlugins.safeStart`: persistent offline recovery state applied before server-plugin discovery/import on the next sessiond start; use the `pi-web plugins safe-start ...` CLI rather than hand-editing it.
 - Pi package install/remove/update: not a PI WEB config key; after a mutation, type `/reload` in each idle PI WEB session on the target machine to refresh ordinary Pi resources such as extensions, skills, prompt templates, themes, and context/system prompt files. For a PI WEB package with `serverModule`, manually [restart the session daemon](install.md#restart-the-session-daemon), then reload the browser. If a global Pi extension adds or removes a model provider, or changes a provider's connection settings, the same manual sessiond restart is required; `/reload` cannot change either startup snapshot. A known Pi model provider refreshing only its own model list is applied without a restart. See [Pi extension provider baseline](#pi-extension-provider-baseline).
@@ -156,6 +157,7 @@ Rows with JSON key `—` are runtime-only environment variables, not config-file
 | Manual file upload default folder | `uploads.defaultFolder` | — | Global + project | **Overrides**: project value wins for workspaces in that project; otherwise global/default applies | New Upload dialogs and direct drag/drop batches after config/workspace refresh |
 | Log level and retention | `logging.level`, `logging.maxFileMb`, `logging.keepFiles` | — | Global (web/API and session daemon) | Not supported locally | Within a minute, no restart |
 | Update command for the Updates page | `updateCommand` | `PI_WEB_UPDATE_COMMAND` (the saved value wins) | Global | Not supported locally | Next status check, no restart |
+| Update PI WEB in the background | `autoUpdate` | — | Global | Not supported locally | Next hourly check, no restart |
 | Tiles per row in the Navigate lists | `listTiles.phone`, `listTiles.desktop` | — | Global (the gateway's browser UI) | Not supported locally | At once from Settings; browser reload after a hand edit |
 | One theme for every browser | `theme.themeId`, `theme.auto` | — | Global (the gateway's browser UI) | Not supported locally | At once in the browser that changes it; other browsers when they next load the page or come back to the foreground |
 | Upload/body limit | `maxUploadBytes` | `PI_WEB_MAX_UPLOAD_BYTES` | Global | Not supported locally | Restart web/API and session daemon on that machine |
@@ -269,6 +271,14 @@ Both processes check the setting and the file sizes once a minute. The log direc
 ### Updates
 
 On a phone, a download on mobile data is the reader's traffic. The Updates page has a **Downloads → On mobile data** row with three choices, kept in that device's browser storage (so it follows the phone, not the machine): **Ask first** (default), **Download automatically**, and **Only on Wi-Fi**. With the default, the Update question says the download uses the data allowance, and with "Only on Wi-Fi" the button itself says it is on mobile data; pressing it still updates. A Wi-Fi or wired connection never asks. Cellular is detected through `navigator.connection`, and a slow effective connection type counts as mobile where the browser does not report one.
+
+`autoUpdate` (off unless set to `true`) makes a machine update its own PI WEB in the background: no question and no pop-up. Turn it on from the checkbox in the update pop-up, from **Background updates** on the Updates page, or in **Settings → General → Updates**. The web process checks once an hour and, when a release is newer than what is installed, runs the update:
+
+- An npm install (`npm install -g`) updates fully by itself: it installs the new package and restarts the web process.
+- A machine with an update command (below, or the services' `PI_WEB_UPDATE_COMMAND`) runs that command with `PI_WEB_AUTO_UPDATE=1` in its environment, so the command can tell that nobody is watching and leave the session daemon running.
+- Any other installation (a git checkout, Docker, `pi-web run`, Windows) has no background update; the Updates page says so.
+
+The session daemon is not restarted by a background update, so running sessions go on; it keeps the old version until you restart it from the Updates page. On Termux a phone that is not on Wi-Fi waits. One attempt is made per version per day.
 
 `updateCommand` is the command the Updates page's **Update** button, and the fleet **Update** in **Settings → Machines**, run on that machine. Save it in **Settings → General → Updates** for the selected machine (the Updates page links there for a nix install without one), or in the global config:
 
