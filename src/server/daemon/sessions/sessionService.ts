@@ -149,7 +149,8 @@ export interface SessionRouteService {
   /** A copy of a session whose folder is gone, started in a folder that exists; the original file stays. */
   continueInFolder(ref: SessionRouteRef, targetCwd: string): Promise<ClientSession>;
   /** Stops current work and returns whatever was queued, so it is not lost. */
-  abort(ref: SessionRouteRef): Promise<{ discarded: QueuedSessionMessage[] }>;
+  /** `seen` is where the asking page stood in the session's stream; a Stop for work that has since ended answers `stale` and stops nothing. */
+  abort(ref: SessionRouteRef, seen?: { seq: number; epoch: string }): Promise<{ discarded: QueuedSessionMessage[]; stale?: true }>;
   /** Start one of the session's extension shortcuts; `unknown-shortcut` when it has none on that key. */
   runExtensionShortcut(ref: SessionRouteRef, key: string): Promise<"started" | "unknown-shortcut">;
   /** A key through the session's terminal input listeners; a session without a running runtime has none, and consumes nothing. */

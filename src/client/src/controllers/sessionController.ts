@@ -2629,11 +2629,22 @@ export class SessionController {
    * being deleted: those messages were typed for the turn being cancelled, so
    * the sender gets them back the same way a recall returns one.
    */
+  /** Where this page stands in the selected session's stream, when it follows one. */
+  private streamPositionSeen(): { seq: number; epoch: string } | undefined {
+    /** A page that is catching up knows it is not level with the stream: its position would name an old turn, and the Stop is for what its status shows. */
+    if (this.gapRepair === undefined || this.gapRepair.holding) return undefined;
+    const seq = this.gapRepair.position;
+    const epoch = this.gapRepair.space;
+    return seq === undefined || epoch === undefined ? undefined : { seq, epoch };
+  }
+
   async stopActiveWork(): Promise<QueuedSessionMessage[]> {
     const session = this.getState().selectedSession;
     if (!session) return [];
     try {
-      const result = await this.api.abort(session, selectedMachineId(this.getState()));
+      const result = await this.api.abort(session, selectedMachineId(this.getState()), this.streamPositionSeen());
+      /** Ignored as stale: this page was behind. Level it, so the next press names the turn on screen. */
+      if (!result.aborted) void this.recheckTranscript();
       for (const message of result.discarded) {
         if (message.clientMessageId === undefined) continue;
         this.setState({ messages: withdrawDeliveryLine(this.getState().messages, message.clientMessageId) });

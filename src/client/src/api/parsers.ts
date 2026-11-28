@@ -2648,13 +2648,14 @@ export function parseClosed(value: unknown): { closed: true } {
   return { closed: true };
 }
 
-export function parseAborted(value: unknown): { aborted: true; discarded: QueuedSessionMessage[] } {
+/** `aborted: false` is a Stop the machine ignored: the work it was pressed for had already ended. */
+export function parseAborted(value: unknown): { aborted: boolean; discarded: QueuedSessionMessage[] } {
   const record = requireRecord(value);
-  if (record["aborted"] !== true) throw new Error("Expected aborted response");
+  if (typeof record["aborted"] !== "boolean") throw new Error("Expected aborted response");
   // Older daemons answer without the queue they emptied; an absent list means
   // "nothing to hand back", not a protocol error.
   const discarded = record["discarded"];
-  return { aborted: true, discarded: Array.isArray(discarded) ? arrayOf(parseQueuedSessionMessage)(discarded) : [] };
+  return { aborted: record["aborted"], discarded: Array.isArray(discarded) ? arrayOf(parseQueuedSessionMessage)(discarded) : [] };
 }
 
 export function parseStopped(value: unknown): { stopped: true } {
