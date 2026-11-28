@@ -91,6 +91,22 @@ function recordedCompactionFailure(entry: Record<string, unknown>): CompactionFa
   return { reason: getString(data, "reason") ?? "", ...(tokens === undefined || contextWindow === undefined ? {} : { context: { tokens, contextWindow } }) };
 }
 
+/**
+ * Custom entry the daemon appends, at its next start, to a session whose run was open when the
+ * previous daemon went away (owner, 2026-11-28): a restart, a crash, the machine going down. The
+ * run left nothing that says why it stopped, on any device; this row does, for good.
+ */
+export const RUN_INTERRUPTED_CUSTOM_TYPE = "pi-web.run.interrupted";
+
+/** The row an interrupted run leaves; `at` is when the daemon that was running it was last known to. */
+export function runInterruptedMessage(at: string | undefined): Record<string, unknown> {
+  return { role: "system", content: "This turn was interrupted: the session daemon restarted while it was running. Send a message to go on.", ...(at === undefined ? {} : { timestamp: at }) };
+}
+
+function isRunInterruptedEntry(entry: Record<string, unknown>): boolean {
+  return entry["type"] === "custom" && entry["customType"] === RUN_INTERRUPTED_CUSTOM_TYPE;
+}
+
 function isCompactionFailedEntry(entry: Record<string, unknown>): boolean {
   return entry["type"] === "custom" && entry["customType"] === COMPACTION_FAILED_CUSTOM_TYPE;
 }
@@ -288,7 +304,7 @@ const RENDERED_ENTRY_TYPES: ReadonlySet<unknown> = new Set(["message", "compacti
  */
 export function isReadableBranchEntry(entry: unknown): boolean {
   if (!isRecord(entry)) return false;
-  if (RENDERED_ENTRY_TYPES.has(entry["type"]) || isRefusedDialogEntry(entry) || isRetryUnreplacedEntry(entry) || isCompactionFailedEntry(entry)) return true;
+  if (RENDERED_ENTRY_TYPES.has(entry["type"]) || isRefusedDialogEntry(entry) || isRetryUnreplacedEntry(entry) || isCompactionFailedEntry(entry) || isRunInterruptedEntry(entry)) return true;
   return entry["type"] === "custom_message" && entry["display"] === true;
 }
 
@@ -351,6 +367,7 @@ export function branchTranscript(entries: Iterable<unknown>, showsEntry?: (custo
     else if (entry["type"] === "custom_message" && entry["display"] === true) push(entry, { role: "custom", content: entry["content"], customType: entry["customType"], details: entry["details"] });
     else if (isRefusedDialogEntry(entry)) push(entry, refusedDialogMessage(getString(entry["data"], "reason") ?? "", recordedAt(entry)));
     else if (isCompactionFailedEntry(entry)) push(entry, compactionFailedMessage(recordedCompactionFailure(entry), recordedAt(entry)));
+    else if (isRunInterruptedEntry(entry)) push(entry, runInterruptedMessage(recordedAt(entry)));
     else if (entry["type"] === "custom" && showsEntry !== undefined) pushShownEntry(entry, showsEntry, push);
     else if (entry["type"] === "compaction") push(entry, { role: "system", source: "compaction", content: `Compacted history:\n\n${stringValue(entry["summary"])}` });
     else if (entry["type"] === "branch_summary") push(entry, { role: "system", source: "branch_summary", content: `Branch summary:\n\n${stringValue(entry["summary"])}` });

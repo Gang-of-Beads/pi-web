@@ -10,6 +10,7 @@ import type { SessionEventHub } from "../realtime/sessionEventHub.js";
 import type { SessionRouteRef, SessionRouteService } from "./sessionService.js";
 import type { DeferredImageRef } from "../../../shared/apiTypes.js";
 import { clearInterruptedRuns, readInterruptedRuns } from "./interruptedRunStore.js";
+import { seenPositionFrom } from "./stopTurn.js";
 import { normalizeSessionCleanupRequest } from "./sessionCleanup.js";
 import { payloadRevision } from "./payloadRevision.js";
 import { STATUS_DELTA_QUERY } from "../../../shared/statusChanges.js";
@@ -618,8 +619,12 @@ app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; dialogId?: unkn
       // The queue the abort emptied comes back with the response: those
       // messages were typed for a turn that is being cancelled, and the client
       // puts them in the composer rather than letting stop delete work.
-      const { discarded } = await sessions.abort(sessionRefFromBody(request.params.sessionId, optionalRecord(request.body)));
-      return { aborted: true, discarded };
+      const body = optionalRecord(request.body);
+      const seen = seenPositionFrom(body["seen"]);
+      const { discarded, stale } = await sessions.abort(sessionRefFromBody(request.params.sessionId, body), seen);
+      // Every Stop leaves a line: which turn it was for cannot be asked afterwards (issue #111).
+      request.log.info({ sessionId: request.params.sessionId, ...(seen === undefined ? {} : { seen }), stopped: stale !== true }, stale === true ? "stop ignored: the work it was for has ended" : "stop");
+      return { aborted: stale !== true, discarded };
     } catch (error) {
       return sendError(reply, sessionErrorReply(error, 400));
     }

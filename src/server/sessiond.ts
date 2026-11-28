@@ -623,7 +623,7 @@ async function withoutArchivedSessions(runs: InterruptedRun[], archiveStore: Ses
   }
 }
 
-async function listenSessionDaemon({ shutdown, archiveStore }: SessionDaemonRuntime): Promise<void> {
+async function listenSessionDaemon({ shutdown, archiveStore, sessions }: SessionDaemonRuntime): Promise<void> {
   runtimeShutdown = shutdown;
   if (pendingShutdownSignal !== undefined) {
     await requestShutdown(pendingShutdownSignal);
@@ -640,6 +640,8 @@ async function listenSessionDaemon({ shutdown, archiveStore }: SessionDaemonRunt
       "runs were in flight when the previous session daemon exited",
     );
     await recordInterruptedRuns(leftOverRuns);
+    const written = await sessions.recordRunsInterruptedByRestart(leftOverRuns);
+    app.log.info({ sessionIds: written }, "wrote the interruption into the transcripts of the runs the previous session daemon left");
   }
 
   const portValue = daemonEnvironment["PI_WEB_SESSIOND_PORT"];

@@ -42,7 +42,7 @@ import type { BackgroundWorkSession } from "../../../server-plugin-api.js";
 import type { ClientArchiveSessionsResponse, ClientCommand, ClientCommandResult, ClientMessagePage, ClientSession, ClientSessionCleanupExecuteResponse, ClientSessionCleanupPreviewResponse, ClientSessionModel, ClientSessionModelCatalogEntry, ClientSessionStatus, ClientSessionTreeForkRequest, ClientSessionTreeForkResult, ClientSessionTreeNavigateRequest, ClientSessionTreeNavigateResult, ClientThinkingLevel, SessionStreamSnapshot, SessionStreamSync, SessionTranscriptTail, SessionUiEvent } from "../../shared/types.js";
 import { projectBrowserMessage } from "../browserMessageProjection.js";
 import { pageMessagesAtSafeBoundary } from "./messagePaging.js";
-import { annotateAssistantThinkingLevel, attemptsAwaitingRetry, branchMessages, branchTranscript, COMPACTION_FAILED_CUSTOM_TYPE, compactionFailedMessage, type CompactionFailure, customEntryRow, isCutAssistant, isErroredReplyEntry, REFUSED_DIALOG_CUSTOM_TYPE, refusedDialogMessage, RETRY_UNREPLACED_CUSTOM_TYPE, retryUnreplacedMessage, stopEndedReply, stoppedTurnMessage, transcriptHead, TURN_STOP_SETTLED_CUSTOM_TYPE, TURN_STOPPED_CUSTOM_TYPE } from "../../../shared/branchMessages.js";
+import { annotateAssistantThinkingLevel, attemptsAwaitingRetry, branchMessages, branchTranscript, COMPACTION_FAILED_CUSTOM_TYPE, RUN_INTERRUPTED_CUSTOM_TYPE, compactionFailedMessage, type CompactionFailure, customEntryRow, isCutAssistant, isErroredReplyEntry, REFUSED_DIALOG_CUSTOM_TYPE, refusedDialogMessage, RETRY_UNREPLACED_CUSTOM_TYPE, retryUnreplacedMessage, stopEndedReply, stoppedTurnMessage, transcriptHead, TURN_STOP_SETTLED_CUSTOM_TYPE, TURN_STOPPED_CUSTOM_TYPE } from "../../../shared/branchMessages.js";
 import { readableMessageCount } from "./readableMessageCount.js";
 import { firstUserMessageOf } from "./sessionSummaryScanner.js";
 import { RETRY_REASON_SESSION_CLOSED, RetryRecoveries, retryRecoveryEventOf, type RetryRecoveryEffect } from "./retryRecovery.js";
@@ -104,6 +104,7 @@ import { ExtensionDialogWaiters, effectiveExtensionDialogTimeoutMs, extensionDia
 import { DEFAULT_EXTENSION_DIALOGS_TIMEOUT_MS } from "../../../config.js";
 import type { DelegationRequest, SpawnSessionInvocation, SpawnSessionResult, SpawnSubsessionInvocation, SpawnSubsessionResult, SubsessionCheckResult, SubsessionReadQuery, SubsessionReadResult, SubsessionStatus, SubsessionSummary } from "./delegation.js";
 import { countBackgroundRuns } from "./backgroundRunCount.js";
+import { stopVerdict, type StreamPosition } from "./stopTurn.js";
 import { busDeclarationsOf } from "../extensionBus/busDeclarations.js";
 import { SessionExtensionBus } from "../extensionBus/sessionExtensionBus.js";
 import { BUS_FRAME_EVENT_TYPE, type BusRequestAnswer, type ExtensionBusSnapshot } from "../../../shared/extensionBusFrames.js";
@@ -1620,6 +1621,8 @@ export class PiSessionService implements SessionRouteService {
   private readonly lastBroadcastStatus = new WeakMap<PiAgentSession, string>();
   /** Sessions whose running turn the reader stopped, with the moment recorded; settled once, at the latest when that turn ends. */
   private readonly stoppedByReader = new Map<string, string>();
+  /** Per session, the first frame at or after the end of its last unit of work (`stopTurn.ts`). */
+  private readonly workEndedAt = new Map<string, StreamPosition>();
   private readonly retryRecoveries = new RetryRecoveries();
   private readonly dialogWaiters = new ExtensionDialogWaiters();
   private readonly catalogRefreshStatus: CatalogRefreshStatus | undefined;
@@ -4535,6 +4538,7 @@ export class PiSessionService implements SessionRouteService {
       this.publishStatus(session);
     }, { excludeFromContext: isExcluded })).then((result) => {
       this.shellStartedAt.delete(session.sessionId);
+      const beforeShellEnd = this.events.currentSeq(session.sessionId);
       this.events.publish(session.sessionId, {
         type: "shell.end",
         output: result.output,
@@ -4544,6 +4548,7 @@ export class PiSessionService implements SessionRouteService {
         ...(result.fullOutputPath === undefined ? {} : { fullOutputPath: result.fullOutputPath }),
         ...(result.fullOutputError === undefined ? {} : { fullOutputError: result.fullOutputError }),
       });
+      this.recordWorkEnded(session.sessionId, beforeShellEnd);
       this.publishActivityForEvent(session, { type: "bash_execution_end" });
       this.publishActivity(session, "bash complete", result.exitCode === 0 ? "idle" : "error", command);
       this.publishStatus(session);
@@ -5556,12 +5561,15 @@ export class PiSessionService implements SessionRouteService {
    * exists: one no store holds answers `session-not-found`, so a Stop on a session deleted
    * elsewhere is not a quiet success (P2 slice b part 2, G5).
    */
-  async abort(ref: PiSessionRef): Promise<{ discarded: QueuedSessionMessage[] }> {
+  async abort(ref: PiSessionRef, seen?: StreamPosition): Promise<{ discarded: QueuedSessionMessage[]; stale?: true }> {
     const active = this.activeForRef(ref);
     if (active === undefined) {
       await this.locate(ref);
       return { discarded: [] };
     }
+    const sessionId = active.runtime.session.sessionId;
+    /** A Stop for work that has since ended stops nothing and returns nothing from the queues, which were filled for the turn after it. */
+    if (stopVerdict(seen, this.events.currentEpoch(sessionId), this.workEndedAt.get(sessionId)) === "stale") return { discarded: [], stale: true };
     const discarded = await this.emptyQueues(active.runtime.session);
     this.stopByReader(active.runtime.session);
     try {
@@ -5702,6 +5710,30 @@ export class PiSessionService implements SessionRouteService {
    * find the session again, and the record is written when the daemon is
    * already past its drain deadline.
    */
+  /**
+   * Write, into each session a previous daemon left mid-run, the row that says so
+   * (`RUN_INTERRUPTED_CUSTOM_TYPE`). Called once at start, before any session is open, so the file
+   * has no other writer. A session with no file yet had nothing a reader would look for; one that
+   * cannot be written is logged and left, since the list still marks it.
+   */
+  async recordRunsInterruptedByRestart(runs: readonly { sessionId: string; cwd: string }[]): Promise<string[]> {
+    const written: string[] = [];
+    for (const run of runs) {
+      try {
+        const entry = await this.sessionManager.findSession(run.cwd, run.sessionId);
+        if (entry === undefined) continue;
+        const manager = this.sessionManager.open(entry.path);
+        if (manager.appendCustomEntry === undefined) continue;
+        /** The record's own time is when the run began. When it stopped is not known; this start of the next daemon is the first moment it is known to have. */
+        manager.appendCustomEntry(RUN_INTERRUPTED_CUSTOM_TYPE, { by: "restart", at: new Date(this.now()).toISOString() });
+        written.push(run.sessionId);
+      } catch (error: unknown) {
+        console.warn(`[session ${run.sessionId}] could not record that a restart interrupted its run: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return written;
+  }
+
   activeWorkSessions(): { sessionId: string; cwd: string }[] {
     return [...new Set(this.active.values())]
       .filter((active) => this.hasActiveWork(active.runtime.session))
@@ -6748,7 +6780,27 @@ export class PiSessionService implements SessionRouteService {
     }
   }
 
+  /**
+   * A unit of work ended with the frames published since `before`: the first of them is where it
+   * ended for a page (`stopTurn.ts`). With none published, a page level with `before` has seen all
+   * there is to see of it.
+   */
+  private recordWorkEnded(sessionId: string, before: number): void {
+    const published = this.events.currentSeq(sessionId) > before;
+    this.workEndedAt.set(sessionId, { seq: published ? before + 1 : before, epoch: this.events.currentEpoch(sessionId) });
+  }
+
   private handleRuntimeEvent(session: PiAgentSession, event: unknown): void {
+    const endsWork = runtimeEventEndsWork(getString(event, "type"), this.openRuns.has(session.sessionId));
+    const before = this.events.currentSeq(session.sessionId);
+    try {
+      this.handleRuntimeEventFrames(session, event);
+    } finally {
+      if (endsWork) this.recordWorkEnded(session.sessionId, before);
+    }
+  }
+
+  private handleRuntimeEventFrames(session: PiAgentSession, event: unknown): void {
     const committedRead = this.stampCommittedUserMessage(session, event);
     this.recordCompactionFailure(session, event, this.followRetryRecovery(session, event));
     const settledStop = this.settleStopByReader(session, event);
@@ -8402,6 +8454,15 @@ function isStreamingDeltaEvent(event: unknown): boolean {
 
 /** The events that end work a reader's Stop can land in without a reply to carry it. */
 const STOP_SETTLING_EVENTS: ReadonlySet<string> = new Set(["agent_end", "auto_retry_end", "compaction_end"]);
+
+/**
+ * Whether a runtime event is the end of a unit of work a Stop could have been for: a run once it
+ * has settled (not each attempt of it: a Stop pressed during a failed attempt is for the retry
+ * too), and a compaction with no run open. A compaction inside a run ends nothing a reader stops.
+ */
+function runtimeEventEndsWork(eventType: string | undefined, runOpen: boolean): boolean {
+  return eventType === "agent_settled" || (eventType === "compaction_end" && !runOpen);
+}
 
 function toClientEvent(event: unknown, thinkingLevel?: string): SessionUiEvent {
   const eventType = getString(event, "type");

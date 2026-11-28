@@ -468,7 +468,8 @@ export const sessionsApi = {
       method: "POST",
       body: sessionBody(session, { operationIds: [...operationIds] }),
     }),
-  abort: (session: SessionRef, machineId = "local") => request(sessionPath(session, "abort", machineId), parseAborted, { method: "POST", body: sessionBody(session) }),
+  /** `seen` is where this page stands in the session's stream, so a Stop that arrives after its turn ended stops nothing. */
+  abort: (session: SessionRef, machineId = "local", seen?: { seq: number; epoch: string }) => request(sessionPath(session, "abort", machineId), parseAborted, { method: "POST", body: sessionBody(session, seen === undefined ? {} : { seen }) }),
   runExtensionShortcut: (session: SessionRef, key: string, machineId = "local") => request(sessionPath(session, "extension-shortcuts/run", machineId), parseShortcutStarted, { method: "POST", body: sessionBody(session, { key }) }),
   sendTerminalInput: (session: SessionRef, key: ExtensionTerminalKey, machineId = "local") => request(sessionPath(session, "terminal-input", machineId), parseTerminalInputDelivered, { method: "POST", body: sessionBody(session, { key }) }),
   extensionCompletions: (session: SessionRef, at: { text: string; cursor: number }, machineId = "local") => request(sessionPath(session, "extension-completions", machineId), parseExtensionCompletions, { method: "POST", body: sessionBody(session, at) }),
