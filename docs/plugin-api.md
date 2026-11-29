@@ -462,8 +462,11 @@ interface ListLabelContribution {
   id: string;
   list: ListKind;
   order?: number;
-  render: (context: ListItemContext) => TemplateResult | undefined;
+  render?: (context: ListItemContext) => TemplateResult | undefined;
+  state?: (context: ListItemContext) => ListItemState | undefined;
 }
+
+interface ListItemState { label: string; tone: "accent" | "success" | "warning" | "danger" | "muted" }
 ```
 
 `machine` is the [fleet](#fleet)'s `FleetMachine`. A session's `archived` is whether it is shown archived, as section claims see it: archived, or its folder is gone. Every member of an item is read-only.
@@ -474,7 +477,8 @@ interface ListLabelContribution {
 - `render` is synchronous and called on every draw: return what you have cached, start any read yourself, and call `context.requestRender()` when your data changes (as for [workspace labels](#workspace-labels)). Every draw hands a fresh, frozen item, so key a cache by ids (`machine.id`, `machineId` and `projectId`, `machineId` and `sessionId`), never by the item object.
 - A `render` that throws draws nothing for that item; it is logged in the browser console once.
 - Scope: `machines` contributions come only from the plugins this PI WEB serves itself, since the list is this PI WEB's own; a remote machine's copy of a plugin never draws on it, even for a plugin this PI WEB does not have. `projects` and `sessions` contributions come from the machine an item belongs to: the machine whose lists are shown.
-- A `list` that is not one of the three, or a missing `render`, fails the plugin's registration.
+- `state` gives an item a state of your own instead of, or beside, a line: PI WEB draws it where a session tile's own state mark goes, as a ring in the tone's colour whose name is `label`. It shows while the session has no state of its own (it is idle); asking, an error, work and "work still running" come first. Nothing is reserved for it, so tiles keep their height, and it suits a phone, where a line of text clips. The first contribution in `order` that answers wins. It is drawn on session tiles only. The bundled Goal plugin marks a session whose goal is paused or waits for you this way.
+- A `list` that is not one of the three, or a contribution with neither `render` nor `state`, fails the plugin's registration.
 
 For example, a health plugin shows disk use or a pending update on each machine tile, and a CI plugin shows each project's build state.
 

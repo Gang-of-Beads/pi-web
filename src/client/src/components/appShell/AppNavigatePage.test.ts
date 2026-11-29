@@ -12,7 +12,7 @@ import { html } from "lit";
 
 /** A host port for list contributions that answers nothing unless the case gives it something to say. */
 function listEntries(patch: Partial<NavigateListEntries> = {}): NavigateListEntries {
-  return { labels: () => [], actions: () => [], sections: () => [], ...patch };
+  return { labels: () => [], state: () => undefined, actions: () => [], sections: () => [], ...patch };
 }
 
 const subjectId = (subject: NavigateListSubject): string => (subject.list === "sessions" ? subject.sessionId : subject.list === "projects" ? subject.projectId : subject.machineId);

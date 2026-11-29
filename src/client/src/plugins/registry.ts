@@ -289,7 +289,17 @@ export class PluginRegistry {
     contributionIds: Set<QualifiedContributionId>,
   ): QualifiedListLabelContribution {
     const id = this.qualify(pluginId, label.id, contributionIds);
-    return { ...label, id, list: requireListKind(id, label.list), render: requireFunction(id, "render", label.render), pluginId, localId: label.id, ...scopeOf(machineId, sourcePluginId) };
+    if (label.render === undefined && label.state === undefined) throw new Error(`Plugin contribution ${id} must give render or state`);
+    return {
+      ...label,
+      id,
+      list: requireListKind(id, label.list),
+      ...(label.render === undefined ? {} : { render: requireFunction(id, "render", label.render) }),
+      ...(label.state === undefined ? {} : { state: requireFunction(id, "state", label.state) }),
+      pluginId,
+      localId: label.id,
+      ...scopeOf(machineId, sourcePluginId),
+    };
   }
 
   private qualifyListAction(

@@ -1,5 +1,5 @@
 import type { TemplateResult } from "lit";
-import type { HtmlTemplateTag, PluginButton, PluginHostUi, PluginListGroup, PluginListModel, PluginListRead, PluginListRow, PluginListTone } from "@gang-of-beads/pi-web/plugin-api";
+import type { HtmlTemplateTag, ListItemState, PluginButton, PluginHostUi, PluginListGroup, PluginListModel, PluginListRead, PluginListRow, PluginListTone } from "@gang-of-beads/pi-web/plugin-api";
 import type { GoalRecord, GoalTodoRecord, WorkspaceGoals } from "./goalRecords.js";
 import { currentTodo, elapsedMs, formatDuration, GOAL_STATUS, goalTitle, progressText, sortGoals, TODO_STATUS, type TodoMark } from "./goalPresentation.js";
 
@@ -152,23 +152,22 @@ export function buttonRow(html: HtmlTemplateTag, ui: PluginHostUi, buttons: read
   return html`<div style="display:flex;flex-wrap:wrap;gap:var(--pi-space-4)">${buttons.map((button) => render(button))}</div>`;
 }
 
-const TONE_COLOR: Readonly<Record<PluginListTone, string>> = {
-  good: "var(--pi-success)",
-  attention: "var(--pi-warning)",
-  problem: "var(--pi-danger)",
-  neutral: "var(--pi-muted)",
-};
+const STATE_TONE: Readonly<Record<PluginListTone, ListItemState["tone"]>> = { good: "success", attention: "warning", problem: "danger", neutral: "muted" };
 
-/** The one line a session tile in Navigate carries: the most pressing open goal the session created. */
-export function sessionLabel(html: HtmlTemplateTag, goals: readonly GoalRecord[], stale: boolean): TemplateResult | undefined {
+/**
+ * The state a session tile in Navigate wears for the most pressing open goal the session created
+ * (issue #85): a mark where the tile's own state goes, in place of the line of text that clipped on
+ * a phone and took the label line from every tile. Progress is the Goals page's to show; the words
+ * here are the mark's name.
+ */
+export function sessionGoalState(goals: readonly GoalRecord[], stale: boolean): ListItemState | undefined {
   const open = sortGoals(goals.filter((goal) => !GOAL_STATUS[goal.status].finished));
   const first = open[0];
   if (first === undefined) return undefined;
   const status = GOAL_STATUS[first.status];
-  const more = open.length > 1 ? ` +${String(open.length - 1)}` : "";
-  const progress = first.planConfirmed && first.todos.length > 0 ? ` · ${progressText(first)}` : "";
-  const staleness = stale ? " · not refreshed" : "";
-  return html`<span style="display:block;max-width:100%;color:${TONE_COLOR[status.tone]};white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title=${goalTitle(first)}>Goal #${String(first.id)} · ${status.label}${progress}${more}${staleness}</span>`;
+  const more = open.length > 1 ? `, and ${String(open.length - 1)} more` : "";
+  const progress = first.planConfirmed && first.todos.length > 0 ? `, ${progressText(first)}` : "";
+  return { label: `Goal #${String(first.id)} ${status.label}${progress}${more}${stale ? " (not refreshed)" : ""}`, tone: STATE_TONE[status.tone] };
 }
 
 /**

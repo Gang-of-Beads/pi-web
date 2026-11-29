@@ -1,10 +1,10 @@
 import type { TemplateResult } from "lit";
-import type { GlobalPanelContext, HtmlTemplateTag, ListItemContext, PiWebPlugin, PluginActivationContext, PluginButton, PluginHostUi, PluginPanelSession, WorkspacePanelContext } from "@gang-of-beads/pi-web/plugin-api";
+import type { GlobalPanelContext, HtmlTemplateTag, ListItemContext, ListItemState, PiWebPlugin, PluginActivationContext, PluginButton, PluginHostUi, PluginPanelSession, WorkspacePanelContext } from "@gang-of-beads/pi-web/plugin-api";
 import { GOAL_SURFACE, parseAllGoalsRead, parseWorkspaceGoalsRead, type GoalRecord, type WorkspaceGoals } from "./goalRecords.js";
 import { AVAILABILITY_WORDS, commandArgs, commandAvailability, commandFeedback, commandLabel, goalCommands, type CommandFeedback, type GoalCommand } from "./goalPresentation.js";
 import { createReadings, type Reading } from "./goalReadings.js";
 import { renderGoalPlanCall, renderGoalTodoCall } from "./goalToolCards.js";
-import { buttonRow, globalListModel, goalBody, sessionLabel, sharedIds, workspaceListModel, type GoalRowOptions } from "./goalViews.js";
+import { buttonRow, globalListModel, goalBody, sessionGoalState, sharedIds, workspaceListModel, type GoalRowOptions } from "./goalViews.js";
 
 /**
  * Goal: PI WEB's pages for pi-goal, the Pi extension that turns a goal into confirmed TODOs the
@@ -251,13 +251,13 @@ const plugin: PiWebPlugin = {
       return ui.renderList({ ...model, notes: [...model.notes ?? [], ...readNotes(ui, reading)] });
     };
 
-    const renderSessionLabel = (context: ListItemContext): TemplateResult | undefined => {
+    const sessionState = (context: ListItemContext): ListItemState | undefined => {
       const item = context.item;
       if (item.list !== "sessions" || callOperation === undefined) return undefined;
       rerender.labels.set(item.machineId, context.requestRender);
       const reading = allReading(item.machineId, LABEL_REFRESH_MS, true);
       const goals = reading.value?.workspaces.flatMap((workspace) => workspace.goals) ?? [];
-      return sessionLabel(html, goals.filter((goal) => goal.sessionId === item.sessionId), reading.read === "failed");
+      return sessionGoalState(goals.filter((goal) => goal.sessionId === item.sessionId), reading.read === "failed");
     };
 
     const stopTimer = (): void => {
@@ -310,7 +310,7 @@ const plugin: PiWebPlugin = {
           fronts: GOAL_SURFACE,
           render: renderGlobalPage,
         }],
-        listLabels: [{ id: "session-goal", list: "sessions", order: 400, render: renderSessionLabel }],
+        listLabels: [{ id: "session-goal", list: "sessions", order: 400, state: sessionState }],
         toolRenderers: [
           { id: "goal-todo", toolName: "goal_todo", render: (view) => renderGoalTodoCall(html, view) },
           { id: "goal-plan", toolName: "goal_plan", render: (view) => renderGoalPlanCall(html, view) },

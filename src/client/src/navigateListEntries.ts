@@ -20,6 +20,12 @@ export interface NavigateListLabel {
   readonly content: TemplateResult;
 }
 
+/** The state a plugin gives an item, drawn where the item's own state mark goes. */
+export interface NavigateListState {
+  readonly label: string;
+  readonly tone: "accent" | "success" | "warning" | "danger" | "muted";
+}
+
 /** A plugin's menu entry; `run` never throws or rejects, the app reports a failure itself. */
 export interface NavigateListAction {
   readonly id: string;
@@ -37,6 +43,8 @@ export interface NavigateListSection {
 
 export interface NavigateListEntries {
   readonly labels: (subject: NavigateListSubject) => readonly NavigateListLabel[];
+  /** The first state a plugin gives the item, if any. */
+  readonly state: (subject: NavigateListSubject) => NavigateListState | undefined;
   readonly actions: (subject: NavigateListSubject) => readonly NavigateListAction[];
   readonly sections: (list: NavigateChoiceList) => readonly NavigateListSection[];
 }
