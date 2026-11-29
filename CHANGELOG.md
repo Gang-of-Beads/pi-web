@@ -1,5 +1,11 @@
 # @gang-of-beads/pi-web
 
+## 2.202611.15
+
+### Patch Changes
+
+- A review of 2.202611.14 found real defects in the update state; this fixes them. Updates started from the Updates page and the pop-up now run as tracked updates instead of a terminal command (so the strip says "Updating…", another tab cannot start a second one, and a failure offers **Try again**); one start at a time across the route, the background updater and the fleet; a finished run is cleared only when it is still the one on record; a session daemon that does not answer reads `unknown` rather than current; the page reloads itself only when it is older than its server and a daemon restart is announced in the strip only when the web build needs it; the strip no longer disappears under the phone's navigation page.
+
 ## 2.202611.14
 
 ### Patch Changes
