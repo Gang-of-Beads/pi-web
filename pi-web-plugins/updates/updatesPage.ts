@@ -1,6 +1,5 @@
 import { SERVICE_RESTART_NOTES, type PiWebComponentStatus, type PiWebInstallationInfo, type PiWebPackageManager, type PiWebReleaseStatus, type PiWebStatusMessage, type PiWebStatusResponse, type PiWebUpdateState, type PiWebStatusSeverity, type PluginListAction, type PluginListModel, type PluginListRow, type PluginListTone } from "@gang-of-beads/pi-web/plugin-api";
 import { AUTO_UPDATE_WORDS, autoUpdateStalled, autoUpdateState } from "./autoUpdate.js";
-import { UPDATE_STATE_WORDS } from "../../src/client/src/updateStateWords.js";
 import { MOBILE_DATA_LABEL, MOBILE_DATA_WORDS, updateGate, type MobileDataChoice } from "./mobileData.js";
 import { formatVersion, installationLabel } from "./updatesLogic.js";
 import { piPackagesGroup, type PiPackageGroupActions } from "./piPackageRows.js";
@@ -144,6 +143,19 @@ function stateDetail(state: PiWebUpdateState): string | undefined {
   return "version" in state ? state.version : undefined;
 }
 
+/** The state's row in this page's own words; the shell has its own for the strip. */
+const STATE_WORDS: Readonly<Record<PiWebUpdateState["kind"], { readonly title: string; readonly value: string }>> = {
+  updating: { title: "Updating PI WEB", value: "updating" },
+  failed: { title: "The update did not install", value: "failed" },
+  "restart-web": { title: "PI WEB is installed; the web process still runs the old one", value: "restart web" },
+  "restart-daemon": { title: "PI WEB is installed; the session daemon still runs the old one", value: "restart daemon" },
+  background: { title: "A new release is installed in the background", value: "will update" },
+  available: { title: "A new release is available", value: "available" },
+  manual: { title: "A new release is available; this machine updates by hand", value: "by hand" },
+  current: { title: "Up to date", value: "up to date" },
+  unknown: { title: "The release check said nothing", value: "unknown" },
+};
+
 /** What each state's row wears: only a failure is a problem, only an available release asks for a key. */
 const STATE_TONE: Readonly<Record<PiWebUpdateState["kind"], PluginListTone>> = {
   updating: "neutral",
@@ -253,8 +265,8 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
   const update = status.update?.kind === "updating" || status.update?.kind === "failed" ? undefined : updateAction(status, actions);
   const stateRow: PluginListRow[] = status.update === undefined ? [] : [{
     id: "state",
-    title: UPDATE_STATE_WORDS[status.update.kind].long,
-    status: { label: UPDATE_STATE_WORDS[status.update.kind].short, tone: STATE_TONE[status.update.kind] },
+    title: STATE_WORDS[status.update.kind].title,
+    status: { label: STATE_WORDS[status.update.kind].value, tone: STATE_TONE[status.update.kind] },
     ...detailOf(stateDetail(status.update)),
   }];
   const automatic = autoUpdateRow(status, actions);

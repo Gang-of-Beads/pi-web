@@ -415,6 +415,8 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
         return undefined;
       });
       const updateRun = await readUpdateRun();
+      /** While an update runs its state must be live, not whatever the cache still holds. */
+      if (updateRun !== undefined) piWebStatusCache.invalidate();
       return getPiWebStatus(sessionDaemon, {
         forceReleaseCheck: force,
         ...(profile === undefined ? {} : { activeAgentProfile: profile }),
@@ -423,7 +425,8 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
         unmetered: unmeteredNetwork(currentNativeServiceBackendKind()),
       }).then(async (status) => {
         /** A run that installed what it was for has nothing left to say. */
-        if (updateRun !== undefined && status.update?.kind !== "updating" && status.update?.kind !== "failed") await clearUpdateRun();
+        /** A run that ended well has nothing left to say; a failed one stays until a newer release or a retry. */
+        if (updateRun?.exitCode === 0 && status.update?.kind !== "failed") await clearUpdateRun();
         return status;
       });
     },

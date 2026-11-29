@@ -37,13 +37,16 @@ export const UPDATE_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 
 type RunVerdict = "none" | "running" | "failed" | "installed";
 
+/**
+ * A run is under way until its command says it ended: the status is written by the shell that ran
+ * the command, after it, so a successful update's own restart cannot lose it. An exit status answers
+ * it; no status for longer than the timeout is a failure.
+ */
 function runVerdict(facts: PiWebUpdateFacts): RunVerdict {
   const run = facts.run;
   if (run === undefined) return "none";
-  const installed = facts.installed !== undefined && !facts.newer(run.version, facts.installed);
-  if (run.exitCode !== undefined) return installed ? "installed" : "failed";
-  /** Installed and serving it: the command's last step, the restart, has happened, whether or not it lived to say so. */
-  if (installed && facts.webRunning === facts.installed) return "installed";
+  /** A command that said it failed failed, whatever the versions look like: the same version can be reinstalled. */
+  if (run.exitCode !== undefined) return run.exitCode === 0 && facts.installed !== undefined && !facts.newer(run.version, facts.installed) ? "installed" : "failed";
   const age = facts.nowMs - Date.parse(run.startedAt);
   return age >= 0 && age < UPDATE_RUN_TIMEOUT_MS ? "running" : "failed";
 }
