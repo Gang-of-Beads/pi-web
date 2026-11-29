@@ -152,7 +152,12 @@ export function buttonRow(html: HtmlTemplateTag, ui: PluginHostUi, buttons: read
   return html`<div style="display:flex;flex-wrap:wrap;gap:var(--pi-space-4)">${buttons.map((button) => render(button))}</div>`;
 }
 
-const STATE_TONE: Readonly<Record<PluginListTone, ListItemState["tone"]>> = { good: "success", attention: "warning", problem: "danger", neutral: "muted" };
+/**
+ * The mark shows only while the session itself is idle, so a goal that says it is running then is
+ * between turns or stalled: it wears the working colour as a ring, not the green of something
+ * that went well.
+ */
+const STATE_TONE: Readonly<Record<PluginListTone, ListItemState["tone"]>> = { good: "accent", attention: "warning", problem: "danger", neutral: "muted" };
 
 /**
  * The state a session tile in Navigate wears for the most pressing open goal the session created
@@ -162,7 +167,8 @@ const STATE_TONE: Readonly<Record<PluginListTone, ListItemState["tone"]>> = { go
  */
 export function sessionGoalState(goals: readonly GoalRecord[], stale: boolean): ListItemState | undefined {
   const open = sortGoals(goals.filter((goal) => !GOAL_STATUS[goal.status].finished));
-  const first = open[0];
+  /** One that waits for the reader comes before one that runs: the mark is the tile's one word. */
+  const first = open.find((goal) => GOAL_STATUS[goal.status].tone === "attention") ?? open[0];
   if (first === undefined) return undefined;
   const status = GOAL_STATUS[first.status];
   const more = open.length > 1 ? `, and ${String(open.length - 1)} more` : "";

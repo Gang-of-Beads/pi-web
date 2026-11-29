@@ -88,8 +88,13 @@ export class ListEntryPort {
     for (const label of this.host.registry.getListLabels(item.list, answeringMachine(subject, shownMachineId))) {
       const state = label.state;
       if (state === undefined) continue;
-      const answer = askPlugin(label, "state", "its state is not drawn on this item", () => state(this.itemContext(item)));
-      if (isListItemState(answer)) return { label: answer.label, tone: answer.tone };
+      const answer = askPlugin(label, "state", "its state is not drawn on this item", (): NavigateListState | undefined => {
+        const given: unknown = state(this.itemContext(item));
+        if (given === undefined) return undefined;
+        if (!isListItemState(given)) throw new Error("the answer is not { label, tone }");
+        return { label: given.label, tone: given.tone };
+      });
+      if (answer !== undefined) return answer;
     }
     return undefined;
   }

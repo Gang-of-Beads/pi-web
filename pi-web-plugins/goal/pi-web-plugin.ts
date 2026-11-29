@@ -253,7 +253,7 @@ const plugin: PiWebPlugin = {
 
     const sessionState = (context: ListItemContext): ListItemState | undefined => {
       const item = context.item;
-      if (item.list !== "sessions" || callOperation === undefined) return undefined;
+      if (item.list !== "sessions" || item.archived || callOperation === undefined) return undefined;
       rerender.labels.set(item.machineId, context.requestRender);
       const reading = allReading(item.machineId, LABEL_REFRESH_MS, true);
       const goals = reading.value?.workspaces.flatMap((workspace) => workspace.goals) ?? [];

@@ -472,6 +472,8 @@ export class AppNavigatePage extends LitElement {
     if (entries === undefined) return { subjects, labels: new Map(), labelLine: false, states: new Map() };
     const labels = new Map(rows.map(([key, subject]): [string, readonly NavigateListLabel[]] => [key, entries.labels(subject)]));
     const states = new Map(rows.flatMap(([key, subject]): [string, NavigateListState][] => {
+      /** Only a session tile has a state mark to draw it in. */
+      if (subject.list !== "sessions") return [];
       const state = entries.state(subject);
       return state === undefined ? [] : [[key, state]];
     }));
