@@ -3,7 +3,7 @@
  *
  * A Stop can arrive long after it was pressed: the machine was loaded, the link stalled. The daemon
  * used to stop whatever ran when it arrived, so a Stop pressed for a turn that had since ended cut
- * the next one, which the transcript then recorded as "You stopped this turn" (issue #111).
+ * the next one, which the transcript then recorded as a Stop of the reader's (issue #111).
  *
  * The page says where it stood in the session's stream when Stop was pressed. If a unit of work (a
  * run, a `!` command, a compaction outside a run) has ended after that position, the Stop was for

@@ -12,7 +12,7 @@ const ended = (lines: ChatLine[], message: unknown): ChatLine[] => applyTranscri
 describe("a failure pi retries", () => {
   it("never takes back the row of a turn the reader stopped (B30)", () => {
     const stopped = ended([user("go")], { role: "assistant", content: [], stopReason: "aborted", stoppedBy: "you", timestamp: 1 });
-    expect(texts(applyTranscriptEvent(stopped, retry) ?? stopped)).toEqual(["go", "You stopped this turn."]);
+    expect(texts(applyTranscriptEvent(stopped, retry) ?? stopped)).toEqual(["go", "This turn was stopped."]);
   });
 
   it("leaves the live transcript when the retry starts", () => {

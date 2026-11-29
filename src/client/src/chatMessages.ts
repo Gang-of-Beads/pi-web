@@ -182,6 +182,9 @@ function assistantFailure(message: unknown): { text: string; detail?: string } |
 }
 
 /**
+ * The Stop's row names nobody (owner, 2026-11-29): the daemon marks a Stop it was asked for, by this
+ * page, another device or a switch to a new session alike, so "You stopped" could be untrue.
+ *
  * What ended a reply that did not finish, read from fields only: the daemon's `stoppedBy: "you"`
  * marks a reply the reader's Stop ended (owner, 2026-09-30: only two aborted cases matter - you
  * stopped it, or it was interrupted), and otherwise pi's `stopReason` says error or aborted. The
@@ -202,7 +205,7 @@ export function failureKind(message: unknown): FailureKind {
 /** An error with no provider text is not classified: pi's classifiers read only provider text, never a stand-in. */
 const FAILURE_TEXT: Record<FailureKind, (stated: string | undefined, tool: string | undefined, provider: string | undefined) => string> = {
   failed: (stated, _tool, provider) => MODEL_FAILURE_SENTENCE[stated === undefined ? "provider" : modelFailure(stated, provider)],
-  "stopped-by-you": (_stated, tool) => (tool === undefined ? "You stopped this turn." : `You stopped this turn while it was running ${tool}.`),
+  "stopped-by-you": (_stated, tool) => (tool === undefined ? "This turn was stopped." : `This turn was stopped while it was running ${tool}.`),
   interrupted: (stated, tool) => `${tool === undefined ? "Interrupted before it finished" : `Interrupted while running ${tool}`}: ${stated ?? "Request was aborted"}`,
 };
 

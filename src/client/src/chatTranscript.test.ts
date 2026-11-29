@@ -126,7 +126,7 @@ describe("applyTranscriptEvent", () => {
     it("settles once when its message.end is applied twice", () => {
       const once = applyTranscriptEvent([textMessage("user", "go")], { type: "message.end", message: stopped }) ?? [];
       const twice = applyTranscriptEvent(once, { type: "message.end", message: stopped }) ?? once;
-      expect(texts(twice)).toEqual(["user:go", "assistant:tick 1.", "system:You stopped this turn."]);
+      expect(texts(twice)).toEqual(["user:go", "assistant:tick 1.", "system:This turn was stopped."]);
     });
 
     /** Review 6cc25868 F3: live, the row went behind a queued message; history puts it right after the reply. */
@@ -134,7 +134,7 @@ describe("applyTranscriptEvent", () => {
       const streaming = applyTranscriptEvent([textMessage("user", "go")], { type: "assistant.delta", text: "tick 1." }) ?? [];
       const queued = applyTranscriptEvent(streaming, { type: "message.append", message: { role: "user", content: "next" }, echo: true }) ?? streaming;
       const settled = applyTranscriptEvent(queued, { type: "message.end", message: stopped }) ?? queued;
-      expect(texts(settled)).toEqual(["user:go", "assistant:tick 1.", "system:You stopped this turn.", "user:next"]);
+      expect(texts(settled)).toEqual(["user:go", "assistant:tick 1.", "system:This turn was stopped.", "user:next"]);
     });
   });
 

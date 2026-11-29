@@ -91,11 +91,11 @@ describe("chat message normalization", () => {
     const bash = [{ type: "toolCall", name: "bash" }];
 
     it.each<[FailureKind, string | undefined, unknown, string]>([
-      ["stopped-by-you", aborted, { content: [], stopReason: "aborted", stoppedBy: "you" }, "You stopped this turn."],
-      ["stopped-by-you", aborted, { content: bash, stopReason: "aborted", stoppedBy: "you" }, "You stopped this turn while it was running bash."],
+      ["stopped-by-you", aborted, { content: [], stopReason: "aborted", stoppedBy: "you" }, "This turn was stopped."],
+      ["stopped-by-you", aborted, { content: bash, stopReason: "aborted", stoppedBy: "you" }, "This turn was stopped while it was running bash."],
       ["interrupted", aborted, { content: [], stopReason: "aborted" }, "Interrupted before it finished: This operation was aborted"],
       ["interrupted", aborted, { content: bash, stopReason: "aborted" }, "Interrupted while running bash: This operation was aborted"],
-      ["stopped-by-you", aborted, { content: [], stopReason: "error", stoppedBy: "you" }, "You stopped this turn."],
+      ["stopped-by-you", aborted, { content: [], stopReason: "error", stoppedBy: "you" }, "This turn was stopped."],
       ["failed", aborted, { content: [], stopReason: "error" }, "The model provider returned an error. Send a message to try again."],
       ["failed", "prompt is too long: 213462 tokens > 200000 maximum", { content: [], stopReason: "error" }, "The conversation is too long for this model. Send a message to try again."],
       ["failed", undefined, { content: [], stopReason: "error" }, "The model provider returned an error. Send a message to try again."],
@@ -117,19 +117,19 @@ describe("chat message normalization", () => {
     const stopped = { role: "assistant", content: [], stopReason: "aborted", errorMessage: "Request was aborted", stoppedBy: "you" };
 
     it("settles a Stop the reader pressed as one row, even before any text", () => {
-      expect(normalizeMessage(stopped)).toEqual([textMessage("system", "You stopped this turn.")]);
+      expect(normalizeMessage(stopped)).toEqual([textMessage("system", "This turn was stopped.")]);
     });
 
     it("keeps what the stopped reply had written, then says it was stopped", () => {
       expect(normalizeMessage({ ...stopped, content: [{ type: "text", text: "tick 1. tick 2." }] })).toEqual([
         textMessage("assistant", "tick 1. tick 2."),
-        textMessage("system", "You stopped this turn."),
+        textMessage("system", "This turn was stopped."),
       ]);
     });
 
     /** Review 6cc25868 N3: pi may end an aborted reply with a reason that never says "aborted". */
     it("reads the stop from stopReason, not from the words of the reason", () => {
-      expect(normalizeMessage({ ...stopped, errorMessage: "Request cancelled" })).toEqual([textMessage("system", "You stopped this turn.")]);
+      expect(normalizeMessage({ ...stopped, errorMessage: "Request cancelled" })).toEqual([textMessage("system", "This turn was stopped.")]);
       expect(normalizeMessage({ ...stopped, errorMessage: "Request cancelled", stoppedBy: undefined })).toEqual([textMessage("system", "Interrupted before it finished: Request cancelled")]);
     });
 
