@@ -415,8 +415,8 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
         return undefined;
       });
       const updateRun = await readUpdateRun();
-      /** While an update runs its state must be live, not whatever the cache still holds. */
-      if (updateRun !== undefined) piWebStatusCache.invalidate();
+      /** While an update runs its state must be live, not whatever the cache still holds; a failure may stay a day and need not. */
+      if (updateRun !== undefined && updateRun.exitCode === undefined) piWebStatusCache.invalidate();
       return getPiWebStatus(sessionDaemon, {
         forceReleaseCheck: force,
         ...(profile === undefined ? {} : { activeAgentProfile: profile }),
@@ -426,7 +426,8 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       }).then(async (status) => {
         /** A run that installed what it was for has nothing left to say. */
         /** A run that ended well has nothing left to say; a failed one stays until a newer release or a retry. */
-        if (updateRun?.exitCode === 0 && status.update?.kind !== "failed") await clearUpdateRun();
+        /** Only the record this read saw: a newer run may have started meanwhile. */
+        if (updateRun?.exitCode === 0 && (await readUpdateRun())?.startedAt === updateRun.startedAt) await clearUpdateRun();
         return status;
       });
     },
@@ -613,12 +614,21 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     await startUpdateRun({ version, by, command, start: (recorded) => selfUpdateService.start(recorded) });
     piWebStatusCache.invalidate();
   };
+  /**
+   * One start at a time across every path: the status read is hundreds of milliseconds before the
+   * write, so two callers can both see `available` and the second would overwrite the first's record.
+   */
+  let startingUpdate: Promise<void> | undefined;
   const applyUpdate = async (): Promise<void> => {
-    const status = await piWebStatusCache.refresh();
-    if (status.update?.kind === "updating") throw new Error(`an update to ${status.update.version} is already under way`);
-    const command = status.commands.update;
-    if (command === undefined || command === "") throw new Error("this machine has no update it can run from here (set updateCommand in Settings)");
-    await startTrackedUpdate(status.release.latestVersion ?? status.components.web.installedVersion ?? "the newest release", "reader", command);
+    if (startingUpdate !== undefined) throw new Error("an update is already under way");
+    startingUpdate = (async () => {
+      const status = await piWebStatusCache.refresh();
+      if (status.update?.kind === "updating") throw new Error(`an update to ${status.update.version} is already under way`);
+      const command = status.commands.update;
+      if (command === undefined || command === "") throw new Error("this machine has no update it can run from here (set updateCommand in Settings)");
+      await startTrackedUpdate(status.release.latestVersion ?? status.components.web.installedVersion ?? "the newest release", "reader", command);
+    })().finally(() => { startingUpdate = undefined; });
+    return startingUpdate;
   };
   registerSelfUpdateRoutes(app, { selfUpdate: { apply: applyUpdate, start: (command) => selfUpdateService.start(command) } });
   if (deps.autoUpdate === true) {

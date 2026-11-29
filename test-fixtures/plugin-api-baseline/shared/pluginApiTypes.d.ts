@@ -363,7 +363,7 @@ export type PiWebUpdateState = {
     readonly kind: "current";
 } | {
     readonly kind: "unknown";
-    readonly reason: "not-checked" | "check-failed" | "no-version";
+    readonly reason: "not-checked" | "check-failed" | "no-version" | "daemon-silent";
 };
 export interface PiWebAutoUpdateStatus {
     /** The reader's switch (`autoUpdate` in the machine's config). */

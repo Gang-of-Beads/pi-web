@@ -142,6 +142,8 @@ export interface PluginActivationContext {
    * the background update.
    */
   readonly savePiWebAutoUpdate?: (enabled: boolean) => Promise<void>;
+  /** Start this machine's PI WEB update, which the machine follows to its end. */
+  readonly applyPiWebUpdate?: () => Promise<void>;
   readonly openPage?: (pageId: QualifiedContributionId) => void;
   /**
    * Host utilities a plugin surface needs but must not reimplement: the same

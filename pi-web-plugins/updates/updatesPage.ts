@@ -188,8 +188,9 @@ function updateAction(status: PiWebStatusResponse, actions: UpdatesPageActions):
   const update = actions.update;
   const command = status.commands.update;
   const state = status.update;
-  const latest = state !== undefined && (state.kind === "available" || state.kind === "manual") ? state.version : undefined;
+  const latest = state !== undefined && (state.kind === "available" || state.kind === "manual" || state.kind === "failed") ? state.version : undefined;
   if (update === undefined || latest === undefined || command === undefined || command === "") return undefined;
+  if (state?.kind === "failed") return { id: "update", label: "Try again", primary: true, disabled: actions.piPackages.updater?.busy() === true, run: () => { update(command, latest); } };
   if (state?.kind === "manual") {
     return { id: "update", label: `Update to ${latest}`, primary: true, disabled: actions.piPackages.updater?.busy() === true, run: () => { update(command, latest); } };
   }
@@ -262,7 +263,7 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
   const web = status.components.web;
   const hasUpdateCommand = status.commands.update !== undefined && status.commands.update !== "";
   const restarts = restartActions(status, actions);
-  const update = status.update?.kind === "updating" || status.update?.kind === "failed" ? undefined : updateAction(status, actions);
+  const update = status.update?.kind === "updating" ? undefined : updateAction(status, actions);
   const stateRow: PluginListRow[] = status.update === undefined ? [] : [{
     id: "state",
     title: STATE_WORDS[status.update.kind].title,

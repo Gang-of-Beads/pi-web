@@ -45,11 +45,16 @@ describe("the machine's update state", () => {
       piWebUpdateState(facts({ run: run({ exitCode: 2 }) })),
       piWebUpdateState(facts({ run: run({ exitCode: 0 }) })),
       piWebUpdateState(facts({ run: run({ startedAt: new Date(NOW - UPDATE_RUN_TIMEOUT_MS - 1).toISOString() }) })),
+
     ].map((state) => (state.kind === "failed" ? state.reason : state.kind))).toEqual([
       "The update command failed (exit 2).",
       "The update command finished, but the new version is not installed.",
       "The update did not finish within 30 minutes.",
     ]);
+  });
+
+  it("leaves a run from a clock that stepped back as running, not as failed", () => {
+    expect(piWebUpdateState(facts({ run: run({ startedAt: new Date(NOW + 3_600_000).toISOString() }) })).kind).toBe("updating");
   });
 
   it("keeps a running command's last lines for the row", () => {
@@ -110,6 +115,7 @@ describe("the machine's update state", () => {
   });
 
   it("does not call a daemon that did not answer current", () => {
-    expect(piWebUpdateState(facts({ daemonRunning: undefined, installed: "2.202611.11", webRunning: "2.202611.11" }))).toEqual({ kind: "current" });
+    expect(piWebUpdateState(facts({ daemonRunning: undefined, installed: "2.202611.11", webRunning: "2.202611.11" }))).toEqual({ kind: "unknown", reason: "daemon-silent" });
+    expect(piWebUpdateState(facts({ daemonRunning: undefined, installed: "2.202611.11", webRunning: "2.202611.10" })).kind).toBe("restart-web");
   });
 });

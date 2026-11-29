@@ -38,7 +38,8 @@ export function updateStrip(state: PiWebUpdateState | undefined): UpdateStrip {
     case "restart-web":
       return state.kind;
     case "restart-daemon":
-      return "restart-daemon";
+      /** A daemon one build behind serves the same page: asking for a restart (it ends sessions) is the web build's call. */
+      return state.required ? "restart-daemon" : "none";
     /** An older daemon the web build cannot work with is a strip of its own; one it can wait for is not. */
     case "background":
     case "available":

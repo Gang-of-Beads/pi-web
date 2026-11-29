@@ -1535,7 +1535,9 @@ export class PiWebApp extends LitElement {
   private reloadWhenIdle(settled = false): void {
     if (this.versionStrip.kind === "none" || this.state.status?.isStreaming === true || this.anyDialogOpen() || document.visibilityState !== "visible") return;
     if (this.promptEditor?.draftText().trim() !== "") return;
-    const waiting = this.versionStrip.kind === "reload" ? this.versionStrip.serverVersion : this.versionStrip.installedVersion;
+    /** A reload moves the page, never the server: only a page older than its server is what a reload settles. */
+    if (this.versionStrip.kind !== "reload") return;
+    const waiting = this.versionStrip.serverVersion;
     if (this.autoReloadedFor === waiting) return;
     /**
      * A `!` command or a compaction shows nothing on the status to wait for, and a reload would take
@@ -4071,7 +4073,16 @@ export class PiWebApp extends LitElement {
       .onReorderMachines=${(order: readonly string[]) => { void this.machines.reorderMachines(order); }}
       .canReorderProjects=${!this.quickSwitcherBrowsingElsewhere()}
       .listEntries=${this.listEntries.forMachine(this.browsedMachineId())}
-    >${this.renderAppRowSlot(overlay ? "navigate-overlay" : "navigation-view")}</app-navigate-page>`;
+    >${this.phoneNavigationStrip(overlay)}${this.renderAppRowSlot(overlay ? "navigate-overlay" : "navigation-view")}</app-navigate-page>`;
+  }
+
+  /**
+   * The version strip inside the phone's navigation, which covers the chat it otherwise sits in
+   * (owner, 2026-11-29: "it disappears when I go to navigation"). Only the page's own copy: a
+   * desktop navigation column keeps it in the chat beside it.
+   */
+  private phoneNavigationStrip(overlay: boolean): TemplateResult | null {
+    return overlay && this.state.mainView === "navigation" ? this.renderVersionStrip() : null;
   }
 
   /** Whether the choices the page lists are still being read: the browsed machine's projects, or the selected machine's. */
@@ -7192,6 +7203,7 @@ function createPluginRegistry(dialogHost: PluginDialogHost, readPiWebStatus: (ma
     ui: createPluginHostUi(dialogHost),
     readPiWebStatus,
     savePiWebAutoUpdate: async (machineId, enabled) => { await configApi.saveConfig({ autoUpdate: enabled }, machineId); },
+    applyPiWebUpdate: async (machineId) => { await fleetApi.start(machineId, "update"); },
     openPage,
     fleet,
     fetchJson: (path, init) => request<unknown>(path, (value) => value, {
