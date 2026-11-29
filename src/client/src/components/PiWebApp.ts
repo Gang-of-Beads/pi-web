@@ -311,6 +311,9 @@ export const appStyles = css`${unsafeCSS(uiIconStyle)}
   @media (pointer: coarse) { .reload-banner .dismiss { min-width: var(--pi-control-height-touch); } }
 `;
 
+/** How long a page waits with nothing happening before it reloads itself for a new build. */
+const IDLE_RELOAD_SETTLE_MS = 10_000;
+
 const VERSION_STRIP_DISMISSED_KEY = "pi-web.versionStrip.dismissed";
 
 /** The strip the reader closed in this tab, so a reload keeps it closed while the versions stay the same. */
@@ -1002,6 +1005,7 @@ export class PiWebApp extends LitElement {
   @state() private dismissedVersionStrip: string | undefined = readDismissedVersionStrip();
   /** The version whose build this page already reloaded itself for, so a reload that lands does not loop. */
   private autoReloadedFor: string | undefined;
+  private idleReloadTimer: number | undefined;
   @state() private stripRestarting = false;
   @state() private sessionCleanupDialog: SessionCleanupDialogState | undefined;
   @state() private pluginDialogs: readonly PluginDialogEntry[] = [];
@@ -1525,13 +1529,22 @@ export class PiWebApp extends LitElement {
    * A new build of the page is waiting and nothing is in the way: the page reloads itself (owner,
    * 2026-11-29), once per version. A background update that leaves every open page asking for a tap
    * is not a background update. In the way: a running turn, something typed, an open dialog, a
-   * hidden tab. A strip still shows when it waits, and the reload offered by hand stays.
+   * hidden tab, and anything that happened in the last ten seconds. A strip shows when it waits, and
+   * the reload offered by hand stays.
    */
-  private reloadWhenIdle(): void {
+  private reloadWhenIdle(settled = false): void {
     if (this.versionStrip.kind === "none" || this.state.status?.isStreaming === true || this.anyDialogOpen() || document.visibilityState !== "visible") return;
     if (this.promptEditor?.draftText().trim() !== "") return;
     const waiting = this.versionStrip.kind === "reload" ? this.versionStrip.serverVersion : this.versionStrip.installedVersion;
     if (this.autoReloadedFor === waiting) return;
+    /**
+     * A `!` command or a compaction shows nothing on the status to wait for, and a reload would take
+     * the screen it writes to: the page waits until nothing has happened for a moment.
+     */
+    if (!settled) {
+      this.idleReloadTimer ??= window.setTimeout(() => { this.idleReloadTimer = undefined; this.reloadWhenIdle(true); }, IDLE_RELOAD_SETTLE_MS);
+      return;
+    }
     this.autoReloadedFor = waiting;
     this.hardReloadApp();
   }
