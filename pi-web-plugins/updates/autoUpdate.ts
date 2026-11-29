@@ -44,11 +44,3 @@ export function autoUpdateStalled(status: unknown, now: number): boolean {
   return field(release, "updateAvailable") === true && field(attempted, "version") === field(release, "latestVersion") && now - at > AUTO_UPDATE_GRACE_MS;
 }
 
-/**
- * Whether the machine updates itself, so there is nothing to ask: the switch is on, it has an
- * update to run, and that update has not already failed for the newest release. Read from an unparsed status.
- */
-export function autoUpdateRuns(status: unknown, now: number): boolean {
-  const command = field(field(status, "commands"), "autoUpdate");
-  return field(field(status, "autoUpdate"), "enabled") === true && typeof command === "string" && command !== "" && !autoUpdateStalled(status, now);
-}

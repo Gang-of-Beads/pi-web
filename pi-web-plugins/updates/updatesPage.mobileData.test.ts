@@ -12,6 +12,7 @@ function status(): PiWebStatusResponse {
     },
     release: { packageName: "@gang-of-beads/pi-web", updateAvailable: true, latestVersion: "2.0.0" },
     commands: { update: "pi-web update" },
+    update: { kind: "available", version: "2.0.0" },
     messages: [],
   };
 }

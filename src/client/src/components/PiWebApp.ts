@@ -165,6 +165,7 @@ import "./appShell/AppPanelEdgeControl";
 import { goToScope, type GoToScope, type NavigateListScope, type ShownPageKind } from "../goToScope";
 import { quickSwitcherSessionStates, sessionIdsIn } from "../quickSwitcher";
 import { restartHasLanded, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
+import { updateStateKey, updateStrip } from "../updateStateWords";
 import { oneRowPerIdentity } from "../transcriptInvariant";
 import { readPinnedSessionIds, togglePinnedSessionId, writePinnedSessionIds } from "../sessionPins";
 import { readPinnedProjectIds, togglePinnedProjectId, writePinnedProjectIds } from "../projectPins";
@@ -309,6 +310,9 @@ export const appStyles = css`${unsafeCSS(uiIconStyle)}
   .reload-banner .dismiss { margin-left: auto; min-width: var(--pi-control-height); padding: var(--pi-space-2); font-size: var(--pi-text-md); line-height: 1; }
   @media (pointer: coarse) { .reload-banner .dismiss { min-width: var(--pi-control-height-touch); } }
 `;
+
+/** How long a page waits with nothing happening before it reloads itself for a new build. */
+const IDLE_RELOAD_SETTLE_MS = 10_000;
 
 const VERSION_STRIP_DISMISSED_KEY = "pi-web.versionStrip.dismissed";
 
@@ -999,6 +1003,9 @@ export class PiWebApp extends LitElement {
   private quickSwitcherMachineId: string | undefined;
   @state() private versionStrip: VersionNotice = { kind: "none" };
   @state() private dismissedVersionStrip: string | undefined = readDismissedVersionStrip();
+  /** The version whose build this page already reloaded itself for, so a reload that lands does not loop. */
+  private autoReloadedFor: string | undefined;
+  private idleReloadTimer: number | undefined;
   @state() private stripRestarting = false;
   @state() private sessionCleanupDialog: SessionCleanupDialogState | undefined;
   @state() private pluginDialogs: readonly PluginDialogEntry[] = [];
@@ -1417,27 +1424,67 @@ export class PiWebApp extends LitElement {
    * to restart, where Reload alone fixed nothing. Either is the reader's move, never an automatic
    * one, and the reader can close the strip until the versions change (owner, 2026-10-31).
    */
+  /**
+   * The machine's update state says what the strip says (owner, 2026-11-29): one state per machine,
+   * read by the strip, the pop-up and the Updates page, so the three cannot contradict each other.
+   * A page older than its own server is the one thing the machine does not know, and it reads as a
+   * reload. The reader can close a strip until the state changes.
+   */
   private renderVersionStrip(): TemplateResult | null {
-    const notice = this.versionStrip;
-    const key = versionNoticeKey(notice);
-    if (notice.kind === "none" || key === undefined || key === this.dismissedVersionStrip) return null;
-    const reload = html`<button type="button" @click=${() => { this.hardReloadApp(); }}>Reload</button>`;
-    const dismiss = html`<button type="button" class="dismiss" aria-label="Close" title="Close" @click=${() => { this.dismissVersionStrip(key); }}>×</button>`;
-    if (notice.kind === "reload") {
-      return html`
-        <div class="reload-banner" role="status" aria-live="polite">
-          <span>The server was updated to ${notice.serverVersion}; this page is running ${__PI_WEB_CLIENT_VERSION__}.</span>
-          ${reload}${dismiss}
-        </div>`;
+    const strip = this.versionStrip.kind === "reload" ? "reload" : this.versionStrip.kind === "restart" ? "restart-web" : updateStrip(this.state.piWebStatus?.update);
+    if (strip === "none") return null;
+    const state = this.state.piWebStatus?.update;
+    const dismiss = html`<button type="button" class="dismiss" aria-label="Close" title="Close" @click=${() => { this.dismissVersionStrip(this.stripKey()); }}>×</button>`;
+    const { server, place, action } = this.pageServerRestart();
+    const restartKey = (process: StaleProcess): TemplateResult => action === undefined
+      ? html`<button type="button" ?disabled=${this.stripRestarting} @click=${() => { void this.restartFromStrip(process); }}>${this.stripRestarting ? "Restarting…" : "Restart"}</button>`
+      : html`<button type="button" @click=${() => { this.runAction(action); }}>${action.title}</button>`;
+    switch (strip) {
+      case "reload":
+        return html`
+          <div class="reload-banner" role="status" aria-live="polite">
+            <span>The server was updated to ${this.versionStrip.kind === "reload" ? this.versionStrip.serverVersion : ""}; this page is running ${__PI_WEB_CLIENT_VERSION__}.</span>
+            <button type="button" @click=${() => { this.hardReloadApp(); }}>Reload</button>${dismiss}
+          </div>`;
+      case "updating": {
+        const version = state?.kind === "updating" ? state.version : "";
+        return html`
+          <div class="reload-banner" role="status" aria-live="polite">
+            <span>Updating PI WEB to ${version}${state?.kind === "updating" && state.by === "background" ? " in the background" : ""}…</span>${dismiss}
+          </div>`;
+      }
+      case "failed":
+        return html`
+          <div class="reload-banner" role="status" aria-live="polite">
+            <span>${state?.kind === "failed" ? state.reason : "The update did not install."}</span>
+            <button type="button" @click=${() => { this.openUpdatesPage(); }}>Open Updates</button>${dismiss}
+          </div>`;
+      case "restart-web":
+        return html`
+          <div class="reload-banner" role="status" aria-live="polite">
+            <span>PI WEB ${state?.kind === "restart-web" ? state.installed : ""} is installed, but ${STALE_PROCESS_WORDS.web(server)} ${state?.kind === "restart-web" ? state.running : ""}. Restart PI WEB${place} to finish the update.</span>
+            ${restartKey("web")}${dismiss}
+          </div>`;
+      case "restart-daemon":
+        return html`
+          <div class="reload-banner" role="status" aria-live="polite">
+            <span>PI WEB ${state?.kind === "restart-daemon" ? state.installed : ""} is installed, but ${STALE_PROCESS_WORDS.sessiond(server)} ${state?.kind === "restart-daemon" ? state.running : ""}. Restarting it ends running sessions.</span>
+            ${restartKey("sessiond")}${dismiss}
+          </div>`;
     }
-    const { server, place, action: restart } = this.pageServerRestart();
-    return html`
-      <div class="reload-banner" role="status" aria-live="polite">
-        <span>PI WEB ${notice.installedVersion} is installed, but ${STALE_PROCESS_WORDS[notice.process](server)} ${notice.runningVersion}. Restart PI WEB${place} to finish the update.</span>
-        ${restart === undefined
-          ? html`<button type="button" ?disabled=${this.stripRestarting} @click=${() => { void this.restartFromStrip(notice.process); }}>${this.stripRestarting ? "Restarting…" : "Restart"}</button>`
-          : html`<button type="button" @click=${() => { this.runAction(restart); }}>${restart.title}</button>`}${dismiss}
-      </div>`;
+  }
+
+  /** The strip's dismissal: this state for these versions, so a change shows again. */
+  private stripKey(): string {
+    if (this.versionStrip.kind !== "none") return versionNoticeKey(this.versionStrip) ?? "none";
+    const state = this.state.piWebStatus?.update;
+    return state === undefined ? "none" : updateStateKey(state);
+  }
+
+  /** The Updates page of a machine, by the id the plugin registry qualified it to, and only that machine's. */
+  private openUpdatesPage(): void {
+    const page = this.plugins.getActiveGlobalPanels(selectedMachineId(this.state)).find((candidate) => candidate.localId === "global.updates");
+    if (page !== undefined) this.goTo(page.id);
   }
 
   /**
@@ -1475,6 +1522,31 @@ export class PiWebApp extends LitElement {
     } catch {
       // An unreachable version endpoint says nothing about staleness.
     }
+    this.reloadWhenIdle();
+  }
+
+  /**
+   * A new build of the page is waiting and nothing is in the way: the page reloads itself (owner,
+   * 2026-11-29), once per version. A background update that leaves every open page asking for a tap
+   * is not a background update. In the way: a running turn, something typed, an open dialog, a
+   * hidden tab, and anything that happened in the last ten seconds. A strip shows when it waits, and
+   * the reload offered by hand stays.
+   */
+  private reloadWhenIdle(settled = false): void {
+    if (this.versionStrip.kind === "none" || this.state.status?.isStreaming === true || this.anyDialogOpen() || document.visibilityState !== "visible") return;
+    if (this.promptEditor?.draftText().trim() !== "") return;
+    const waiting = this.versionStrip.kind === "reload" ? this.versionStrip.serverVersion : this.versionStrip.installedVersion;
+    if (this.autoReloadedFor === waiting) return;
+    /**
+     * A `!` command or a compaction shows nothing on the status to wait for, and a reload would take
+     * the screen it writes to: the page waits until nothing has happened for a moment.
+     */
+    if (!settled) {
+      this.idleReloadTimer ??= window.setTimeout(() => { this.idleReloadTimer = undefined; this.reloadWhenIdle(true); }, IDLE_RELOAD_SETTLE_MS);
+      return;
+    }
+    this.autoReloadedFor = waiting;
+    this.hardReloadApp();
   }
 
   /**
@@ -3525,6 +3597,18 @@ export class PiWebApp extends LitElement {
       || this.goToSheetOpen
       || this.state.actionPaletteOpen
       || this.state.commandDialog !== undefined
+      || this.state.modelDialog !== undefined
+      || this.state.thinkingDialog !== undefined
+      || this.state.themeDialog !== undefined
+      || this.sessionCleanupDialog !== undefined
+      || this.state.treeDialog !== undefined
+      || this.state.authDialog !== undefined
+      || this.pluginDialogs.length > 0;
+  }
+
+  /** Any dialog or menu layer is open, which a reload would close. */
+  private anyDialogOpen(): boolean {
+    return this.state.commandDialog !== undefined
       || this.state.modelDialog !== undefined
       || this.state.thinkingDialog !== undefined
       || this.state.themeDialog !== undefined

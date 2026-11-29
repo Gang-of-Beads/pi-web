@@ -4,6 +4,7 @@ import { customElement, property, state } from "lit/decorators.js";
 import type { PiWebFleetReport, PiWebFleetRunResponse } from "../../../../shared/apiTypes";
 import { interactiveSurfaceStyles } from "../shared";
 import { fleetBulkTargets, fleetMachineOffer, type FleetStatusRead } from "../../fleetMachineOffer";
+import { UPDATE_STATE_WORDS } from "../../updateStateWords";
 
 /**
  * The machines this server can act on, and the two actions worth taking on all
@@ -29,10 +30,22 @@ export class SettingsFleetSection extends LitElement {
   @state() private running: string | undefined;
   @state() private lastRun: PiWebFleetRunResponse | undefined;
 
+  /** The machine's update state in a word, so a row that needs nothing does not look like one that does. */
+  private stateWord(machineId: string): string | undefined {
+    const read = this.statuses[machineId];
+    const state = read?.kind === "read" ? read.status.update : undefined;
+    return state === undefined || state.kind === "current" ? undefined : UPDATE_STATE_WORDS[state.kind].short;
+  }
+
+  private isUpdating(machineId: string): boolean {
+    const read = this.statuses[machineId];
+    return read?.kind === "read" && read.status.update?.kind === "updating";
+  }
+
   override render() {
     const machines = this.report?.machines ?? [];
     const machineIds = machines.filter((machine) => machine.reachable ?? machine.online).map((machine) => machine.machineId);
-    const updateTargets = fleetBulkTargets(machineIds, this.statuses, "update");
+    const updateTargets = fleetBulkTargets(machineIds.filter((machineId) => !this.isUpdating(machineId)), this.statuses, "update");
     const restartTargets = fleetBulkTargets(machineIds, this.statuses, "restart");
     return html`
       <section class="fleet section-card">
@@ -55,6 +68,7 @@ export class SettingsFleetSection extends LitElement {
         <ul class="machines">
           ${machines.map((machine) => {
             const offer = fleetMachineOffer(this.statuses[machine.machineId]);
+            const stateWord = this.stateWord(machine.machineId);
             const keyDisabled = this.running !== undefined || !(machine.reachable ?? machine.online);
             return html`
             <li class=${machine.online ? "machine" : "machine offline"}>
@@ -64,6 +78,7 @@ export class SettingsFleetSection extends LitElement {
                 ${machine.online ? machine.version ?? "version unknown" : machine.error ?? "unreachable"}
                 ${machine.piVersion === undefined ? nothing : html` · pi ${machine.piVersion}`}
               </span>
+              ${stateWord === undefined ? nothing : html`<span class="note">${stateWord}</span>`}
               ${offer.notes.map((note) => html`<span class="note">${note}</span>`)}
               ${offer.update || offer.restart ? html`<span class="row-actions">
                 ${offer.update ? html`<button type="button" ?disabled=${keyDisabled} @click=${() => void this.run("update", [machine.machineId])}>Update</button>` : nothing}

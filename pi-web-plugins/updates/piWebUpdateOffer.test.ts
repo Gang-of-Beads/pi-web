@@ -1,35 +1,32 @@
 import { describe, expect, it } from "vitest";
-import type { PiWebComponentStatus, PiWebReleaseStatus, PiWebStatusResponse } from "@gang-of-beads/pi-web/plugin-api";
+import type { PiWebStatusResponse, PiWebUpdateState } from "@gang-of-beads/pi-web/plugin-api";
 import { answeredVersionsFrom, piWebOfferFacts, piWebUpdateOffer, withAnsweredVersion } from "./piWebUpdateOffer";
 
 /** The answer shape is the plugin API's own type, so a change to it on the server breaks this file's typecheck. */
 describe("the offer's facts, read from a machine's pi-web/status answer", () => {
-  const status = (web: Partial<PiWebComponentStatus>, release: Partial<PiWebReleaseStatus>) => ({
+  const status = (update: PiWebStatusResponse["update"]) => ({
     packageName: "@gang-of-beads/pi-web",
     generatedAt: "2026-10-01T14:09:11.652Z",
     components: {
-      web: { component: "web", label: "Web/UI", stale: false, available: true, ...web },
-      sessiond: { component: "sessiond", label: "Session daemon", runtimeVersion: "2.202609.1", stale: false, available: true },
+      web: { component: "web", label: "Web/UI", stale: false, available: true },
+      sessiond: { component: "sessiond", label: "Session daemon", stale: false, available: true },
     },
-    release: { packageName: "@gang-of-beads/pi-web", updateAvailable: false, checkedAt: "2026-10-01T13:41:34.536Z", ...release },
+    release: { packageName: "@gang-of-beads/pi-web", updateAvailable: false, checkedAt: "2026-10-01T13:41:34.536Z" },
     commands: { update: "pi-web update" },
     messages: [],
+    ...(update === undefined ? {} : { update }),
   }) satisfies PiWebStatusResponse;
 
-  it("reads the version the server compared the release against, so an available update is offered", () => {
-    const facts = piWebOfferFacts(status({ runtimeVersion: "2.202609.28", installedVersion: "2.202609.28" }, { latestVersion: "2.202610.1", updateAvailable: true }));
-
-    expect({ facts, verdict: piWebUpdateOffer({ running: facts.running, release: facts.release, answeredVersions: [] }) }).toEqual({
-      facts: { running: "2.202609.28", release: { latestVersion: "2.202610.1", updateAvailable: true }, updateCommand: "pi-web update" },
-      verdict: { kind: "offer", running: "2.202609.28", latest: "2.202610.1" },
-    });
+  it("reads the state the machine gives, and the update command", () => {
+    expect(piWebOfferFacts(status({ kind: "available", version: "2.202610.1" }))).toEqual({ updateState: { kind: "available", version: "2.202610.1" }, updateCommand: "pi-web update" });
   });
 
-  it("prefers the installed version, and falls back to the runtime version when none is installed", () => {
+  it("keeps only the two states the pop-up acts on", () => {
     expect([
-      piWebOfferFacts(status({ runtimeVersion: "2.202609.27", installedVersion: "2.202609.28" }, {})).running,
-      piWebOfferFacts(status({ runtimeVersion: "2.202609.27" }, {})).running,
-    ]).toEqual(["2.202609.28", "2.202609.27"]);
+      piWebOfferFacts(status({ kind: "manual", version: "2.202610.1" })).updateState,
+      piWebOfferFacts(status({ kind: "background", version: "2.202610.1" })).updateState,
+      piWebOfferFacts(status({ kind: "updating", version: "2.202610.1", startedAt: "2026-10-01T13:00:00.000Z", by: "reader" })).updateState,
+    ]).toEqual([{ kind: "manual", version: "2.202610.1" }, undefined, undefined]);
   });
 
   it("reads the answered versions, and none from an answer of another shape", () => {
@@ -38,54 +35,39 @@ describe("the offer's facts, read from a machine's pi-web/status answer", () => 
   });
 
   it("knows nothing from an answer of another shape", () => {
-    expect([piWebOfferFacts(undefined), piWebOfferFacts({ version: "1.0.0", release: "x", components: [] })]).toEqual([
-      { running: undefined, release: {} },
-      { running: undefined, release: {} },
-    ]);
+    expect([piWebOfferFacts(undefined), piWebOfferFacts({ version: "1.0.0", release: "x", components: [] })])
+      .toEqual([{ updateState: undefined, updateCommand: undefined }, { updateState: undefined, updateCommand: undefined }]);
   });
 });
 
 /**
- * Owner's ruling: one popup per version per machine, a version is answered by
- * "Don't remind me about these versions" (closing it reminds a day later), and
- * the offer is about PI WEB - which is what carries the pi the sessions
- * actually run.
+ * Owner's rulings: one popup per version per machine, a version is answered by "Don't remind me about
+ * these versions" (closing it reminds a day later), and the popup asks only where the machine's own
+ * update state says a reader may act (2026-11-29).
  */
 describe("the PI WEB update offer", () => {
   it("offers an available version nobody has answered", () => {
-    expect(piWebUpdateOffer({
-      running: "2.202609.6",
-      release: { latestVersion: "2.202609.7", updateAvailable: true },
-      answeredVersions: [],
-    })).toEqual({ kind: "offer", running: "2.202609.6", latest: "2.202609.7" });
+    expect(piWebUpdateOffer({ state: { kind: "available", version: "2.202609.7" }, answeredVersions: [] }))
+      .toEqual({ kind: "offer", running: "2.202609.7", latest: "2.202609.7" });
   });
 
-  it("stays quiet when the machine reports no update", () => {
-    expect(piWebUpdateOffer({
-      running: "2.202609.7",
-      release: { latestVersion: "2.202609.7", updateAvailable: false },
-      answeredVersions: [],
-    })).toEqual({ kind: "none", reason: "up-to-date" });
+  it("stays quiet in every state that is not the reader's to act on", () => {
+    const states: PiWebUpdateState[] = [{ kind: "background", version: "2.202609.7", waiting: "wifi" }, { kind: "updating", version: "2.202609.7", startedAt: "2026-10-01T13:00:00.000Z", by: "reader" }, { kind: "restart-web", installed: "2.202609.7", running: "2.202609.6" }, { kind: "current" }, { kind: "manual", version: "2.202609.7" }];
+    expect(states.map((state) => piWebUpdateOffer({ state, answeredVersions: [] }))).toEqual(Array.from({ length: 5 }, () => ({ kind: "none", reason: "not-available" })));
   });
 
   it("stays quiet about a version this machine already answered", () => {
-    expect(piWebUpdateOffer({
-      running: "2.202609.6",
-      release: { latestVersion: "2.202609.7", updateAvailable: true },
-      answeredVersions: ["2.202609.7"],
-    })).toEqual({ kind: "none", reason: "answered" });
+    expect(piWebUpdateOffer({ state: { kind: "available", version: "2.202609.7" }, answeredVersions: ["2.202609.7"] }))
+      .toEqual({ kind: "none", reason: "answered" });
   });
 
   it("says it does not know rather than claiming up to date", () => {
-    expect(piWebUpdateOffer({ running: undefined, release: { latestVersion: "2.202609.7", updateAvailable: true }, answeredVersions: [] }))
-      .toEqual({ kind: "none", reason: "unknown-release" });
-    expect(piWebUpdateOffer({ running: "2.202609.6", release: undefined, answeredVersions: [] }))
-      .toEqual({ kind: "none", reason: "unknown-release" });
+    expect(piWebUpdateOffer({ state: undefined, answeredVersions: [] })).toEqual({ kind: "none", reason: "unknown" });
   });
 
   it("offers again when a newer version appears", () => {
     const answered = withAnsweredVersion([], "2.202609.7");
-    expect(piWebUpdateOffer({ running: "2.202609.6", release: { latestVersion: "2.202609.8", updateAvailable: true }, answeredVersions: answered }))
+    expect(piWebUpdateOffer({ state: { kind: "available", version: "2.202609.8" }, answeredVersions: answered }))
       .toMatchObject({ kind: "offer", latest: "2.202609.8" });
   });
 
