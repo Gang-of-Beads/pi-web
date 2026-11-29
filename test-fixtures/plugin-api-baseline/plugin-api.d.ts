@@ -60,6 +60,8 @@ export interface PluginActivationContext {
      * the background update.
      */
     readonly savePiWebAutoUpdate?: (enabled: boolean) => Promise<void>;
+    /** Start this machine's PI WEB update, which the machine follows to its end. Rejects when it could not start or one is already under way. Absent on hosts older than the tracked update. */
+    readonly applyPiWebUpdate?: () => Promise<void>;
     /** Show one of the app's pages by its qualified id (a plugin's global or workspace page), as Go to does. Absent on older hosts. */
     readonly openPage?: (pageId: QualifiedContributionId) => void;
     /**

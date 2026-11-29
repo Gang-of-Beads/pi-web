@@ -70,16 +70,18 @@ export class PluginRegistry {
   private readonly fetchJson: ((path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>) | undefined;
   private readonly readPiWebStatus: ((machineId: string) => Promise<unknown>) | undefined;
   private readonly savePiWebAutoUpdate: ((machineId: string, enabled: boolean) => Promise<void>) | undefined;
+  private readonly applyPiWebUpdate: ((machineId: string) => Promise<void>) | undefined;
   private readonly openPage: ((pageId: QualifiedContributionId) => void) | undefined;
 
   private readonly ui: PluginHostUi | undefined;
   private readonly fleet: PluginFleetSource | undefined;
   private readonly facts = new PluginFactBus({ "machine.reachability-changed": (listening) => { this.fleet?.watchReachability(listening); } });
 
-  constructor(hostServices?: { fetchJson?: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>; readPiWebStatus?: (machineId: string) => Promise<unknown>; savePiWebAutoUpdate?: (machineId: string, enabled: boolean) => Promise<void>; ui?: PluginHostUi; openPage?: (pageId: QualifiedContributionId) => void; fleet?: PluginFleetSource }) {
+  constructor(hostServices?: { fetchJson?: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>; readPiWebStatus?: (machineId: string) => Promise<unknown>; savePiWebAutoUpdate?: (machineId: string, enabled: boolean) => Promise<void>; applyPiWebUpdate?: (machineId: string) => Promise<void>; ui?: PluginHostUi; openPage?: (pageId: QualifiedContributionId) => void; fleet?: PluginFleetSource }) {
     this.fetchJson = hostServices?.fetchJson;
     this.readPiWebStatus = hostServices?.readPiWebStatus;
     this.savePiWebAutoUpdate = hostServices?.savePiWebAutoUpdate;
+    this.applyPiWebUpdate = hostServices?.applyPiWebUpdate;
     this.openPage = hostServices?.openPage;
     this.ui = hostServices?.ui;
     this.fleet = hostServices?.fleet;
@@ -111,6 +113,7 @@ export class PluginRegistry {
       if (registration.settings !== undefined) this.settingsByPlugin.set(runtimePluginId, Object.freeze({ ...registration.settings }));
       const readPiWebStatus = this.readPiWebStatus;
       const savePiWebAutoUpdate = this.savePiWebAutoUpdate;
+      const applyPiWebUpdate = this.applyPiWebUpdate;
       const statusMachineId = registration.machineId ?? "local";
       const fleet = this.fleet?.open();
       if (fleet !== undefined) this.addDisposer(runtimePluginId, fleet.dispose);
@@ -128,6 +131,7 @@ export class PluginRegistry {
         ...(this.ui === undefined ? {} : { ui: this.ui }),
         ...(readPiWebStatus === undefined ? {} : { readPiWebStatus: () => readPiWebStatus(statusMachineId) }),
         ...(savePiWebAutoUpdate === undefined ? {} : { savePiWebAutoUpdate: (enabled: boolean) => savePiWebAutoUpdate(statusMachineId, enabled) }),
+        ...(applyPiWebUpdate === undefined ? {} : { applyPiWebUpdate: () => applyPiWebUpdate(statusMachineId) }),
         ...(this.openPage === undefined ? {} : { openPage: this.openPage }),
         on: <K extends PluginLifecycleEventKind>(kind: K, listener: PluginLifecycleListener<K>) => this.subscribe(runtimePluginId, kind, listener),
         sessions: this.facts.sessionFacts(runtimePluginId),
