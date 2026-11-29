@@ -162,8 +162,8 @@ const STATE_TONE: Readonly<Record<PluginListTone, ListItemState["tone"]>> = { go
 /**
  * The state a session tile in Navigate wears for the most pressing open goal the session created
  * (issue #85): a mark where the tile's own state goes, in place of the line of text that clipped on
- * a phone and took the label line from every tile. Progress is the Goals page's to show; the words
- * here are the mark's name.
+ * a phone and took the label line from every tile. The words, progress included, are the mark's
+ * name, which a pointer can ask for; the Goals page shows them to everyone.
  */
 export function sessionGoalState(goals: readonly GoalRecord[], stale: boolean): ListItemState | undefined {
   const open = sortGoals(goals.filter((goal) => !GOAL_STATUS[goal.status].finished));

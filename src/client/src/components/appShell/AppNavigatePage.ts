@@ -77,7 +77,7 @@ export type NavigateKind = "sessions" | "machine" | "project";
  * and the transcript already animates work this way. Every category wears the
  * switcher's mark and words (B14); an unknown state wears none.
  */
-/** The states a session wears no mark of its own for, so a plugin's state may take the place. */
+/** The states that say nothing is going on: a plugin's state takes the idle dot's place, or the empty one of a session not known. */
 const PLUGIN_STATE_SHOWS: ReadonlySet<NavigateSessionState> = new Set(["idle", "unknown"]);
 
 function renderNavigateStateMark(state: NavigateSessionState, pluginState?: NavigateListState) {

@@ -310,7 +310,8 @@ const plugin: PiWebPlugin = {
           fronts: GOAL_SURFACE,
           render: renderGlobalPage,
         }],
-        listLabels: [{ id: "session-goal", list: "sessions", order: 400, state: sessionState }],
+        // `render` answers nothing: a PI WEB before the state mark refuses a contribution without it, and with it the whole plugin, which a page one release behind its machine would then lose.
+        listLabels: [{ id: "session-goal", list: "sessions", order: 400, render: () => undefined, state: sessionState }],
         toolRenderers: [
           { id: "goal-todo", toolName: "goal_todo", render: (view) => renderGoalTodoCall(html, view) },
           { id: "goal-plan", toolName: "goal_plan", render: (view) => renderGoalPlanCall(html, view) },
