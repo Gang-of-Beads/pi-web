@@ -1,6 +1,6 @@
 import type { FleetMachine } from "../../../shared/pluginApiTypes";
 import { isRecord } from "../../../shared/unknownValues";
-import type { NavigateChoiceList, NavigateListAction, NavigateListEntries, NavigateListLabel, NavigateListSection, NavigateListSubject } from "../navigateListEntries";
+import type { NavigateChoiceList, NavigateListAction, NavigateListEntries, NavigateListLabel, NavigateListSection, NavigateListState, NavigateListSubject } from "../navigateListEntries";
 import type { SessionSectionDefinition, SessionSectionSubject } from "../sessionOrder";
 import { askPlugin } from "./pluginContainment";
 import type { PluginRegistry } from "./registry";
@@ -38,6 +38,15 @@ interface ContributedSection {
  * row still showing the previous machine's session right after a switch never meets the new
  * machine's plugins (data carries its scope).
  */
+const LIST_STATE_TONES: ReadonlySet<string> = new Set(["accent", "success", "warning", "danger", "muted"]);
+
+function isListItemState(value: unknown): value is NavigateListState {
+  if (typeof value !== "object" || value === null) return false;
+  const label: unknown = Reflect.get(value, "label");
+  const tone: unknown = Reflect.get(value, "tone");
+  return typeof label === "string" && label !== "" && typeof tone === "string" && LIST_STATE_TONES.has(tone);
+}
+
 export class ListEntryPort {
   constructor(private readonly host: ListEntryHost) {}
 
@@ -45,6 +54,7 @@ export class ListEntryPort {
   forMachine(shownMachineId: string): NavigateListEntries {
     return {
       labels: (subject) => this.labels(subject, shownMachineId),
+      state: (subject) => this.state(subject, shownMachineId),
       actions: (subject) => this.actions(subject, shownMachineId),
       sections: (list) => this.choiceSections(list, shownMachineId),
     };
@@ -65,9 +75,28 @@ export class ListEntryPort {
     const item = this.itemOf(subject);
     if (item === undefined) return [];
     return this.host.registry.getListLabels(item.list, answeringMachine(subject, shownMachineId)).flatMap((label) => {
-      const content = askPlugin(label, "render", "its label is not drawn on this item", () => label.render(this.itemContext(item)));
+      const render = label.render;
+      if (render === undefined) return [];
+      const content = askPlugin(label, "render", "its label is not drawn on this item", () => render(this.itemContext(item)));
       return content === undefined ? [] : [{ id: label.id, content }];
     });
+  }
+
+  private state(subject: NavigateListSubject, shownMachineId: string): NavigateListState | undefined {
+    const item = this.itemOf(subject);
+    if (item === undefined) return undefined;
+    for (const label of this.host.registry.getListLabels(item.list, answeringMachine(subject, shownMachineId))) {
+      const state = label.state;
+      if (state === undefined) continue;
+      const answer = askPlugin(label, "state", "its state is not drawn on this item", (): NavigateListState | undefined => {
+        const given: unknown = state(this.itemContext(item));
+        if (given === undefined) return undefined;
+        if (!isListItemState(given)) throw new Error("the answer is not { label, tone }");
+        return { label: given.label, tone: given.tone };
+      });
+      if (answer !== undefined) return answer;
+    }
+    return undefined;
   }
 
   private actions(subject: NavigateListSubject, shownMachineId: string): NavigateListAction[] {

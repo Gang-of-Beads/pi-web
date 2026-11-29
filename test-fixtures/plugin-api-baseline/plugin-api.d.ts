@@ -426,12 +426,24 @@ export interface PluginContributions {
  * where any item has a label reserves the line on every tile, so tiles keep one height. Read on
  * every draw: return what is cached, start any read yourself, and call `requestRender` when it
  * changes. A render that throws draws nothing for that item and is logged once.
+ *
+ * `state` gives an item a state of the plugin's own instead of, or beside, a line: the host draws
+ * it where the item's own state mark goes, as a ring in the tone's colour with the words as its
+ * name, while the item has no state of its own to show (a session that is idle). Nothing is
+ * reserved for it, so tiles keep their height. The first contribution in `order` that answers
+ * wins. A contribution gives `render`, `state`, or both.
  */
 export interface ListLabelContribution {
     id: LocalContributionId;
     list: ListKind;
     order?: number;
-    render: (context: ListItemContext) => TemplateResult | undefined;
+    render?: (context: ListItemContext) => TemplateResult | undefined;
+    state?: (context: ListItemContext) => ListItemState | undefined;
+}
+/** A state a plugin gives a list item: a few words a reader can ask for, and the colour of its mark. */
+export interface ListItemState {
+    label: string;
+    tone: "accent" | "success" | "warning" | "danger" | "muted";
 }
 /**
  * Entries in every item's menu of a Navigate list, after the host's own entries and before its

@@ -16,7 +16,7 @@ import { ListMotion } from "../../listMotion";
 import type { BreadcrumbSegment } from "../../switcherBreadcrumb";
 import { ActivityClock, modifiedMs, sessionRowKind, shownArchived, type SessionRowKind } from "../../sessionOrder";
 import { listFolds, type ListFolds } from "../../listFolds";
-import { mergedOrder, navigateChoiceSections, type NavigateChoiceList, type NavigateChoiceSection, type NavigateListAction, type NavigateListEntries, type NavigateListLabel, type NavigateListSubject } from "../../navigateListEntries";
+import { mergedOrder, navigateChoiceSections, type NavigateChoiceList, type NavigateChoiceSection, type NavigateListAction, type NavigateListEntries, type NavigateListLabel, type NavigateListState, type NavigateListSubject } from "../../navigateListEntries";
 import { disclosureIconStyle, renderDisclosureIcon } from "../disclosureIcon.js";
 import { renderChatIcon, renderCheckIcon, renderChevronRightIcon, renderGearIcon, renderGridIcon, renderMachineIcon, renderMenuIcon, renderPendingRingIcon, renderPinIcon, renderProjectIcon, uiIconStyle } from "../uiIcons.js";
 import { actionMenuStyles, interactiveSurfaceStyles, pageScrollerStyles } from "../shared";
@@ -77,7 +77,11 @@ export type NavigateKind = "sessions" | "machine" | "project";
  * and the transcript already animates work this way. Every category wears the
  * switcher's mark and words (B14); an unknown state wears none.
  */
-function renderNavigateStateMark(state: NavigateSessionState) {
+/** The states that say nothing is going on: a plugin's state takes the idle dot's place, or the empty one of a session not known. */
+const PLUGIN_STATE_SHOWS: ReadonlySet<NavigateSessionState> = new Set(["idle", "unknown"]);
+
+function renderNavigateStateMark(state: NavigateSessionState, pluginState?: NavigateListState) {
+  if (pluginState !== undefined && PLUGIN_STATE_SHOWS.has(state)) return html`<span class="session-state declared" data-tone=${pluginState.tone} role="img" title=${pluginState.label} aria-label=${pluginState.label}></span>`;
   if (state === "unknown") return nothing;
   const label = SESSION_STATE_LABELS[state];
   if (state === "opening") return renderOpeningStateMark(label);
@@ -101,6 +105,8 @@ interface NavigateView {
   readonly subjects: ReadonlyMap<string, NavigateListSubject>;
   /** Each row's plugin labels, by row key. */
   readonly labels: ReadonlyMap<string, readonly NavigateListLabel[]>;
+  /** The state a plugin gives a row, by row key; drawn while the row has no state of its own. */
+  readonly states: ReadonlyMap<string, NavigateListState>;
   /** Some row of the list has a label, so every tile reserves the line and the tiles keep one height. */
   readonly labelLine: boolean;
   /** The rows the list draws, in order: what `ListMotion` compares between renders. */
@@ -460,12 +466,18 @@ export class AppNavigatePage extends LitElement {
   }
 
   /** Every row as list contributions see it, its plugin labels read once per draw, and whether the list reserves their line. */
-  private rowEntries(rows: readonly (readonly [string, NavigateListSubject])[]): Pick<NavigateView, "subjects" | "labels" | "labelLine"> {
+  private rowEntries(rows: readonly (readonly [string, NavigateListSubject])[]): Pick<NavigateView, "subjects" | "labels" | "labelLine" | "states"> {
     const subjects = new Map(rows);
     const entries = this.listEntries;
-    if (entries === undefined) return { subjects, labels: new Map(), labelLine: false };
+    if (entries === undefined) return { subjects, labels: new Map(), labelLine: false, states: new Map() };
     const labels = new Map(rows.map(([key, subject]): [string, readonly NavigateListLabel[]] => [key, entries.labels(subject)]));
-    return { subjects, labels, labelLine: [...labels.values()].some((line) => line.length > 0) };
+    const states = new Map(rows.flatMap(([key, subject]): [string, NavigateListState][] => {
+      /** Only a session tile has a state mark to draw it in. */
+      if (subject.list !== "sessions") return [];
+      const state = entries.state(subject);
+      return state === undefined ? [] : [[key, state]];
+    }));
+    return { subjects, labels, labelLine: [...labels.values()].some((line) => line.length > 0), states };
   }
 
   /** A machine or project choice as list contributions see it. */
@@ -1205,7 +1217,7 @@ export class AppNavigatePage extends LitElement {
         @touchstart=${draggable ? (event: TouchEvent) => { this.reorder.touchStart(id, event, isSelecting(this.selection.state) ? "rest" : "batch-hold"); } : nothing}
         @click=${(event: MouseEvent) => { if (this.selection.click(group, id, event) === "row") this.tapSessionRow(row, event.currentTarget); }}
       >
-        <span class="row-title"><span class="row-icon" data-kind="session">${this.rowIcon(group, id, renderChatIcon())}</span>${row.pinned ? html`<span class="pin" title="Pinned" aria-label="Pinned">${renderPinIcon()}</span>` : nothing}<span class="row-name">${label}</span>${opening ? renderOpeningSpinner() : renderNavigateStateMark(row.state)}</span>
+        <span class="row-title"><span class="row-icon" data-kind="session">${this.rowIcon(group, id, renderChatIcon())}</span>${row.pinned ? html`<span class="pin" title="Pinned" aria-label="Pinned">${renderPinIcon()}</span>` : nothing}<span class="row-name">${label}</span>${opening ? renderOpeningSpinner() : renderNavigateStateMark(row.state, this.view?.states.get(sessionRowKey(row)))}</span>
         ${this.opening?.key === key && this.opening.phase !== "going" ? html`<span class="row-path">${renderOpeningWords(this.opening, key)}</span>` : mark !== undefined ? renderMark(mark) : renderSessionPath(row)}
         ${this.renderLabelLine(sessionRowKey(row))}
       </button>
@@ -1282,6 +1294,13 @@ export class AppNavigatePage extends LitElement {
        half on the board. Only the animated mark widens; the still states keep
        the circle. */
     .session-state.running { width: auto; min-width: var(--pi-dot-md); overflow: visible; }
+    /* A plugin's state is a ring, as the host's own "work still running" is: something about the
+       session beyond its turn. Solid marks stay the host's. */
+    .session-state.declared { background: transparent; border: 2px solid var(--declared-tone, var(--pi-muted)); animation: none; }
+    .session-state.declared[data-tone="accent"] { --declared-tone: var(--pi-accent); }
+    .session-state.declared[data-tone="success"] { --declared-tone: var(--pi-success); }
+    .session-state.declared[data-tone="warning"] { --declared-tone: var(--pi-warning); }
+    .session-state.declared[data-tone="danger"] { --declared-tone: var(--pi-danger); }
     /* One box, two things: the name on the left and the menu on the right
        live inside the same bordered row. The menu used to float outside the
        box, which read as a stray glyph beside the list. */
