@@ -76,8 +76,3 @@ export function piWebUpdateState(facts: PiWebUpdateFacts): PiWebUpdateState {
   if (facts.canUpdateInBackground && facts.backgroundEnabled) return { kind: "background", version: facts.latest, ...(facts.unmetered ? {} : { waiting: "wifi" as const }) };
   return facts.canUpdate ? { kind: "available", version: facts.latest } : { kind: "manual", version: facts.latest };
 }
-
-/** The states in which the machine has nothing under way and nothing pending: the only ones a pop-up may interrupt. */
-export function updateOfferable(state: PiWebUpdateState): state is Extract<PiWebUpdateState, { kind: "available" }> {
-  return state.kind === "available";
-}

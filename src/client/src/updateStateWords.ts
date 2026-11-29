@@ -24,11 +24,6 @@ export function updateStateKey(state: PiWebUpdateState): string {
   return `${state.kind}:${versions}`;
 }
 
-/** States a restart of the web process finishes. */
-export function webRestartNeeded(state: PiWebUpdateState): boolean {
-  return state.kind === "restart-web" || (state.kind === "restart-daemon");
-}
-
 /**
  * The states the strip speaks about, with what the machine needs. A state that is only news (an
  * available release, the background update) is the pop-up's and the Updates page's, never the strip.

@@ -14,11 +14,6 @@ import type { PiWebUpdateState } from "@gang-of-beads/pi-web/plugin-api";
  * every session.
  */
 
-export interface PiWebRelease {
-  latestVersion?: string;
-  updateAvailable?: boolean;
-}
-
 export type PiWebUpdateVerdict =
   | { kind: "none"; reason: "not-available" | "answered" | "no-command" | "unknown" }
   | { kind: "offer"; running: string; latest: string };
