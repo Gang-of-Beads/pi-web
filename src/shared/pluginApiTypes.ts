@@ -341,11 +341,31 @@ export interface PiWebVersionResponse {
   };
 }
 
+/** An update the machine started and follows: until its command ends, and after it when it did not install. */
+export interface PiWebUpdateRun {
+  readonly version: string;
+  readonly startedAt: string;
+  readonly by: "background" | "reader";
+  /** The command's exit status, once it ended. */
+  readonly exitCode?: number;
+  /** The last lines the command wrote. */
+  readonly tail?: string;
+}
+
+export type PiWebUpdateState =
+  | { readonly kind: "updating"; readonly version: string; readonly startedAt: string; readonly by: PiWebUpdateRun["by"]; readonly tail?: string }
+  | { readonly kind: "failed"; readonly version: string; readonly at: string; readonly reason: string; readonly tail?: string }
+  | { readonly kind: "restart-web"; readonly installed: string; readonly running: string }
+  | { readonly kind: "restart-daemon"; readonly installed: string; readonly running: string; readonly required: boolean }
+  | { readonly kind: "background"; readonly version: string; readonly waiting?: "wifi" }
+  | { readonly kind: "available"; readonly version: string }
+  | { readonly kind: "manual"; readonly version: string }
+  | { readonly kind: "current" }
+  | { readonly kind: "unknown"; readonly reason: "not-checked" | "check-failed" | "no-version" };
+
 export interface PiWebAutoUpdateStatus {
   /** The reader's switch (`autoUpdate` in the machine's config). */
   enabled: boolean;
-  /** The last version a background update was started for, and when: one that is still not installed did not work. */
-  attempted?: { version: string; at: string };
 }
 
 export interface PiWebStatusResponse extends PiWebVersionResponse {
@@ -365,6 +385,8 @@ export interface PiWebStatusResponse extends PiWebVersionResponse {
   };
   /** Whether this machine updates PI WEB by itself in the background; absent from a PI WEB older than the setting. */
   autoUpdate?: PiWebAutoUpdateStatus;
+  /** The one state of this machine's PI WEB update, which every surface reads; absent from a PI WEB older than it. */
+  update?: PiWebUpdateState;
   messages: PiWebStatusMessage[];
   /** The machine's user-scope pi packages and their newest versions; absent from a PI WEB that does not report them, which says nothing about updates. */
   piPackages?: PiPackageUpdates;

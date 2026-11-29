@@ -24,6 +24,7 @@ describe("the updates plugin offers a newer PI WEB and pi packages", () => {
       components: { web: { component: "web", runtimeVersion: "2.202609.28", installedVersion: "2.202609.28" } },
       release: { latestVersion: "2.202610.1", updateAvailable: true },
       commands: { update: "pi-web update" },
+      update: { kind: "available", version: "2.202610.1" },
       piPackages: {
         listing: "listed",
         checkedAt: "2026-10-01T14:00:00.000Z",
@@ -54,14 +55,15 @@ describe("the updates plugin offers a newer PI WEB and pi packages", () => {
     packageLine?.querySelector("button")?.click();
     await vi.waitFor(() => { expect([...host.querySelectorAll("li")].find((line) => line.textContent.includes("pi-tool"))?.querySelector(".status")?.textContent).toBe("updated"); });
     button("Don't remind me about these versions")?.click();
-    await vi.waitFor(() => { expect(operations).toHaveLength(3); });
+    // The pop-up reads the offer's memory, re-reads the status once before showing, then records.
+    await vi.waitFor(() => { expect(operations.filter((operation) => operation !== "offer.read")).toHaveLength(2); });
 
     expect({ label: dialog.label, posted, operations, commandShown: host.textContent.includes("pi-web update"), pinnedOffered: host.textContent.includes("pi-pinned") }).toEqual({
       label: "Updates on this machine",
       posted: [["api/machines/local/pi-packages/update", { method: "POST", body: { source: "npm:pi-tool" } }]],
       commandShown: false,
       pinnedOffered: false,
-      operations: ["offer.read", ["offer.answer", { version: "2.202610.1" }], ["offer.answer-packages", { pairs: ["npm:pi-tool@1.3.0"] }]],
+      operations: ["offer.read", "offer.read", ["offer.answer", { version: "2.202610.1" }], ["offer.answer-packages", { pairs: ["npm:pi-tool@1.3.0"] }]],
     });
   });
 });

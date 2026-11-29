@@ -1,6 +1,6 @@
 import type { TemplateResult } from "lit";
 import { answeredVersionsFrom, piWebOfferFacts, piWebUpdateOffer, updateCommandOf } from "./piWebUpdateOffer.js";
-import { autoUpdateOffered, autoUpdateRuns } from "./autoUpdate.js";
+import { autoUpdateOffered } from "./autoUpdate.js";
 import { createPiPackageUpdater, type PiPackageUpdater } from "./piPackageUpdater.js";
 import { showPiWebUpdateNotice, showUpdatesOffer, type PiWebLineAction } from "./updateOfferDialog.js";
 import { piPackagesFrom, piWebOnlyOfferMemory, updatesOffer, updatesOfferMemoryFrom, type UpdatesOfferMemory } from "./updatesOffer.js";
@@ -10,6 +10,15 @@ import { isMeteredConnection, readMobileDataChoice, writeMobileDataChoice, type 
 import { servicesRestartNote, updatesPageModel, type ClockTime, type RestartTarget, type UpdatesPageActions } from "./updatesPage.js";
 
 /** Run an update command in a new shell in the machine's home folder, shown on the global Terminal page. */
+/** A package update's failure in words a reader can act on: the link, the machine's refusal, or the command's own line. */
+function packageFailureWords(describeError: (error: unknown) => string): (error: unknown) => string {
+  return (error) => {
+    const said = describeError(error).trim();
+    if (/Failed to fetch|NetworkError|load failed/i.test(said)) return "Could not reach the machine; try again.";
+    return said === "" ? "The update failed." : said;
+  };
+}
+
 function runCommandInTerminal(terminal: GlobalPanelTerminal, label: string, command: string): void {
   void terminal.runInNewTerminal({ title: label, command }).catch((error: unknown) => {
     console.error(`Updates plugin failed to run "${label}"`, error);
@@ -118,7 +127,7 @@ function updaterFor(state: UpdatesPluginState, context: PluginActivationContext,
   if (fetchJson === undefined || ui === undefined) return undefined;
   const existing = state.updaters.get(machineId);
   if (existing !== undefined) return existing;
-  const created = createPiPackageUpdater({ machineId, fetchJson, describeError: ui.describeError });
+  const created = createPiPackageUpdater({ machineId, fetchJson, describeError: packageFailureWords(ui.describeError) });
   created.onChange(() => { state.rerenderPage?.(); });
   state.updaters.set(machineId, created);
   return created;
@@ -322,7 +331,12 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
   let decisions: Promise<void> = Promise.resolve();
   const settled = (): boolean => shown || disposed;
 
-  const decide = async (status: unknown): Promise<void> => {
+  let consideredStatus: unknown;
+  const decideFresh = async (status: unknown): Promise<void> => { await decide(status, true); };
+  const decide = async (status: unknown, passive = false): Promise<void> => {
+    consideredStatus = status;
+    /** The re-read's answer is the one that counts, even if an earlier one already showed. */
+    if (passive) shown = false;
     if (settled()) return;
     const writes = state.popupWrites;
     const read = await readOfferMemory(callOperation);
@@ -334,7 +348,7 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
     if (settled()) return;
     const memory = current || state.packagesEnabled === undefined ? read.memory : { ...read.memory, packagesEnabled: state.packagesEnabled };
     const facts = piWebOfferFacts(status);
-    const piWeb = piWebUpdateOffer({ running: facts.running, release: facts.release, answeredVersions: memory.answeredVersions, automatic: autoUpdateRuns(status, Date.now()) });
+    const piWeb = piWebUpdateOffer({ state: piWebOfferFacts(status).updateState, answeredVersions: memory.answeredVersions });
     const piPackages = piPackagesFrom(status);
     const verdict = updatesOffer({ piWeb, piPackages, memory, now: Date.now() });
     if (verdict.kind !== "offer") {
@@ -346,6 +360,17 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
         }, OFFER_REREAD_MS);
       }
       return;
+    }
+    /**
+     * The read may be minutes old (the status is cached): read once more before showing, so a pop-up
+     * never asks for an update the strip already reports as under way (owner, 2026-11-29).
+     */
+    if (!passive && rereads < OFFER_REREADS) {
+      rereads += 1;
+      const fresh = await readStatus().catch(() => undefined);
+      if (disposed) return;
+      /** Another status arrived meanwhile and may have shown already; this answer is the one that counts. */
+      if (fresh !== undefined && fresh !== consideredStatus) return decideFresh(fresh);
     }
     shown = true;
     showUpdatesOffer(verdict, {

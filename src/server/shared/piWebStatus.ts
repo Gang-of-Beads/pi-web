@@ -22,6 +22,8 @@ import type { NativeServiceBackendKind } from "../../nativeServices/servicePlan.
 import { termuxRunScriptPath, termuxServiceActionArgs, termuxServiceDirectory } from "../../nativeServices/termuxServices.js";
 import { checkNpmAllowScripts, piWebGlobalInstallCommand, PI_WEB_PACKAGE_NAME, type NpmAllowScriptsVerdict } from "./npmAllowScripts.js";
 import { ownService } from "./ownService.js";
+import { SESSIOND_REQUIRED_VERSION } from "./sessiondRequired.js";
+import { piWebUpdateState, type PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
 import { declaredUpdateOffered, serviceRestartState } from "./serviceRestartState.js";
 import { installationRestartRefusal, installationRestartState, serviceRestartOffered, type InstallationRestartState } from "../../shared/serviceRestart.js";
 
@@ -97,8 +99,10 @@ export interface PiWebStatusOptions {
   nixProfile?: () => Promise<NixProfileElements | undefined>;
   /** The web process's pi package update check, already read: this module asks no registry for packages. */
   piPackages?: PiPackageUpdates;
-  /** The background update's last attempt, already read by the web process. */
-  autoUpdateAttempt?: { version: string; at: string };
+  /** The update this machine started and follows, already read by the web process. */
+  updateRun?: PiWebUpdateRun;
+  /** False on a phone that is not on Wi-Fi; the web process reads its interfaces. */
+  unmetered?: boolean;
   /** The service this web/API process runs as; the session daemon reports its own. */
   webOwnService?: () => Promise<PiWebOwnService>;
 }
@@ -217,6 +221,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
     web: { ...web, serviceRestart: restartStates.web },
     sessiond: { ...sessiond, serviceRestart: restartStates.sessiond },
   };
+  const backgroundEnabled = autoUpdateEnabled(options.loadConfig ?? loadPiWebConfig);
   const advice = release.updateAvailable && release.latestVersion !== undefined ? await updateAdvice[updateAdviceKind(commands.update)](checkNpmAllowScripts) : "";
   const messages = [...buildMessages(components, release, commands, advice), ...piPackageMessages(options.piPackages)];
   return {
@@ -224,7 +229,22 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
     components,
     release,
     commands,
-    autoUpdate: { enabled: autoUpdateEnabled(options.loadConfig ?? loadPiWebConfig), ...(options.autoUpdateAttempt === undefined ? {} : { attempted: options.autoUpdateAttempt }) },
+    autoUpdate: { enabled: backgroundEnabled },
+    update: piWebUpdateState({
+      installed: web.installedVersion ?? web.runtimeVersion,
+      webRunning: web.runtimeVersion,
+      daemonRunning: sessiond.available ? sessiond.runtimeVersion : undefined,
+      latest: release.latestVersion,
+      release: release.skipped === true ? "skipped" : release.error !== undefined ? "failed" : release.updateAvailable ? "newer" : "current",
+      canUpdate: commands.update !== undefined && commands.update !== "",
+      canUpdateInBackground: commands.autoUpdate !== undefined,
+      backgroundEnabled,
+      unmetered: options.unmetered !== false,
+      daemonRequired: SESSIOND_REQUIRED_VERSION,
+      run: options.updateRun,
+      nowMs: Date.now(),
+      newer: isNewerPackageVersion,
+    }),
     messages,
     ...(options.piPackages === undefined ? {} : { piPackages: options.piPackages }),
   };

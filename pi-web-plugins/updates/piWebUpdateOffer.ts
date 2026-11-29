@@ -1,3 +1,5 @@
+import type { PiWebUpdateState } from "@gang-of-beads/pi-web/plugin-api";
+
 /**
  * Whether this machine should be offered a PI WEB update, and who remembers
  * the answer.
@@ -18,30 +20,29 @@ export interface PiWebRelease {
 }
 
 export type PiWebUpdateVerdict =
-  | { kind: "none"; reason: "unknown-release" | "up-to-date" | "answered" | "automatic" }
+  | { kind: "none"; reason: "not-available" | "answered" | "no-command" | "unknown" }
   | { kind: "offer"; running: string; latest: string };
 
+/**
+ * The pop-up asks only where the machine's update state says a reader may act: `available`. Every
+ * other state is either already under way, waiting for a restart, in the background or not this
+ * machine's to update (owner, 2026-11-29) - asking then is what let the pop-up contradict the strip.
+ */
 export function piWebUpdateOffer(input: {
-  running: string | undefined;
-  release: PiWebRelease | undefined;
+  state: PiWebUpdateState | undefined;
   answeredVersions: readonly string[];
-  /** The machine updates itself in the background, so there is nothing to ask. */
-  automatic?: boolean;
 }): PiWebUpdateVerdict {
-  if (input.automatic === true) return { kind: "none", reason: "automatic" };
-  const latest = input.release?.latestVersion;
-  if (input.running === undefined || input.running === "" || latest === undefined || latest === "") {
-    return { kind: "none", reason: "unknown-release" };
-  }
-  if (input.release?.updateAvailable !== true || latest === input.running) return { kind: "none", reason: "up-to-date" };
-  if (input.answeredVersions.includes(latest)) return { kind: "none", reason: "answered" };
-  return { kind: "offer", running: input.running, latest };
+  const state = input.state;
+  if (state === undefined) return { kind: "none", reason: "unknown" };
+  if (state.kind !== "available") return { kind: "none", reason: "not-available" };
+  if (input.answeredVersions.includes(state.version)) return { kind: "none", reason: "answered" };
+  return { kind: "offer", running: state.version, latest: state.version };
 }
 
 /** What the offer reads from a machine's `pi-web/status` answer. */
 export interface PiWebStatusOfferFacts {
-  running: string | undefined;
-  release: PiWebRelease;
+  /** The machine's update state, when the pop-up may ask for it (`available`) or must only open the page (`manual`). */
+  updateState: PiWebUpdateState | undefined;
   /** The machine's PI WEB update command; without one the pop-up's PI WEB line opens the Updates page instead. */
   updateCommand: string | undefined;
 }
@@ -56,16 +57,10 @@ export interface PiWebStatusOfferFacts {
  */
 export function piWebOfferFacts(status: unknown): PiWebStatusOfferFacts {
   const record = recordAt(status);
-  const release = recordAt(record["release"]);
-  const web = recordAt(recordAt(record["components"])["web"]);
-  const latestVersion = nonEmptyString(release["latestVersion"]);
-  const updateAvailable = release["updateAvailable"];
+  const update = recordAt(record["update"]);
+  const version = nonEmptyString(update["version"]);
   return {
-    running: nonEmptyString(web["installedVersion"]) ?? nonEmptyString(web["runtimeVersion"]),
-    release: {
-      ...(latestVersion === undefined ? {} : { latestVersion }),
-      ...(typeof updateAvailable === "boolean" ? { updateAvailable } : {}),
-    },
+    updateState: update["kind"] === "available" && version !== undefined ? { kind: "available", version } : update["kind"] === "manual" && version !== undefined ? { kind: "manual", version } : undefined,
     updateCommand: updateCommandOf(record["commands"]),
   };
 }

@@ -58,7 +58,9 @@ import {
 import { registerFleetRoutes } from "./updates/fleetRoutes.js";
 import { createRestartService, registerRestartRoutes } from "./updates/restartRoutes.js";
 import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/selfUpdateRoutes.js";
-import { autoUpdateAttemptFile, createAutoUpdater, readAutoUpdateAttempt } from "./updates/autoUpdate.js";
+import { createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
+import { clearUpdateRun, readUpdateRun, startUpdateRun } from "./updates/updateRun.js";
+import type { PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
 import { currentNativeServiceBackendKind } from "./updates/detachedCommand.js";
 import { registerMachineProxyRoutes } from "./machines/machineProxyRoutes.js";
 import { registerPluginBackendProxyRoutes } from "./plugins/pluginBackendProxyRoutes.js";
@@ -412,12 +414,17 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
         app.log.warn({ err: error }, "Could not read this machine's pi packages for the update check");
         return undefined;
       });
-      const autoUpdateAttempt = await readAutoUpdateAttempt(autoUpdateAttemptFile());
+      const updateRun = await readUpdateRun();
       return getPiWebStatus(sessionDaemon, {
         forceReleaseCheck: force,
         ...(profile === undefined ? {} : { activeAgentProfile: profile }),
         ...(piPackages === undefined ? {} : { piPackages }),
-        ...(autoUpdateAttempt === undefined ? {} : { autoUpdateAttempt }),
+        ...(updateRun === undefined ? {} : { updateRun }),
+        unmetered: unmeteredNetwork(currentNativeServiceBackendKind()),
+      }).then(async (status) => {
+        /** A run that installed what it was for has nothing left to say. */
+        if (updateRun !== undefined && status.update?.kind !== "updating" && status.update?.kind !== "failed") await clearUpdateRun();
+        return status;
       });
     },
     { onError: (error) => { app.log.warn({ err: error }, "failed to refresh PI WEB status cache"); } },
@@ -595,9 +602,23 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   const installation = () => installationRestartCheck(sessionDaemon);
   const restartService = createRestartService(app.log, installation);
   const selfUpdateService = createSelfUpdateService(app.log, installation);
-  registerSelfUpdateRoutes(app, { selfUpdate: selfUpdateService });
+  /**
+   * Every update of this PI WEB, the reader's and the background's, is one tracked run
+   * (`updateRun.ts`), so the machine's update state can say it is under way and how it ended.
+   */
+  const startTrackedUpdate = async (version: string, by: PiWebUpdateRun["by"], command: string): Promise<void> => {
+    await startUpdateRun({ version, by, command, start: (recorded) => selfUpdateService.start(recorded) });
+    piWebStatusCache.invalidate();
+  };
+  const applyUpdate = async (): Promise<void> => {
+    const status = await piWebStatusCache.refresh();
+    if (status.update?.kind === "updating") throw new Error(`an update to ${status.update.version} is already under way`);
+    const command = status.commands.update;
+    if (command === undefined || command === "") throw new Error("this machine has no update it can run from here (set updateCommand in Settings)");
+    await startTrackedUpdate(status.release.latestVersion ?? status.components.web.installedVersion ?? "the newest release", "reader", command);
+  };
+  registerSelfUpdateRoutes(app, { selfUpdate: { apply: applyUpdate, start: (command) => selfUpdateService.start(command) } });
   if (deps.autoUpdate === true) {
-    const attemptFile = autoUpdateAttemptFile();
     const autoUpdater = createAutoUpdater({
       enabled: () => {
         try {
@@ -607,15 +628,13 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
         }
       },
       status: () => piWebStatusCache.refresh(),
-      start: (command) => selfUpdateService.start(command),
-      backend: currentNativeServiceBackendKind,
-      attemptFile,
+      start: (version, command) => startTrackedUpdate(version, "background", command),
       log: app.log,
     });
     app.addHook("onClose", (_instance, done) => { autoUpdater.stop(); done(); });
   }
   registerRestartRoutes(app, { restart: restartService });
-  registerFleetRoutes(app, machines, { restart: restartService, selfUpdate: selfUpdateService });
+  registerFleetRoutes(app, machines, { restart: restartService, selfUpdate: { apply: applyUpdate, start: (command) => selfUpdateService.start(command) } });
 
   registerMachineProxyRoutes(app, machines);
 

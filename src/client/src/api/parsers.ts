@@ -8,6 +8,7 @@ import { parseServerSettingsStatus, publicPluginConfig } from "../../../shared/p
 import { recordedDurationMs } from "../../../shared/toolDuration";
 import { parseSessionStep } from "./sessionStepParser";
 import type { PendingRestart, ServerVersionFacts, StaleProcess } from "../versionSkew";
+import type { PiWebUpdateState } from "../../../shared/pluginApiTypes";
 import { parseScreenLines, parseScreenWidth, parseSelectedLine } from "./screenLinesParser";
 import { PI_WEB_PLUGIN_LIFECYCLE_VERSION, PROJECT_TRUST_DEFAULTS, EXTENSION_DIALOG_EDITOR_MAX_LENGTH, EXTENSION_DIALOG_ID_MAX_LENGTH, EXTENSION_DIALOG_INPUT_MAX_LENGTH,
   EXTENSION_DIALOG_SCREEN_MAX_LINES, EXTENSION_DIALOG_PROSE_MAX_LENGTH, EXTENSION_DIALOG_TEXT_MAX_LENGTH, SESSION_NOTIFICATION_LIMIT, SESSION_NOTIFICATION_MESSAGE_BYTES, SESSION_UNREAD_CATALOG_ID_MAX_LENGTH, SESSION_UNREAD_COMPLETED_AT_MAX_LENGTH, SESSION_UNREAD_CWD_MAX_LENGTH, SESSION_UNREAD_LIMIT, SESSION_UNREAD_SESSION_ID_MAX_LENGTH, type ArchiveSessionsResponse, type PendingExtensionDialog, type AuthProviderOption, type AuthProviderStatus, type AuthProvidersResponse, type AuthStatusSource, type AuthType, type CommandOption, type CommandResult, type DeleteWorkspaceFileResponse, type FoldedMarkdown, type FoldedMarkdownSection, type ExtensionDialogAnswer, type ExtensionDialogCloseReason, type ExtensionDialogCloseResponse, type ExtensionDialogKind, type ExtensionDialogOutcome, type ExtensionDialogScreen, type FileContentResponse, type FileSuggestion, type FileTreeEntry, type FileTreeResponse, type GlobalSessionEvent, type Machine, type MachineHealth, type MachineKind, type MachineRuntime, type MachineStatus, type MessagePage, type ModelSelectionResponse, type MoveWorkspaceFileResponse, type OAuthFlowState, type PiWebCapability, type PiWebComponentStatus, type PiWebConfigEnvOverrides, type PiWebConfigResponse, type PiWebConfigValues, type PiWebDeprecatedAgentInput, type PiWebInstallationInfo, type PiWebPluginConfigMap, type PiWebPluginInfo, type PiWebPluginsResponse, type PiWebPluginScope, type PiPackageListing, type PiPackageServerProcess, type PiPackageSourceKind, type PiPackageUpdate, type PiPackageUpdates, type PiPackageUpdateState, type PiWebReleaseStatus, type PiWebRuntimeComponent, type PiWebRuntimeResponse, type PiWebServiceComponent, type PiWebServiceRestartState, type PiWebShortcutConfig, type PiWebStatusMessage, type PiWebStatusResponse, type PiWebStatusSeverity, type Project, type QueuedSessionMessage, type SavedPromptAttachment, type SessionBulkArchiveResponse, type SessionBulkDeleteArchivedResponse, type SessionBulkFailure, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupProjectSummary, type SessionCleanupThresholds, type SessionCleanupTotals, type SessionInfo, type SessionModel, type WorkspaceTrustResponse, type SessionModelCatalogResponse, type SessionModelCatalogEntry, type SessionNotification, type SessionNotificationClearReason, type SessionNotificationDismissThrough, type SessionNotificationInboxDelta, type SessionNotificationInboxEvent, type SessionNotificationDismissResponse, type SessionNotificationInboxSnapshot, type SessionNotificationSeverity, type SessionNotificationSummary, type PluginSurfacePresence, type SessionStatus, type SessionStatusCatalogSnapshot, type InterruptedRunInfo, type InterruptedRunSnapshot, type SessionStreamSnapshot, type SessionStreamSync, type SessionTranscriptTail, type SessionUiEvent, type SessionUnreadAcknowledgeResponse, type SessionUnreadCatalogSnapshot, type SessionUnreadEvent, type SessionUnreadSummary, type SlashCommand, type TerminalCommandRun, type TerminalCommandRunStatus, type TerminalInfo, type TerminalUiEvent, type WorkspaceChangedUiEvent, type PinsChangedUiEvent, type PluginsChangedUiEvent, type ThinkingLevelsResponse, type WriteWorkspaceFileResponse, type Workspace, type WorkspaceEffectiveConfig } from "../../../shared/apiTypes";
@@ -2232,6 +2233,7 @@ export function parsePiWebStatusResponse(value: unknown): PiWebStatusResponse {
     release: parsePiWebReleaseStatus(record["release"]),
     commands: parsePiWebCommands(record["commands"]),
     ...optionalField("autoUpdate", lenientAutoUpdateStatus(record["autoUpdate"])),
+    ...optionalField("update", lenientUpdateState(record["update"])),
     messages: arrayOf(parsePiWebStatusMessage)(record["messages"]),
     ...optionalField("piPackages", lenientPiPackageUpdates(record["piPackages"])),
   };
@@ -2440,6 +2442,50 @@ function lenientAutoUpdateStatus(value: unknown): PiWebStatusResponse["autoUpdat
     enabled: value["enabled"],
     ...(isRecord(attempted) && typeof attempted["version"] === "string" && typeof attempted["at"] === "string" ? { attempted: { version: attempted["version"], at: attempted["at"] } } : {}),
   };
+}
+
+/** Read leniently: a status from another machine's older PI WEB carries none. */
+function lenientUpdateState(value: unknown): PiWebUpdateState | undefined {
+  if (!isRecord(value)) return undefined;
+  const kind = value["kind"];
+  const text = (key: string): string | undefined => (typeof value[key] === "string" ? value[key] : undefined);
+  const withTail = (given: string | undefined): { tail?: string } => (given === undefined ? {} : { tail: given });
+  const state = (candidate: PiWebUpdateState): PiWebUpdateState => candidate;
+  switch (kind) {
+    case "updating": {
+      const version = text("version"); const startedAt = text("startedAt");
+      return version === undefined || startedAt === undefined ? undefined : state({ kind, version, startedAt, by: value["by"] === "background" ? "background" : "reader", ...withTail(text("tail")) });
+    }
+    case "failed": {
+      const version = text("version"); const at = text("at"); const reason = text("reason");
+      return version === undefined || at === undefined || reason === undefined ? undefined : state({ kind, version, at, reason, ...withTail(text("tail")) });
+    }
+    case "restart-web": {
+      const installed = text("installed"); const running = text("running");
+      return installed === undefined || running === undefined ? undefined : state({ kind, installed, running });
+    }
+    case "restart-daemon": {
+      const installed = text("installed"); const running = text("running");
+      return installed === undefined || running === undefined ? undefined : state({ kind, installed, running, required: value["required"] === true });
+    }
+    case "background": {
+      const version = text("version");
+      return version === undefined ? undefined : state({ kind, version, ...(value["waiting"] === "wifi" ? { waiting: "wifi" as const } : {}) });
+    }
+    case "available":
+    case "manual": {
+      const version = text("version");
+      return version === undefined ? undefined : state({ kind, version });
+    }
+    case "current":
+      return state({ kind });
+    case "unknown": {
+      const reason = value["reason"];
+      return reason === "not-checked" || reason === "check-failed" || reason === "no-version" ? state({ kind, reason }) : undefined;
+    }
+    default:
+      return undefined;
+  }
 }
 
 function parsePiWebCommands(value: unknown): PiWebStatusResponse["commands"] {
