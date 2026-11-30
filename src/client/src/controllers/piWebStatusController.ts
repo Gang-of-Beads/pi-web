@@ -6,6 +6,12 @@ export interface PiWebStatusControllerDependencies {
   onRefreshError?: (machineId: string, error: unknown) => void;
   /** A status shown says the machine's pi package check still runs; `refresh()` once it can carry the answer. */
   onPackageCheckRunning?: (machineId: string) => void;
+  /**
+   * A status shown says an update runs; `refresh({ fresh: true })` soon. Its end is said only by a
+   * later status, and the regular cadence (a quarter of an hour) left a failed run reading as under
+   * way all that time.
+   */
+  onUpdateRunning?: (machineId: string) => void;
   now?: () => number;
 }
 
@@ -24,6 +30,7 @@ export class PiWebStatusController {
   private readonly api: Pick<typeof piWebApi, "piWebStatus" | "checkForUpdates">;
   private readonly onRefreshError: (machineId: string, error: unknown) => void;
   private readonly onPackageCheckRunning: (machineId: string) => void;
+  private readonly onUpdateRunning: (machineId: string) => void;
   private readonly packageCheckRereads = new Map<string, number>();
   private requestSequence = 0;
   private pendingUpdateCheck: { machineId: string; requestSequence: number; promise: Promise<void> } | undefined;
@@ -38,6 +45,7 @@ export class PiWebStatusController {
     this.api = dependencies.api ?? piWebApi;
     this.onRefreshError = dependencies.onRefreshError ?? (() => undefined);
     this.onPackageCheckRunning = dependencies.onPackageCheckRunning ?? (() => undefined);
+    this.onUpdateRunning = dependencies.onUpdateRunning ?? (() => undefined);
     this.now = dependencies.now ?? (() => Date.now());
   }
 
@@ -66,15 +74,15 @@ export class PiWebStatusController {
     return flight;
   }
 
-  async refresh(): Promise<void> {
+  async refresh(options: { readonly fresh?: boolean } = {}): Promise<void> {
     const machineId = selectedMachineId(this.getState());
     if (this.pendingUpdateCheck?.machineId === machineId) return;
     const requestSequence = ++this.requestSequence;
     try {
-      const piWebStatus = await this.read(machineId);
+      const piWebStatus = await this.read(machineId, options);
       if (!this.isCurrent(machineId, requestSequence)) return;
       this.setState({ piWebStatus });
-      this.followPackageCheck(machineId, piWebStatus);
+      this.follow(machineId, piWebStatus);
     } catch (error) {
       if (!this.isCurrent(machineId, requestSequence)) return;
       this.setState({ piWebStatus: undefined });
@@ -93,7 +101,7 @@ export class PiWebStatusController {
         this.reads.set(machineId, { answer: { at: this.now(), value: piWebStatus } });
         if (!this.isCurrent(machineId, requestSequence)) return;
         this.setState({ piWebStatus });
-        this.followPackageCheck(machineId, piWebStatus);
+        this.follow(machineId, piWebStatus);
         throwForUnsuccessfulReleaseCheck(piWebStatus);
       })
       .catch((error: unknown) => {
@@ -104,6 +112,12 @@ export class PiWebStatusController {
       });
     this.pendingUpdateCheck = { machineId, requestSequence, promise };
     return promise;
+  }
+
+  /** What a status shown still owes: the end of an update under way, the answer of a package check. */
+  private follow(machineId: string, status: PiWebStatusResponse): void {
+    this.followPackageCheck(machineId, status);
+    if (status.update?.kind === "updating") this.onUpdateRunning(machineId);
   }
 
   /**

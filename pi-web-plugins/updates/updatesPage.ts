@@ -22,8 +22,8 @@ export interface UpdatesPageActions {
   readonly checking: boolean;
   /** Start an update command; absent when this page cannot run commands. */
   readonly update: ((command: string, version: string) => void) | undefined;
-  /** Why the last update the reader started here could not start, until the status says it runs. */
-  readonly updateFailure?: string | undefined;
+  /** Why the reader's latest Update did not start, and the version it was for: told while that version is still the one to install. */
+  readonly updateFailure?: { readonly words: string; readonly version: string } | undefined;
   /** Start a restart command; absent when this page cannot run commands. */
   readonly restart: ((target: RestartTarget, command: string) => void) | undefined;
   /** Open the Settings field where the update command is saved; absent on older hosts. */
@@ -136,10 +136,15 @@ function serviceRow(id: string, component: PiWebComponentStatus): PluginListRow 
   return { id, title: component.label, ...body, ...detailOf([body.detail, restartWords].filter((part) => part !== undefined).join(" · ")) };
 }
 
-/** What the state's row says under its words: the failure's reason and the command's last lines, the version at stake, why it is unknown or waits. */
-function stateDetail(state: PiWebUpdateState): string | undefined {
+/**
+ * What the state's row says under its words: the failure's reason and the command's last lines, the
+ * version at stake, why it is unknown or waits. A machine that updates by hand also gets the command
+ * to run there, since it has no key that would run it.
+ */
+function stateDetail(state: PiWebUpdateState, clock: ClockTime, command: string | undefined): string | undefined {
+  if (state.kind === "manual" && command !== undefined && command !== "") return `${state.version}\nRun on the machine: ${command}`;
   if (state.kind === "failed") return [state.reason, state.tail].filter((part) => part !== undefined).join("\n");
-  if (state.kind === "updating") return [`started ${state.startedAt}`, state.tail].filter((part) => part !== undefined).join("\n");
+  if (state.kind === "updating") return [`started ${clock(state.startedAt) ?? state.startedAt}`, state.tail].filter((part) => part !== undefined).join("\n");
   if (state.kind === "unknown") return UNKNOWN_REASON[state.reason];
   if (state.kind === "background" && state.waiting === "wifi") return `${state.version}, once this phone is on Wi-Fi`;
   return "version" in state ? state.version : undefined;
@@ -247,12 +252,12 @@ function checkAction(actions: UpdatesPageActions): PluginListAction | undefined 
 const DRAWN_BY_ROWS: ReadonlySet<string> = new Set(["web-stale", "sessiond-stale", "sessiond-unavailable", "pi-package-updates"]);
 
 /**
- * An update available is the Latest row and its Update button. Without an update command there is no
- * button, and the message's body is the only place that says how this machine is updated (under
- * `pi-web run`: update the image or package and restart the container), so it gets its row.
+ * An update available is the Latest row and its Update button. Where there is no button (no update
+ * command, or a machine that updates by hand: Docker, `pi-web run`, Windows) the message's body is the
+ * only place that says how this machine is updated, so it gets its row.
  */
-function drawnByRows(message: PiWebStatusMessage, hasUpdateCommand: boolean): boolean {
-  return message.id === "update-available" ? hasUpdateCommand : DRAWN_BY_ROWS.has(message.id);
+function drawnByRows(message: PiWebStatusMessage, offersUpdateKey: boolean): boolean {
+  return message.id === "update-available" ? offersUpdateKey : DRAWN_BY_ROWS.has(message.id);
 }
 
 const SEVERITY_TONE: Readonly<Record<PiWebStatusSeverity, PluginListTone>> = { info: "neutral", warning: "attention", error: "problem" };
@@ -283,12 +288,14 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
   const restarts = restartActions(status, actions);
   const updateState = updateStateOf(status);
   const update = updateState?.kind === "updating" ? undefined : updateAction(status, actions);
+  const refused = actions.updateFailure;
+  const refusal = refused !== undefined && (updateState?.kind === "available" || updateState?.kind === "failed") && updateState.version === refused.version ? refused.words : undefined;
   const stateRow: PluginListRow[] = updateState === undefined ? [] : [{
     id: "state",
     title: STATE_WORDS[updateState.kind].title,
     status: { label: STATE_WORDS[updateState.kind].value, tone: STATE_TONE[updateState.kind] },
-    ...detailOf(stateDetail(updateState)),
-  }, ...(actions.updateFailure === undefined ? [] : [{ id: "update-failure", title: "The update did not start", status: { label: "failed", tone: "problem" as const }, detail: actions.updateFailure }])];
+    ...detailOf(stateDetail(updateState, clock, status.commands.update)),
+  }, ...(refusal === undefined ? [] : [{ id: "update-failure", title: "The update did not start", status: { label: "failed", tone: "problem" as const }, detail: refusal }])];
   const automatic = autoUpdateRow(status, actions);
   const piWeb = [checkAction(actions), update, setCommandAction(web.installation, hasUpdateCommand, actions), ...automatic.actions].filter((action) => action !== undefined);
   const runs = restarts.length > 0 || update !== undefined;
@@ -298,7 +305,7 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
     read: "ready",
     words: PAGE_WORDS,
     groups: [
-      { id: "messages", heading: "Messages", rows: status.messages.filter((message) => !drawnByRows(message, hasUpdateCommand)).map(messageRow) },
+      { id: "messages", heading: "Messages", rows: status.messages.filter((message) => !drawnByRows(message, hasUpdateCommand && updateState?.kind !== "manual")).map(messageRow) },
       {
         id: "pi-web",
         heading: "PI WEB",

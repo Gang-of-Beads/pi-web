@@ -190,10 +190,11 @@ export interface RestartRouteDeps {
   restart?: RestartService;
 }
 
-export function registerRestartRoutes(app: FastifyInstance, deps: RestartRouteDeps = {}): void {
+/** Registered at `/api` and at `/api/machines/local`, as `registerSelfUpdateRoutes` is. */
+export function registerRestartRoutes(app: FastifyInstance, deps: RestartRouteDeps = {}, prefix = "/api"): void {
   const service = deps.restart ?? createRestartService(app.log);
 
-  app.post<{ Body: { process?: unknown } | undefined }>("/api/pi-web/restart", async (request, reply) => {
+  app.post<{ Body: { process?: unknown } | undefined }>(`${prefix}/pi-web/restart`, async (request, reply) => {
     const target = request.body?.process ?? "all";
     if (!isRestartProcess(target)) return reply.code(400).send({ started: false, error: 'process must be "all", "web" or "sessiond"' });
     try {

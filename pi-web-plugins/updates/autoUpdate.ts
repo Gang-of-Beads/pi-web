@@ -29,5 +29,3 @@ export function autoUpdateOffered(status: unknown): boolean {
   const command = field(field(status, "commands"), "autoUpdate");
   return field(field(status, "autoUpdate"), "enabled") === false && typeof command === "string" && command !== "";
 }
-
-

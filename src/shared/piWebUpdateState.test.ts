@@ -128,6 +128,7 @@ describe("the machine's update state", () => {
 
   it("does not call a daemon that did not answer current", () => {
     expect(piWebUpdateState(facts({ daemonRunning: undefined, installed: "2.202611.11", webRunning: "2.202611.11" }))).toEqual({ kind: "unknown", reason: "daemon-silent" });
+    expect(piWebUpdateState(facts({ daemonRunning: undefined, installed: "2.202611.11", webRunning: "2.202611.11", release: "skipped" }))).toEqual({ kind: "unknown", reason: "not-checked" });
     expect(piWebUpdateState(facts({ daemonRunning: undefined, installed: "2.202611.11", webRunning: "2.202611.10" })).kind).toBe("restart-web");
   });
 });

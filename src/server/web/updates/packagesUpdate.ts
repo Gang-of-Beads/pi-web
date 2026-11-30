@@ -35,21 +35,34 @@ export interface PackageTries {
   readonly reason?: string;
 }
 
-/** What the reader is told about the latest run, kept until another run replaces it. */
-export interface PackagesNotice {
-  readonly level: "info" | "warning";
+/**
+ * What a package's failure leaves to tell: a third failure today, or a version that could not be put
+ * back. It stands while the version it left installed still is, whatever is published meanwhile, so a
+ * later success, a manual update or a removal retires it, and another package's run does not.
+ */
+export interface PackageFailure {
   readonly words: string;
   readonly at: string;
-  /** The `source@version` pairs a warning is about: it stands while one of them is still not installed. */
-  readonly pairs: readonly string[];
+  /** The version the failure left installed; absent when it left none. */
+  readonly installed?: string;
+}
+
+/** The latest run that installed something, told for a day while what it installed stays installed. */
+export interface PackagesInstalled {
+  readonly words: string;
+  readonly at: string;
+  /** Source → the version the run installed. */
+  readonly versions: Readonly<Record<string, string>>;
 }
 
 export interface PackagesUpdateRecord {
   readonly tries: Readonly<Record<string, PackageTries>>;
-  readonly notice?: PackagesNotice;
+  /** Keyed by source. */
+  readonly failures: Readonly<Record<string, PackageFailure>>;
+  readonly installed?: PackagesInstalled;
 }
 
-const EMPTY_RECORD: PackagesUpdateRecord = { tries: {} };
+const EMPTY_RECORD: PackagesUpdateRecord = { tries: {}, failures: {} };
 
 /** A version that may be tried now, one that waits for its retry, or one given up on until tomorrow. */
 export type PackageTryVerdict = "try" | "wait" | "held";
@@ -90,19 +103,19 @@ export function candidatePair(candidate: PackageCandidate): string {
 }
 
 /**
- * The status message for the latest run: a success for a day, a warning while one of its versions
- * is still not installed. Nothing when there is nothing to tell.
+ * The status messages of the background update: the failures that still stand, and the latest
+ * install for a day. Packages that could not be listed cannot retire anything, so each is told.
  */
-export function packagesUpdateMessage(record: PackagesUpdateRecord, packages: readonly PiPackageUpdate[] | undefined, now: number): PiWebStatusMessage | undefined {
-  const notice = record.notice;
-  if (notice === undefined) return undefined;
-  const age = now - Date.parse(notice.at);
-  if (notice.level === "info" && !(age >= 0 && age < DAY_MS)) return undefined;
-  if (notice.level === "warning" && packages !== undefined) {
-    const pending = new Set(packageCandidates(packages).map(candidatePair));
-    if (!notice.pairs.some((pair) => pending.has(pair))) return undefined;
-  }
-  return { id: "pi-packages-update", severity: notice.level, title: "Background pi package update", body: notice.words };
+export function packagesUpdateMessages(record: PackagesUpdateRecord, packages: readonly PiPackageUpdate[] | undefined, now: number): PiWebStatusMessage[] {
+  const stillInstalled = (source: string, version: string | undefined): boolean => packages === undefined || packages.some((entry) => entry.source === source && entry.installed === version);
+  const standing = Object.entries(record.failures).filter(([source, failure]) => stillInstalled(source, failure.installed));
+  const installed = record.installed;
+  const age = installed === undefined ? Number.NaN : now - Date.parse(installed.at);
+  const told = installed !== undefined && age >= 0 && age < DAY_MS && Object.entries(installed.versions).some(([source, version]) => stillInstalled(source, version));
+  return [
+    ...(standing.length === 0 ? [] : [{ id: "pi-packages-update-failed", severity: "warning" as const, title: "Background pi package update failed", body: standing.map(([, failure]) => failure.words).join(" ") }]),
+    ...(told ? [{ id: "pi-packages-update", severity: "info" as const, title: "Background pi package update", body: installed.words }] : []),
+  ];
 }
 
 export async function readPackagesUpdate(file: string): Promise<PackagesUpdateRecord> {
@@ -116,14 +129,20 @@ export async function readPackagesUpdate(file: string): Promise<PackagesUpdateRe
 
 function parsedRecord(value: unknown): PackagesUpdateRecord {
   if (typeof value !== "object" || value === null) return EMPTY_RECORD;
-  const tries: unknown = Reflect.get(value, "tries");
-  const notice: unknown = Reflect.get(value, "notice");
-  const entries = typeof tries === "object" && tries !== null ? Object.entries(tries).flatMap(([pair, entry]) => {
-    const parsed = parsedTries(entry);
-    return parsed === undefined ? [] : [[pair, parsed] as const];
-  }) : [];
-  const parsedNotice = parsedNoticeOf(notice);
-  return { tries: Object.fromEntries(entries), ...(parsedNotice === undefined ? {} : { notice: parsedNotice }) };
+  const installed = parsedInstalled(Reflect.get(value, "installed"));
+  return {
+    tries: parsedEntries(Reflect.get(value, "tries"), parsedTries),
+    failures: parsedEntries(Reflect.get(value, "failures"), parsedFailure),
+    ...(installed === undefined ? {} : { installed }),
+  };
+}
+
+function parsedEntries<T>(value: unknown, parse: (entry: unknown) => T | undefined): Record<string, T> {
+  if (typeof value !== "object" || value === null) return {};
+  return Object.fromEntries(Object.entries(value).flatMap(([key, entry]) => {
+    const parsed = parse(entry);
+    return parsed === undefined ? [] : [[key, parsed] as const];
+  }));
 }
 
 function parsedTries(value: unknown): PackageTries | undefined {
@@ -136,14 +155,21 @@ function parsedTries(value: unknown): PackageTries | undefined {
   return { since, last, tries, ...(typeof reason === "string" ? { reason } : {}) };
 }
 
-function parsedNoticeOf(value: unknown): PackagesNotice | undefined {
+function parsedFailure(value: unknown): PackageFailure | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const level: unknown = Reflect.get(value, "level");
   const words: unknown = Reflect.get(value, "words");
   const at: unknown = Reflect.get(value, "at");
-  const pairs: unknown = Reflect.get(value, "pairs");
-  if ((level !== "info" && level !== "warning") || typeof words !== "string" || typeof at !== "string" || !Array.isArray(pairs)) return undefined;
-  return { level, words, at, pairs: pairs.filter((pair): pair is string => typeof pair === "string") };
+  const installed: unknown = Reflect.get(value, "installed");
+  if (typeof words !== "string" || typeof at !== "string") return undefined;
+  return { words, at, ...(typeof installed === "string" ? { installed } : {}) };
+}
+
+function parsedInstalled(value: unknown): PackagesInstalled | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const words: unknown = Reflect.get(value, "words");
+  const at: unknown = Reflect.get(value, "at");
+  if (typeof words !== "string" || typeof at !== "string") return undefined;
+  return { words, at, versions: parsedEntries(Reflect.get(value, "versions"), (version) => typeof version === "string" ? version : undefined) };
 }
 
 /** Written whole and renamed into place, so a reader never sees half a record. */
@@ -193,6 +219,8 @@ export interface TryOutcome {
   readonly reason?: string;
   /** The previous version could not be put back: the reader is told at once. */
   readonly stranded?: string;
+  /** The version a failed try left installed; absent when it left none. */
+  readonly left?: string;
 }
 
 export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdater {
@@ -234,13 +262,24 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
       reason = check.reason;
     }
     const why = reason ?? (after === candidate.installed ? "npm installed nothing new; the registry may not have the release yet" : "the package is not installed after the update");
-    if (after === candidate.installed) return { candidate, installed: false, reason: why };
+    if (after === candidate.installed) return { candidate, installed: false, reason: why, left: candidate.installed };
     const stranded = await putBack(candidate);
-    return { candidate, installed: false, reason: why, ...(stranded === undefined ? {} : { stranded }) };
+    if (stranded === undefined) return { candidate, installed: false, reason: why, left: candidate.installed };
+    const left = await installedVersion(candidate.source).catch(() => undefined);
+    return { candidate, installed: false, reason: why, stranded, ...(left === undefined ? {} : { left }) };
   };
 
+  /** A try that threw still ends with an outcome, so a counted try is never left without its reason. */
+  const tryOneSafely = (candidate: PackageCandidate): Promise<TryOutcome> =>
+    tryOne(candidate).catch((error: unknown) => ({ candidate, installed: false, reason: errorWords(error), left: candidate.installed }));
+
   const run = async (): Promise<void> => {
-    if (!deps.enabled() || !deps.unmetered() || (await deps.blocked?.()) === true) return;
+    if (!deps.enabled() || !deps.unmetered()) return;
+    /** A PI WEB update under way restarts this process; a retry waiting for it looks again in five minutes, not at the next hour. */
+    if ((await deps.blocked?.()) === true) {
+      retryIn(PACKAGES_RETRY_MS);
+      return;
+    }
     const packages = await deps.packages();
     if (packages === undefined) return;
     const candidates = packageCandidates(packages);
@@ -252,12 +291,11 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
       return;
     }
     /** The tries are counted before they start: a process cut off mid-install (a restart) has still spent one. */
-    const startedAt = new Date(at).toISOString();
-    const counted = nextRecord(record, candidates, due.map((candidate) => ({ candidate, installed: false, reason: "the run was cut off before it ended" })), at, startedAt);
-    await writePackagesUpdate(deps.file, { tries: counted.tries, ...(record.notice === undefined ? {} : { notice: record.notice }) });
+    const counted = nextRecord(record, packages, due.map((candidate) => ({ candidate, installed: false, reason: "the run was cut off before it ended", left: candidate.installed })), at, new Date(at).toISOString());
+    await writePackagesUpdate(deps.file, counted);
     const outcomes: TryOutcome[] = [];
-    for (const candidate of due) outcomes.push(await tryOne(candidate));
-    const next = nextRecord(record, candidates, outcomes, at, new Date(now()).toISOString());
+    for (const candidate of due) outcomes.push(await tryOneSafely(candidate));
+    const next = nextRecord(record, packages, outcomes, at, new Date(now()).toISOString());
     await writePackagesUpdate(deps.file, next);
     deps.changed();
     for (const outcome of outcomes) {
@@ -269,10 +307,13 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
 
   /** One timer for the earliest retry due today; the hourly check covers everything else. */
   const retryLater = (candidates: readonly PackageCandidate[], record: PackagesUpdateRecord): void => {
+    if (candidates.some((candidate) => packageTryVerdict(record.tries[candidatePair(candidate)], now()) === "wait")) retryIn(PACKAGES_RETRY_MS);
+  };
+
+  const retryIn = (delayMs: number): void => {
     if (stopped) return;
-    if (!candidates.some((candidate) => packageTryVerdict(record.tries[candidatePair(candidate)], now()) === "wait")) return;
     if (timer !== undefined) clearTimeout(timer);
-    timer = setTimeout(() => { timer = undefined; void check(); }, PACKAGES_RETRY_MS);
+    timer = setTimeout(() => { timer = undefined; void check(); }, delayMs);
     timer.unref();
   };
 
@@ -295,10 +336,10 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
 
 /**
  * The record after a run: tries for the versions still not installed, none for the ones that went
- * in or are no longer offered, and what the reader is told.
+ * in or are no longer offered; the failures that still stand, with this run's; and what it installed.
  */
-export function nextRecord(record: PackagesUpdateRecord, candidates: readonly PackageCandidate[], outcomes: readonly TryOutcome[], startedAt: number, endedAt: string): PackagesUpdateRecord {
-  const offered = new Set(candidates.map(candidatePair));
+export function nextRecord(record: PackagesUpdateRecord, packages: readonly PiPackageUpdate[], outcomes: readonly TryOutcome[], startedAt: number, endedAt: string): PackagesUpdateRecord {
+  const offered = new Set(packageCandidates(packages).map(candidatePair));
   const tried = new Map(outcomes.map((outcome) => [candidatePair(outcome.candidate), outcome]));
   const tries: Record<string, PackageTries> = {};
   for (const pair of offered) {
@@ -317,25 +358,40 @@ export function nextRecord(record: PackagesUpdateRecord, candidates: readonly Pa
       ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
     };
   }
-  const notice = runNotice(outcomes, tries, endedAt) ?? record.notice;
-  return { tries, ...(notice === undefined ? {} : { notice }) };
+  /** Failures retired before this run (their version is no longer the installed one) are dropped, so the record does not grow. */
+  const failures: Record<string, PackageFailure> = Object.fromEntries(Object.entries(record.failures).filter(([source, failure]) => packages.some((entry) => entry.source === source && entry.installed === failure.installed)));
+  for (const outcome of outcomes) {
+    const source = outcome.candidate.source;
+    if (outcome.installed) {
+      Reflect.deleteProperty(failures, source);
+      continue;
+    }
+    const words = failureWords(outcome, tries[candidatePair(outcome.candidate)]?.tries ?? 0);
+    if (words !== undefined) failures[source] = { words, at: endedAt, ...(outcome.left === undefined ? {} : { installed: outcome.left }) };
+  }
+  const installed = installedNotice(outcomes, endedAt) ?? record.installed;
+  return { tries, failures, ...(installed === undefined ? {} : { installed }) };
 }
 
-/** What a run tells: a version that could not be put back at once, a third failure, or what went in. */
-function runNotice(outcomes: readonly TryOutcome[], tries: Readonly<Record<string, PackageTries>>, at: string): PackagesNotice | undefined {
-  const stranded = outcomes.filter((outcome) => outcome.stranded !== undefined);
-  const givenUp = outcomes.filter((outcome) => !outcome.installed && outcome.stranded === undefined && (tries[candidatePair(outcome.candidate)]?.tries ?? 0) >= PACKAGES_UPDATE_TRIES);
+/** What a failure tells, when it tells: a version that could not be put back at once, otherwise the third failure of the day. */
+function failureWords(outcome: TryOutcome, triesToday: number): string | undefined {
+  const { source, available, installed } = outcome.candidate;
+  if (outcome.stranded !== undefined) return `${source} ${available} failed (${outcome.reason ?? "unknown"}), and ${installed} could not be put back: ${outcome.stranded}. Update it from the Updates page.`;
+  if (triesToday < PACKAGES_UPDATE_TRIES) return undefined;
+  return `${source} ${available} failed ${String(PACKAGES_UPDATE_TRIES)} times today; ${installed} stays installed. ${outcome.reason ?? ""}`.trim();
+}
+
+function installedNotice(outcomes: readonly TryOutcome[], at: string): PackagesInstalled | undefined {
   const installed = outcomes.filter((outcome) => outcome.installed);
-  const warnings = [
-    ...stranded.map((outcome) => `${outcome.candidate.source} ${outcome.candidate.available} failed (${outcome.reason ?? "unknown"}), and ${outcome.candidate.installed} could not be put back: ${outcome.stranded ?? ""}. Update it from the Updates page.`),
-    ...givenUp.map((outcome) => `${outcome.candidate.source} ${outcome.candidate.available} failed ${String(PACKAGES_UPDATE_TRIES)} times today; ${outcome.candidate.installed} stays installed. ${outcome.reason ?? ""}`.trim()),
-  ];
-  if (warnings.length > 0) return { level: "warning", words: warnings.join(" "), at, pairs: [...stranded, ...givenUp].map((outcome) => candidatePair(outcome.candidate)) };
   if (installed.length === 0) return undefined;
   const names = installed.map((outcome) => `${outcome.candidate.source} ${outcome.candidate.available}`).join(", ");
   const restarts = [...new Set(installed.flatMap((outcome) => outcome.candidate.restarts))].map((process) => RESTART_WORDS[process]);
   const plugin = restarts.length === 0 ? "" : ` Its PI WEB plugin changes after a restart of the ${restarts.join(" and the ")}.`;
-  return { level: "info", words: `Updated ${names}. New sessions use the new version; a running one keeps its own until /reload.${plugin}`, at, pairs: installed.map((outcome) => candidatePair(outcome.candidate)) };
+  return {
+    words: `Updated ${names}. New sessions use the new version; a running one keeps its own until /reload.${plugin}`,
+    at,
+    versions: Object.fromEntries(installed.map((outcome) => [outcome.candidate.source, outcome.candidate.available])),
+  };
 }
 
 const RESTART_WORDS: Readonly<Record<PiPackageServerProcess, string>> = { web: "web process", sessiond: "session daemon" };

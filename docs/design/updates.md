@@ -27,7 +27,7 @@ wins. Every surface reads it and nothing decides again.
 | `available` | a release is newer and the machine can start its update itself | the pop-up's only state |
 | `manual` | a release is newer and the machine updates by hand (no command, or one it cannot start detached: Docker, `pi-web run`, Windows) | steps, no key |
 | `current` | nothing else holds | |
-| `unknown` | nothing above holds and something is not known | `not-checked`, `check-failed`, `no-version`, `daemon-silent` (the session daemon did not answer; a newer release is still said first) |
+| `unknown` | nothing above holds and something is not known | `not-checked`, `check-failed`, `no-version`, `daemon-silent` (the session daemon did not answer; a newer release, and a release check that was skipped or failed, are said first) |
 
 `required` on `restart-daemon` is the difference between a strip and the Updates page only. A daemon
 one build behind serves the same page, so restarting it (which ends running sessions) is asked for
@@ -56,31 +56,39 @@ background's alike:
 
 ## Who says what
 
-- Strip: `updating`, `failed`, `restart-web`, `restart-daemon` of the server the page came from, plus
-  a page older than its own server (which reads as reload). Another selected machine's state is its
-  Updates page's: the strip's Restart restarts this server. Never a state that is only news.
-  Closable per state and version. The page reloads itself once per server version per tab.
+- Strip: `updating`, `failed`, `restart-web`, `restart-daemon` of the server the page came from, shown
+  while that machine is selected, plus a page older than its own server (which reads as reload, on
+  any machine). With another machine selected its state is on its Updates page, and this server's
+  waits for the reader to come back: the strip's Restart restarts this server, so it never speaks for
+  another. Never a state that is only news. Closable per state and version: the dismissal is the
+  drawn strip's. While a run is under way the page reads the status again every ten seconds, so its
+  end shows at once. The page reloads itself once per server version per tab.
 - Pop-up: `available` only, re-reads the status once before showing, and no longer offers a version
   the machine already answered. It starts the update through `POST /api/pi-web/update/apply`.
 - Updates page: the state in a row with its reason and the command's last lines; keys per state.
 - Settings → Machines: the state in a word; the fleet Update skips a machine that is updating.
 - The page reloads itself for a new build when nothing is in the way: no turn running in any session
-  of the machine, nothing typed, no dialog, sheet or Settings open, a visible tab. Otherwise the strip
-  waits for a tap, and a turn that ends looks again.
+  of the machine, nothing typed or attached in the composer, no dialog, sheet or Settings open, a
+  visible tab. Otherwise the strip waits for a tap, and a turn that ends looks again.
 
 ## Pi packages in the background
 
 `autoUpdatePackages` (owner, 2026-11-30) updates extensions apart from PI WEB, with its own record
 (`src/server/web/updates/packagesUpdate.ts`). It is not a state of `piWebUpdateState`: the machine
 state is about PI WEB's own version, and an extension update needs no restart and no reload. Its word
-reaches the reader as a status message on the Updates page: a success for a day, a failure while the
-version it is about is still not installed.
+reaches the reader as status messages on the Updates page: what the latest run installed, for a day
+while it stays installed, and each package's failure while the version it left installed still is
+(a later success, a manual update or a removal retires it; a newer release does not, and another
+package's run does not).
 
 - Only npm packages of the user's scope, through pi's package manager (`update(source)`), because
   only they have an exact way back: pi installs the previous version (`install`, not persisted).
 - Three tries a day per `source@version`, five minutes apart; the third failure is told and the
   version waits for the next day. A failure that left another version installed puts the previous
-  one back, and a way back that fails three times is told at once.
+  one back, and a way back that fails three times is told at once. A try is counted before it
+  starts and always ends with a reason, so a restart or an error mid-run never spends a try in
+  silence. A PI WEB update under way holds the run, which looks again five minutes later; a PI WEB
+  update waits while a package update runs, whoever starts it.
 - A version that installs is loaded once the way a new session loads it: pi's package manager
   resolves the package's extension files and pi's loader loads them, in a throwaway node process with
   PI WEB's own pi core and empty scratch folders, so nothing an extension starts while loading runs in

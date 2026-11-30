@@ -70,9 +70,13 @@ export function createSelfUpdateService(logger: { warn: (obj: unknown, msg: stri
   };
 }
 
-export function registerSelfUpdateRoutes(app: FastifyInstance, service: SelfUpdateApply): void {
-
-  app.post("/api/pi-web/update/apply", async (_request, reply) => {
+/**
+ * Registered once at `/api` and once at `/api/machines/local`, like every machine-scoped route: the
+ * browser starts an update through the machine's path, `local` included (the Updates page and the
+ * pop-up answered 501 for this machine while only `/api` had it).
+ */
+export function registerSelfUpdateRoutes(app: FastifyInstance, service: SelfUpdateApply, prefix = "/api"): void {
+  app.post(`${prefix}/pi-web/update/apply`, async (_request, reply) => {
     try {
       await service.apply();
       return await reply.code(202).send({ started: true });

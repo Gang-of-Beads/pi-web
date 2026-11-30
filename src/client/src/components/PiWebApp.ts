@@ -412,6 +412,8 @@ const PI_WEB_STATUS_DEFER_MS = 750;
 const PI_WEB_STATUS_RETRY_MS = 15_000;
 /** A status saying the pi package check runs is read again once the shared answer has gone stale, so the read reaches the machine. */
 const PI_WEB_STATUS_PACKAGE_CHECK_REREAD_MS = PI_WEB_STATUS_FRESH_MS + 1_000;
+/** While an update runs, how soon its status is read again, past the shared answer: its end shows within this. */
+const PI_WEB_STATUS_UPDATE_REREAD_MS = 10_000;
 /** The Go to sheet's command line: opens the action palette on touch, where its keyboard shortcut cannot reach (B39). */
 const GO_TO_ACTIONS = "actions";
 /** Go to's Settings line: on the phone it is the way to Settings from every screen (owner, 2026-10-04). */
@@ -684,6 +686,7 @@ export class PiWebApp extends LitElement {
         this.schedulePiWebStatusRefresh(PI_WEB_STATUS_RETRY_MS);
       },
       onPackageCheckRunning: () => { this.schedulePiWebStatusRefresh(PI_WEB_STATUS_PACKAGE_CHECK_REREAD_MS); },
+      onUpdateRunning: () => { this.schedulePiWebStatusRefresh(PI_WEB_STATUS_UPDATE_REREAD_MS, { fresh: true }); },
     },
   );
   private workspaceUploadFolderFallback = effectiveWorkspaceUploadFolder(undefined);
@@ -1490,10 +1493,10 @@ export class PiWebApp extends LitElement {
     }
   }
 
-  /** The strip's dismissal: this state for these versions, so a change shows again. */
+  /** The dismissal of the strip that is drawn: this state for these versions, so a change shows again. */
   private stripKey(): string {
-    if (this.versionStrip.kind !== "none") return versionNoticeKey(this.versionStrip) ?? "none";
     const state = this.ownUpdateState();
+    if (stripChoice(this.versionStrip.kind, state) === "reload") return versionNoticeKey(this.versionStrip) ?? "none";
     return state === undefined ? "none" : updateStateKey(state);
   }
 
@@ -1539,7 +1542,7 @@ export class PiWebApp extends LitElement {
    */
   private reloadWhenIdle(settled = false): void {
     if (this.versionStrip.kind === "none" || this.anyTurnRunning() || this.modalLayerOpen() || this.settingsOpen || document.visibilityState !== "visible") return;
-    if (this.promptEditor?.draftText().trim() !== "") return;
+    if (this.promptEditor?.holdsDraft() === true) return;
     /** A reload moves the page, never the server: only a page older than its server is what a reload settles. */
     if (this.versionStrip.kind !== "reload") return;
     const waiting = this.versionStrip.serverVersion;
@@ -1954,11 +1957,11 @@ export class PiWebApp extends LitElement {
     ]);
   }
 
-  private schedulePiWebStatusRefresh(delayMs = PI_WEB_STATUS_DEFER_MS): void {
+  private schedulePiWebStatusRefresh(delayMs = PI_WEB_STATUS_DEFER_MS, options: { readonly fresh?: boolean } = {}): void {
     this.clearScheduledPiWebStatusRefresh();
     this.piWebStatusDeferredTimer = window.setTimeout(() => {
       this.piWebStatusDeferredTimer = undefined;
-      void this.piWebStatusController.refresh();
+      void this.piWebStatusController.refresh(options);
     }, delayMs);
   }
 

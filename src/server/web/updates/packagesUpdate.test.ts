@@ -1,7 +1,7 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PiPackageUpdate } from "../../../shared/apiTypes.js";
 import { npmSourceAt } from "../piPackageService.js";
 import { probeVerdict, type ExtensionLoadCheck } from "./extensionLoadProbe.js";
@@ -12,7 +12,8 @@ import {
   packageCandidates,
   packageTryVerdict,
   packagesUpdateFile,
-  packagesUpdateMessage,
+  packagesUpdateMessages,
+  nextRecord,
   readPackagesUpdate,
   type PackagesUpdateRecord,
 } from "./packagesUpdate.js";
@@ -138,10 +139,14 @@ describe("the background pi package update", () => {
     const record = await w.record();
     expect(w.calls).toEqual([`update ${SOURCE}`]);
     expect(record.tries).toEqual({});
-    expect(record.notice?.level).toBe("info");
+    expect(record.installed?.versions).toEqual({ [SOURCE]: "2.0.0" });
     expect(w.changes()).toBe(1);
-    expect(packagesUpdateMessage(record, [row({ installed: "2.0.0", state: "current" })], w.now())?.body).toContain("New sessions use the new version; a running one keeps its own until /reload.");
-    expect(packagesUpdateMessage(record, [row({ installed: "2.0.0", state: "current" })], w.now() + 25 * HOUR)).toBeUndefined();
+    const updated = [row({ installed: "2.0.0", state: "current" })];
+    const told = packagesUpdateMessages(record, updated, w.now());
+    expect(told.map((message) => message.severity)).toEqual(["info"]);
+    expect(told[0]?.body).toContain("New sessions use the new version; a running one keeps its own until /reload.");
+    expect(packagesUpdateMessages(record, updated, w.now() + 25 * HOUR)).toEqual([]);
+    expect(packagesUpdateMessages(record, [row({ installed: "1.0.0" })], w.now())).toEqual([]);
   });
 
   it("does nothing with the switch off, off Wi-Fi, or when the packages could not be listed", async () => {
@@ -157,7 +162,7 @@ describe("the background pi package update", () => {
     const w = await world({ update: failing("npm ERR! 404") });
     await w.updater.check();
     expect((await w.record()).tries[PAIR]?.tries).toBe(1);
-    expect((await w.record()).notice).toBeUndefined();
+    expect((await w.record()).failures).toEqual({});
 
     await w.updater.check();
     expect(w.calls).toHaveLength(1);
@@ -168,15 +173,17 @@ describe("the background pi package update", () => {
     await w.updater.check();
     const record = await w.record();
     expect(record.tries[PAIR]?.tries).toBe(PACKAGES_UPDATE_TRIES);
-    expect(record.notice?.level).toBe("warning");
-    expect(record.notice?.words).toContain("failed 3 times today; 1.0.0 stays installed. npm ERR! 404");
+    expect(record.failures[SOURCE]).toMatchObject({ installed: "1.0.0" });
+    expect(record.failures[SOURCE]?.words).toContain("failed 3 times today; 1.0.0 stays installed. npm ERR! 404");
     expect(w.calls).toEqual([`update ${SOURCE}`, `update ${SOURCE}`, `update ${SOURCE}`]);
 
     w.advance(PACKAGES_RETRY_MS);
     await w.updater.check();
     expect(w.calls).toHaveLength(PACKAGES_UPDATE_TRIES);
-    expect(packagesUpdateMessage(record, [row()], w.now())?.severity).toBe("warning");
-    expect(packagesUpdateMessage(record, [row({ installed: "2.0.0", state: "current" })], w.now())).toBeUndefined();
+    expect(packagesUpdateMessages(record, [row()], w.now())).toEqual([expect.objectContaining({ id: "pi-packages-update-failed", severity: "warning" })]);
+    expect(packagesUpdateMessages(record, [row({ available: "2.0.1" })], w.now() + 3 * 24 * HOUR)).toHaveLength(1);
+    expect(packagesUpdateMessages(record, [row({ installed: "2.0.0", state: "current" })], w.now())).toEqual([]);
+    expect(packagesUpdateMessages(record, [], w.now())).toEqual([]);
   });
 
   it("tries again the next day, and a success there clears the day's tries", async () => {
@@ -192,7 +199,8 @@ describe("the background pi package update", () => {
     await w.updater.check();
     const record = await w.record();
     expect(record.tries).toEqual({});
-    expect(record.notice?.level).toBe("info");
+    expect(record.failures).toEqual({});
+    expect(record.installed?.versions).toEqual({ [SOURCE]: "2.0.0" });
   });
 
   it("puts the previous version back when a failed update left another one installed", async () => {
@@ -201,16 +209,59 @@ describe("the background pi package update", () => {
     expect(w.calls).toEqual([`update ${SOURCE}`, `installAt ${SOURCE} 1.0.0`]);
     expect(w.installed.get(SOURCE)).toBe("1.0.0");
     expect((await w.record()).tries[PAIR]?.reason).toBe("postinstall failed");
-    expect((await w.record()).notice).toBeUndefined();
+    expect((await w.record()).failures).toEqual({});
   });
 
   it("tells at once when the previous version cannot be put back, after three tries", async () => {
     const w = await world({ update: failing("postinstall failed", "2.0.0"), installAt: () => { throw new Error("EACCES"); } });
     await w.updater.check();
     expect(w.calls.filter((call) => call.startsWith("installAt"))).toHaveLength(PACKAGES_UPDATE_TRIES);
-    const notice = (await w.record()).notice;
-    expect(notice?.level).toBe("warning");
-    expect(notice?.words).toContain("1.0.0 could not be put back: EACCES");
+    const record = await w.record();
+    expect(record.failures[SOURCE]).toMatchObject({ installed: "2.0.0" });
+    expect(record.failures[SOURCE]?.words).toContain("1.0.0 could not be put back: EACCES");
+    const stranded = [row({ installed: "2.0.0", state: "current" })];
+    const warned = packagesUpdateMessages(record, stranded, w.now());
+    expect(warned.map((message) => message.severity)).toEqual(["warning"]);
+    expect(warned[0]?.body).toContain("could not be put back");
+    expect(packagesUpdateMessages(record, [row({ installed: "1.0.0" })], w.now())).toEqual([]);
+  });
+
+  it("ends a try that threw with its reason, and spends no try of a package it never reached", async () => {
+    const w = await world({ update: () => { throw new Error("listing lost"); } });
+    await w.updater.check();
+    expect((await w.record()).tries[PAIR]).toMatchObject({ tries: 1, reason: "listing lost" });
+  });
+
+  it("looks again five minutes after a PI WEB update held it", async () => {
+    vi.useFakeTimers();
+    try {
+      let blocked = true;
+      const calls: string[] = [];
+      const dir = await mkdtemp(join(tmpdir(), "packages-update-"));
+      const updater = createPackagesUpdater({
+        enabled: () => true,
+        unmetered: () => true,
+        blocked: () => Promise.resolve(blocked),
+        packages: () => Promise.resolve([row()]),
+        update: () => { calls.push("update"); return Promise.reject(new Error("offline")); },
+        installAt: () => Promise.resolve(),
+        file: packagesUpdateFile(dir),
+        changed: () => undefined,
+        log: { info: () => undefined, warn: () => undefined },
+      });
+      await updater.check();
+      expect(calls).toEqual([]);
+      blocked = false;
+      await vi.advanceTimersByTimeAsync(PACKAGES_RETRY_MS - 1);
+      expect(updater.busy()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(updater.busy()).toBe(true);
+      await updater.check();
+      expect(calls).toEqual(["update"]);
+      updater.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("puts back a version that installs but whose extension does not load, as a failed try", async () => {
@@ -238,16 +289,25 @@ describe("the background pi package update", () => {
   it("reads a damaged record as an empty one", async () => {
     const w = await world();
     await writeFile(w.file, "{ not json");
-    expect(await w.record()).toEqual({ tries: {} });
-    await writeFile(w.file, JSON.stringify({ tries: { [PAIR]: { since: 1, tries: "x" } }, notice: { level: "loud" } }));
-    expect(await w.record()).toEqual({ tries: {} });
+    expect(await w.record()).toEqual({ tries: {}, failures: {} });
+    await writeFile(w.file, JSON.stringify({ tries: { [PAIR]: { since: 1, tries: "x" } }, failures: { [SOURCE]: { words: 3 } }, installed: { at: 1 } }));
+    expect(await w.record()).toEqual({ tries: {}, failures: {} });
   });
 
-  it("keeps a warning only while one of its versions is still not installed", () => {
-    const record: PackagesUpdateRecord = { tries: {}, notice: { level: "warning", words: "failed", at: new Date(START).toISOString(), pairs: [PAIR] } };
-    expect(packagesUpdateMessage(record, [row()], START + 3 * 24 * HOUR)?.severity).toBe("warning");
-    expect(packagesUpdateMessage(record, [row({ installed: "2.0.0", state: "current", available: "2.0.0" })], START)).toBeUndefined();
-    expect(packagesUpdateMessage(record, [row({ available: "3.0.0" })], START)).toBeUndefined();
+  it("keeps a package's warning while another package installs, and tells both", () => {
+    const other = "npm:@acme/other";
+    const failed: PackagesUpdateRecord = { tries: {}, failures: { [SOURCE]: { words: "tool failed", at: new Date(START).toISOString(), installed: "1.0.0" } } };
+    const otherRow = row({ source: other, displayName: "@acme/other", installed: "1.0.0", available: "1.1.0" });
+    const candidate = { source: other, installed: "1.0.0", available: "1.1.0", restarts: [] };
+    const next = nextRecord(failed, [row(), otherRow], [{ candidate, installed: true }], START, new Date(START).toISOString());
+    expect(next.failures[SOURCE]?.words).toBe("tool failed");
+    const after = [row(), { ...otherRow, installed: "1.1.0", state: "current" as const }];
+    expect(packagesUpdateMessages(next, after, START).map((message) => message.severity)).toEqual(["warning", "info"]);
+  });
+
+  it("drops a warning whose version is no longer installed when the next run writes", () => {
+    const failed: PackagesUpdateRecord = { tries: {}, failures: { [SOURCE]: { words: "tool failed", at: new Date(START).toISOString(), installed: "1.0.0" } } };
+    expect(nextRecord(failed, [row({ installed: "1.5.0" })], [], START, new Date(START).toISOString()).failures).toEqual({});
   });
 });
 

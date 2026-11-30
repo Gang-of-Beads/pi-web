@@ -3,19 +3,18 @@ import type { PiWebUpdateState } from "../../shared/pluginApiTypes";
 /**
  * What each machine update state says where a reader meets it (owner, 2026-11-29;
  * `docs/design/updates.md`). One table keyed by the state, so a state added later fails to compile
- * here instead of drawing as another.
+ * here instead of drawing as another. The Updates page's titles are the updates plugin's own.
  */
-
-export const UPDATE_STATE_WORDS: Readonly<Record<PiWebUpdateState["kind"], { readonly short: string; readonly long: string }>> = {
-  updating: { short: "updating", long: "Updating PI WEB" },
-  failed: { short: "failed", long: "The update did not install" },
-  "restart-web": { short: "restart web", long: "PI WEB is installed; the web process still runs the old one" },
-  "restart-daemon": { short: "restart daemon", long: "PI WEB is installed; the session daemon still runs the old one" },
-  background: { short: "will update", long: "A new release will be installed in the background" },
-  available: { short: "update", long: "A new release is available" },
-  manual: { short: "update by hand", long: "A new release is available; this machine updates by hand" },
-  current: { short: "up to date", long: "Up to date" },
-  unknown: { short: "unknown", long: "The update state is not known" },
+export const UPDATE_STATE_WORDS: Readonly<Record<PiWebUpdateState["kind"], string>> = {
+  updating: "updating",
+  failed: "failed",
+  "restart-web": "restart web",
+  "restart-daemon": "restart daemon",
+  background: "will update",
+  available: "update",
+  manual: "update by hand",
+  current: "up to date",
+  unknown: "unknown",
 };
 
 /** The notice a dismissal hides: the same state for the same versions, so a later change shows again. */

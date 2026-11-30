@@ -78,9 +78,9 @@ export function piWebUpdateState(facts: PiWebUpdateFacts): PiWebUpdateState {
     if (facts.canUpdateInBackground && facts.backgroundEnabled) return { kind: "background", version: facts.latest, ...(facts.unmetered ? {} : { waiting: "wifi" as const }) };
     return facts.canUpdate ? { kind: "available", version: facts.latest } : { kind: "manual", version: facts.latest };
   }
-  /** A daemon that does not answer has no version to compare: say so rather than call it current. */
-  if (facts.daemonRunning === undefined && facts.webRunning === installed) return { kind: "unknown", reason: "daemon-silent" };
   if (facts.release === "skipped") return { kind: "unknown", reason: "not-checked" };
   if (facts.release === "failed") return { kind: "unknown", reason: "check-failed" };
+  /** A daemon that does not answer has no version to compare: say so rather than call it current (its row in Services says it is silent). */
+  if (facts.daemonRunning === undefined && facts.webRunning === installed) return { kind: "unknown", reason: "daemon-silent" };
   return { kind: "current" };
 }

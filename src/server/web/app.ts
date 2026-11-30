@@ -60,7 +60,7 @@ import { createRestartService, registerRestartRoutes } from "./updates/restartRo
 import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/selfUpdateRoutes.js";
 import { createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
 import { clearUpdateRun, readUpdateRun, startUpdateRun } from "./updates/updateRun.js";
-import { createPackagesUpdater, packagesUpdateFile, packagesUpdateMessage, readPackagesUpdate } from "./updates/packagesUpdate.js";
+import { createPackagesUpdater, packagesUpdateFile, packagesUpdateMessages, readPackagesUpdate } from "./updates/packagesUpdate.js";
 import { checkExtensionsLoad } from "./updates/extensionLoadProbe.js";
 import type { PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
 import { currentNativeServiceBackendKind } from "./updates/detachedCommand.js";
@@ -441,8 +441,8 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       }).then(async (status) => {
         /** A run that installed its version has nothing left to say; one that ended without it stays, as the failure it is, until a retry. */
         if (updateRun !== undefined && status.update?.kind !== "failed" && status.update?.kind !== "updating") await clearUpdateRun(updateRun.startedAt);
-        const packagesMessage = packagesUpdateMessage(await readPackagesUpdate(packagesUpdateFile(piWebDataDir())), piPackages?.packages, Date.now());
-        return packagesMessage === undefined ? status : { ...status, messages: [...status.messages, packagesMessage] };
+        const packagesMessages = packagesUpdateMessages(await readPackagesUpdate(packagesUpdateFile(piWebDataDir())), piPackages?.packages, Date.now());
+        return packagesMessages.length === 0 ? status : { ...status, messages: [...status.messages, ...packagesMessages] };
       });
     },
     {
@@ -671,9 +671,12 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     const status = await piWebStatusCache.refresh();
     const command = status.commands.update;
     if (command === undefined || command === "") throw new Error(missingUpdateCommandWords());
+    /** The update restarts this process, which would cut a background package install off in the middle. */
+    if (packagesUpdating()) throw new Error("a pi package update is under way in the background; try again in a minute");
     await startTrackedUpdate(status.release.latestVersion ?? status.components.web.installedVersion ?? "the newest release", "reader", command);
   };
   registerSelfUpdateRoutes(app, { apply: applyUpdate });
+  registerSelfUpdateRoutes(app, { apply: applyUpdate }, "/api/machines/local");
   if (deps.autoUpdate === true) {
     const autoUpdater = createAutoUpdater({
       enabled: () => {
@@ -694,6 +697,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     app.addHook("onClose", (_instance, done) => { autoUpdater.stop(); done(); });
   }
   registerRestartRoutes(app, { restart: restartService });
+  registerRestartRoutes(app, { restart: restartService }, "/api/machines/local");
   registerFleetRoutes(app, machines, { restart: restartService, selfUpdate: { apply: applyUpdate } });
 
   registerMachineProxyRoutes(app, machines);

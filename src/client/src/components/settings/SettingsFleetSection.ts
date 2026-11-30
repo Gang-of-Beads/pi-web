@@ -30,13 +30,17 @@ export class SettingsFleetSection extends LitElement {
   @state() private running: string | undefined;
   @state() private lastRun: PiWebFleetRunResponse | undefined;
 
-  /** The machine's update state in a word, so a row that needs nothing does not look like one that does, and one not read yet says so. */
+  /**
+   * The machine's update state in a word, so a row that needs nothing does not look like one that
+   * does, and one not read yet says so. A machine not asked (it is unreachable, which its row says) has none.
+   */
   private stateWord(machineId: string): string | undefined {
     const read = this.statuses[machineId];
-    if (read === undefined || read.kind === "reading") return "reading";
+    if (read === undefined) return undefined;
+    if (read.kind === "reading") return "reading";
     if (read.kind === "unread") return "state unknown";
     const state = read.status.update;
-    return state === undefined || state.kind === "current" ? undefined : UPDATE_STATE_WORDS[state.kind].short;
+    return state === undefined || state.kind === "current" ? undefined : UPDATE_STATE_WORDS[state.kind];
   }
 
   private isUpdating(machineId: string): boolean {

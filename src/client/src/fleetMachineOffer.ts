@@ -74,7 +74,8 @@ const UPDATE_OFFERED: Readonly<Record<PiWebUpdateState["kind"], boolean>> = {
   "restart-web": false,
   "restart-daemon": false,
   current: false,
-  unknown: false,
+  /** Not knowing whether a release is newer (a skipped or failed check) is no reason to withhold the command. */
+  unknown: true,
 };
 
 /**

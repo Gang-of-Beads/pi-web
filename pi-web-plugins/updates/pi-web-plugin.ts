@@ -9,7 +9,6 @@ import { fallbackDockerStatus, messageCount, shouldShowUpdatesPanel, statusFor, 
 import { isMeteredConnection, readMobileDataChoice, writeMobileDataChoice, type ChoiceStorage, type ConnectionLike, type MobileDataChoice } from "./mobileData.js";
 import { servicesRestartNote, updatesPageModel, type ClockTime, type RestartTarget, type UpdatesPageActions } from "./updatesPage.js";
 
-/** Run an update command in a new shell in the machine's home folder, shown on the global Terminal page. */
 /** A package update's failure in words a reader can act on: the link, the machine's refusal, or the command's own line. */
 function packageFailureWords(describeError: (error: unknown) => string): (error: unknown) => string {
   return (error) => {
@@ -19,6 +18,7 @@ function packageFailureWords(describeError: (error: unknown) => string): (error:
   };
 }
 
+/** Run a command in a new shell in the machine's home folder, shown on the global Terminal page. */
 function runCommandInTerminal(terminal: GlobalPanelTerminal, label: string, command: string): void {
   void terminal.runInNewTerminal({ title: label, command }).catch((error: unknown) => {
     console.error(`Updates plugin failed to run "${label}"`, error);
@@ -82,7 +82,7 @@ interface UpdatesPluginState {
   readonly autoUpdateSaved: Map<string, { enabled: boolean; at: number }>;
   readonly autoUpdateFailed: Set<string>;
   /** Why the last update started from a machine's page could not start, by machine. */
-  readonly updateFailures: Map<string, string>;
+  readonly updateFailures: Map<string, { readonly words: string; readonly version: string }>;
   readonly updaters: Map<string, PiPackageUpdater>;
   /** The machine's pop-up switch for package lines as stored; undefined until `offer.read` answered. */
   packagesEnabled: boolean | undefined;
@@ -172,7 +172,7 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
         if (apply === undefined) return;
         state.updateFailures.delete(machineId);
         void apply()
-          .catch((error: unknown) => { state.updateFailures.set(machineId, ui?.describeError(error) ?? String(error)); })
+          .catch((error: unknown) => { state.updateFailures.set(machineId, { words: ui?.describeError(error) ?? String(error), version }); })
           .finally(() => {
             void check?.().catch(() => undefined);
             state.rerenderPage?.();
