@@ -743,6 +743,10 @@ stateDiagram-v2
   4. a machine choice whose restore finished after a tap made during it wrote second, inverting the entries and, when the restore preserved an unrestored place, naming that place instead of the tapped one; the choice now keeps the intent it began with and, once overtaken, writes only as an overtaken move does (`nameMachineAfterSupersededMove`).
 
 
+### Quick open's list (owner, 2026-11-30; [quick-open.md](quick-open.md))
+
+The switcher draws one of two lists: **grouped** (this machine, no query, the scope narrowed: today's sections) or **ranked** (every machine, or any query). A ranked list holds its order while its query and scope stand, the empty query too: rows that arrive join below, and only a new query or scope ranks again. Its cursor is **placed** (the preselect) and stays **placed** while rows arrive; with no query it may move once more, to the session opened before, until the reader **steers** it with the arrows. A list waiting for a machine says what it knows "so far" and names the machine, never a plain no. Opening a row of another machine is a cross-machine open: the machine is chosen as part of the same intent, as a session tap from Navigate does.
+
 ### What the Navigate page acts on while it shows another machine (owner, 2026-10-09)
 
 Choosing a machine on the Machines tab browses it: the header names it, and the Projects and Sessions tabs list its own (R18), while the selected machine stays where it was until something is opened there. The owner, on production: once a machine is chosen, what is shown must be that machine's; that is basic. The invariant: **every action on the page acts on the machine the page shows** (`browsedMachineId`), never on the selected machine behind it.

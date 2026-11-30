@@ -160,7 +160,11 @@ export function quickSwitcherProjectName(workspace: Workspace | undefined, proje
 }
 
 export function quickSwitcherSessionSubtitle(session: SessionInfo, workspaces: readonly Workspace[], projects: readonly Project[]): string {
-  const project = quickSwitcherProjectName(workspaces.find((candidate) => candidate.path === session.cwd), projects);
+  return sessionSubtitle(session, quickSwitcherProjectName(workspaces.find((candidate) => candidate.path === session.cwd), projects));
+}
+
+/** A session row's subtitle, on any machine: what it is first, then its project when known, then its size. */
+export function sessionSubtitle(session: SessionInfo, project: string | undefined): string {
   const messages = `${String(session.messageCount)} ${session.messageCount === 1 ? "message" : "messages"}`;
   return `${SUBTITLE_LEAD[sessionRowKind(session)]}${project === undefined ? messages : `${project} · ${messages}`}`;
 }

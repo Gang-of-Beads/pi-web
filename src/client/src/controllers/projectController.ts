@@ -111,6 +111,16 @@ export class ProjectController {
     if (target !== undefined) void this.listings.refresh(target);
   }
 
+  /** Read a machine's projects once without browsing it: quick open names the projects of every machine. */
+  read(machineId: string): Promise<void> {
+    return this.listings.refresh(machineId);
+  }
+
+  /** Keep a machine's projects read again by themselves while they lack an answer, until the returned release is called. */
+  keepReading(machineId: string): () => void {
+    return this.listings.watch(machineId);
+  }
+
   /** A machine's projects as it last answered; undefined until it has. */
   listed(machineId: string): readonly Project[] | undefined {
     return this.listings.entry(machineId).data;

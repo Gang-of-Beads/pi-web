@@ -123,6 +123,18 @@ describe("quick-switcher", () => {
     expect(onOpenSession).toHaveBeenCalledWith(target);
   });
 
+  it("opens the menu of a match whose folder is gone on Enter, as a tap does, instead of opening it", async () => {
+    const onOpenSession = vi.fn<(session: SessionInfo) => void>();
+    const switcher = await mount({ sessions: [session("gone", { name: "deploy old", cwdMissing: true })], onOpenSession });
+
+    await type(switcher, "deploy");
+    searchInput(switcher).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true }));
+    await switcher.updateComplete;
+
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(switcher.shadowRoot?.querySelector('[role="menu"]')).not.toBeNull();
+  });
+
   it("offers sibling workspaces inline and keeps the sheet open after switching", async () => {
     const onSelectWorkspace = vi.fn<(workspace: Workspace) => void>();
     const onClose = vi.fn<() => void>();
