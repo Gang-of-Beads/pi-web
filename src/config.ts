@@ -231,7 +231,7 @@ export function resolveEffectivePiWebConfig(loaded: LoadedPiWebConfig, options: 
  */
 const SAVED_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "host", "port", "allowedHosts", "shortcuts", "plugins", "pathAccess", "uploads", "maxUploadBytes",
-  "logging", "listTiles", "askUser", "respectProjectTrust", "environmentFacts", "piBuiltInExtensions", "agent", "updateCommand", "autoUpdate",
+  "logging", "listTiles", "askUser", "respectProjectTrust", "environmentFacts", "piBuiltInExtensions", "agent", "updateCommand", "autoUpdate", "autoUpdatePackages",
 ]);
 
 export function savePiWebConfig(config: PiWebConfig, options: LoadOptions = {}, serverSettingsUpdates?: PiWebServerSettingsUpdates): LoadedPiWebConfig {
@@ -344,6 +344,7 @@ function piWebConfigRecord(config: PiWebConfig): Record<string, unknown> {
     ...(config.listTiles !== undefined ? { listTiles: config.listTiles } : {}),
     ...(config.updateCommand !== undefined ? { updateCommand: config.updateCommand } : {}),
     ...(config.autoUpdate !== undefined ? { autoUpdate: config.autoUpdate } : {}),
+    ...(config.autoUpdatePackages !== undefined ? { autoUpdatePackages: config.autoUpdatePackages } : {}),
   };
 }
 
@@ -370,6 +371,7 @@ export function parsePiWebConfig(value: Record<string, unknown>, path: string, a
     ...(value["agent"] !== undefined ? { agent: parseAgentConfig(value["agent"], path, agentPathHost) } : {}),
     ...(value["updateCommand"] !== undefined ? { updateCommand: parseUpdateCommand(value["updateCommand"], path) } : {}),
     ...(value["autoUpdate"] !== undefined ? { autoUpdate: parseAutoUpdate(value["autoUpdate"], path) } : {}),
+    ...(value["autoUpdatePackages"] !== undefined ? { autoUpdatePackages: parseAutoUpdate(value["autoUpdatePackages"], path) } : {}),
   };
 }
 
@@ -417,7 +419,7 @@ function parseTlsPath(value: unknown, key: string, path: string): string {
 }
 
 function parseAutoUpdate(value: unknown, path: string): boolean {
-  if (typeof value !== "boolean") throw new PiWebConfigError(`PI WEB config autoUpdate must be true or false: ${path}`);
+  if (typeof value !== "boolean") throw new PiWebConfigError(`PI WEB config ${path.endsWith("autoUpdatePackages") ? "autoUpdatePackages" : "autoUpdate"} must be true or false: ${path}`);
   return value;
 }
 

@@ -1911,6 +1911,7 @@ function parsePiWebConfigValues(value: unknown, reading: PluginConfigReading): P
     ...optionalField("extensionDialogsTimeoutMs", optionalNumber(record, "extensionDialogsTimeoutMs")),
     ...optionalField("updateCommand", optionalString(record, "updateCommand")),
     ...optionalField("autoUpdate", optionalBoolean(record, "autoUpdate")),
+    ...optionalField("autoUpdatePackages", optionalBoolean(record, "autoUpdatePackages")),
   };
 }
 

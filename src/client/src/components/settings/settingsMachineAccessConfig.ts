@@ -17,5 +17,6 @@ function mergeAccessConfig(base: PiWebConfigValues, selectedMachine: PiWebConfig
     ...(selectedMachine.logging === undefined ? {} : { logging: selectedMachine.logging }),
     ...(selectedMachine.updateCommand === undefined ? {} : { updateCommand: selectedMachine.updateCommand }),
     ...(selectedMachine.autoUpdate === undefined ? {} : { autoUpdate: selectedMachine.autoUpdate }),
+    ...(selectedMachine.autoUpdatePackages === undefined ? {} : { autoUpdatePackages: selectedMachine.autoUpdatePackages }),
   };
 }

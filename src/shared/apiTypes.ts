@@ -261,6 +261,12 @@ export interface PiWebConfigValues {
    * daemon, until the reader restarts it.
    */
   autoUpdate?: boolean;
+  /**
+   * Update this machine's pi packages (extensions) in the background too, when a newer version is
+   * known. Off unless set, and separate from `autoUpdate`: an extension can break a session, so the
+   * two are switched on apart.
+   */
+  autoUpdatePackages?: boolean;
   /** Tiles per row in the Navigate lists, per layout; see PiWebListTilesConfig. */
   listTiles?: PiWebListTilesConfig;
   /**
