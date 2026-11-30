@@ -1,4 +1,5 @@
 import type { PiWebFleetOperation, PiWebStatusResponse } from "../../shared/apiTypes";
+import type { PiWebUpdateState } from "../../shared/pluginApiTypes";
 import { installationRestartRefusal, installationRestartState } from "../../shared/serviceRestart";
 
 /**
@@ -53,14 +54,28 @@ function offerOfStatus(status: PiWebStatusResponse): FleetMachineOffer {
   if (states.length === 0) return UNREPORTED;
   const installation = installationRestartState(states);
   const command = status.commands.update;
-  const update = command !== undefined && command !== "";
+  const hasCommand = command !== undefined && command !== "";
+  /** The machine's state decides, as on its Updates page: a build installed and waiting for a restart has nothing to update. A machine older than the state has only its command to go by. */
+  const update = hasCommand && (status.update === undefined || UPDATE_OFFERED[status.update.kind]);
   const restartNote = installationRestartRefusal[installation];
   return {
     restart: installation === "confirmed",
     update,
-    notes: [...(restartNote === undefined ? [] : [restartNote]), ...(update ? [] : [UPDATE_NOTE])],
+    notes: [...(restartNote === undefined ? [] : [restartNote]), ...(hasCommand ? [] : [UPDATE_NOTE])],
   };
 }
+
+const UPDATE_OFFERED: Readonly<Record<PiWebUpdateState["kind"], boolean>> = {
+  available: true,
+  background: true,
+  failed: true,
+  updating: false,
+  manual: false,
+  "restart-web": false,
+  "restart-daemon": false,
+  current: false,
+  unknown: false,
+};
 
 /**
  * The machines "Update every machine" or "Restart every machine" sends, from the reachable machines

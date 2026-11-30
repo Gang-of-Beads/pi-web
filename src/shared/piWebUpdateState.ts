@@ -49,7 +49,9 @@ function runVerdict(facts: PiWebUpdateFacts): RunVerdict {
   if (run.exitCode !== undefined) return run.exitCode === 0 && facts.installed !== undefined && !facts.newer(run.version, facts.installed) ? "installed" : "failed";
   /** A stamp from the future (a corrected clock) is no timeout: the run may well be going. */
   const age = facts.nowMs - Date.parse(run.startedAt);
-  return age < 0 || age < UPDATE_RUN_TIMEOUT_MS ? "running" : "failed";
+  if (age < 0 || age < UPDATE_RUN_TIMEOUT_MS) return "running";
+  /** A run whose shell died before it could write its status (a reboot) may still have installed its version. */
+  return facts.installed !== undefined && !facts.newer(run.version, facts.installed) ? "installed" : "failed";
 }
 
 function failureReason(run: PiWebUpdateRun): string {
@@ -68,14 +70,17 @@ export function piWebUpdateState(facts: PiWebUpdateFacts): PiWebUpdateState {
   const installed = facts.installed;
   if (installed === undefined) return { kind: "unknown", reason: "no-version" };
   if (facts.webRunning !== undefined && facts.newer(installed, facts.webRunning)) return { kind: "restart-web", installed, running: facts.webRunning };
-  /** A daemon that does not answer has no version to compare: say so rather than call it current. */
-  if (facts.daemonRunning === undefined && facts.webRunning === installed) return { kind: "unknown", reason: "daemon-silent" };
   if (facts.daemonRunning !== undefined && facts.newer(installed, facts.daemonRunning)) {
     return { kind: "restart-daemon", installed, running: facts.daemonRunning, required: facts.daemonRequired !== undefined && facts.newer(facts.daemonRequired, facts.daemonRunning) };
   }
+  /** A newer release needs no answer from the daemon: it is said before a silent daemon is. */
+  if (facts.release === "newer" && facts.latest !== undefined) {
+    if (facts.canUpdateInBackground && facts.backgroundEnabled) return { kind: "background", version: facts.latest, ...(facts.unmetered ? {} : { waiting: "wifi" as const }) };
+    return facts.canUpdate ? { kind: "available", version: facts.latest } : { kind: "manual", version: facts.latest };
+  }
+  /** A daemon that does not answer has no version to compare: say so rather than call it current. */
+  if (facts.daemonRunning === undefined && facts.webRunning === installed) return { kind: "unknown", reason: "daemon-silent" };
   if (facts.release === "skipped") return { kind: "unknown", reason: "not-checked" };
   if (facts.release === "failed") return { kind: "unknown", reason: "check-failed" };
-  if (facts.release !== "newer" || facts.latest === undefined) return { kind: "current" };
-  if (facts.canUpdateInBackground && facts.backgroundEnabled) return { kind: "background", version: facts.latest, ...(facts.unmetered ? {} : { waiting: "wifi" as const }) };
-  return facts.canUpdate ? { kind: "available", version: facts.latest } : { kind: "manual", version: facts.latest };
+  return { kind: "current" };
 }

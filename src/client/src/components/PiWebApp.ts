@@ -27,7 +27,7 @@ import { SessionBusHost } from "../plugins/sessionBusHost";
 import { api, configApi, effectiveWorkspaceUploadFolder, fleetApi, piPackagesApi, piWebApi, projectsApi, sessionsApi, terminalsApi, trustApi, workspacesApi, workspaceEffectiveUploadFolder, type CommandOption, type ExtensionDialogAnswer, type Machine, type MachineHealth, type PiPackageScope, type PiWebConfigValues, type PiWebShortcutConfig, type Project, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupRequest, type SessionInfo, type SessionModel,
   type PromptAttachment, type QueuedSessionMessage, type SessionTreeForkResult, type SessionTreeNavigateResult, type SessionTreeSummaryChoice, type TerminalCommandRun, type TerminalUiEvent, type Workspace } from "../api";
 import type { ExtensionUiStanding, MachineConnection, MachineRuntime, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PluginSurfacePresence } from "../../../shared/apiTypes";
-import type { PluginPanelComposer, PluginPanelSession } from "../../../shared/pluginApiTypes";
+import type { PiWebUpdateState, PluginPanelComposer, PluginPanelSession } from "../../../shared/pluginApiTypes";
 import { createPanelComposer } from "../panelComposer";
 import type { AppAction } from "../actions";
 import { composerCwd, initialAppState, type AppState, type ProjectsLoadState } from "../appState";
@@ -83,7 +83,7 @@ import { projectTrustActions } from "../projectTrustActions";
 import { workspaceViewTransition } from "../workspaceViewTransition";
 import { RealtimeSocket, type BrowserRealtimeEvent } from "../sessionSocket";
 import { refreshOnReturn, workspaceChangeVerdict, type WorkspaceScope } from "../workspaceChange";
-import type { PluginMachine, PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, GlobalPanelContext, PluginRuntimeContext, QualifiedPluginAction, TerminalCommandRunsInternalRuntime, WorkspaceFiles, WorkspaceHost, WorkspaceLabelContext, WorkspaceLabelItem, WorkspacePanelContext, WorkspacePluginBinding, PluginDialog, PluginDialogHandle, NavSectionContext, PluginSettings } from "../plugins/types";
+import type { PluginMachine, PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, GlobalPanelContext, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceFiles, WorkspaceHost, WorkspaceLabelContext, WorkspaceLabelItem, WorkspacePanelContext, WorkspacePluginBinding, PluginDialog, PluginDialogHandle, NavSectionContext, PluginSettings } from "../plugins/types";
 import { CORE_MATERIAL_LIGHT_THEME_ID, isNativeThemeId, applyNativeMaterialLightTheme, CORE_MATERIAL_DARK_THEME_ID, DEFAULT_THEME_PREFERENCE, NATIVE_THEME_CHOICES, applyNativeMaterialDarkTheme, applyPiWebTheme, findThemePairForTheme, readStoredThemePreference, resolveThemePreference, resolvedThemePreferenceId, selectableThemeContributions, serializedThemePreference, writeStoredThemePreference, type ThemePreference, type ThemePreferenceResolution } from "../theme";
 import { corePlugin } from "../plugins/core";
 import { loadExternalPlugins, type ExternalPluginLoadResult } from "../plugins/external";
@@ -315,13 +315,23 @@ export const appStyles = css`${unsafeCSS(uiIconStyle)}
 const IDLE_RELOAD_SETTLE_MS = 10_000;
 
 const VERSION_STRIP_DISMISSED_KEY = "pi-web.versionStrip.dismissed";
+/** The server version this tab already reloaded itself for: a reload that does not change the page must not loop. */
+const RELOADED_FOR_KEY = "pi-web.versionStrip.reloadedFor";
 
-/** The strip the reader closed in this tab, so a reload keeps it closed while the versions stay the same. */
-function readDismissedVersionStrip(): string | undefined {
+/** A value this tab kept, so a reload keeps it; nothing when the tab cannot store. */
+function readTabValue(key: string): string | undefined {
   try {
-    return sessionStorage.getItem(VERSION_STRIP_DISMISSED_KEY) ?? undefined;
+    return sessionStorage.getItem(key) ?? undefined;
   } catch {
     return undefined;
+  }
+}
+
+function keepTabValue(key: string, value: string): void {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    return;
   }
 }
 
@@ -760,7 +770,7 @@ export class PiWebApp extends LitElement {
     },
     facts: { emit: (kind, fact) => { this.plugins.emitFact(kind, fact); } },
   });
-  private readonly plugins = createPluginRegistry({ showDialog: (dialog) => this.openPluginDialog(dialog) }, (machineId) => this.piWebStatusController.read(machineId), (pageId) => { this.goTo(pageId); }, this.pluginFleet);
+  private readonly plugins = createPluginRegistry({ showDialog: (dialog) => this.openPluginDialog(dialog) }, (machineId, options) => this.piWebStatusController.read(machineId, options), (pageId) => { this.goTo(pageId); }, this.pluginFleet);
   /** What plugins add to the Navigate lists and the session search's sections (r145, r150). */
   private readonly listEntries = new ListEntryPort({
     registry: this.plugins,
@@ -1002,9 +1012,9 @@ export class PiWebApp extends LitElement {
   @state() private fileDropFrame: string | undefined;
   private quickSwitcherMachineId: string | undefined;
   @state() private versionStrip: VersionNotice = { kind: "none" };
-  @state() private dismissedVersionStrip: string | undefined = readDismissedVersionStrip();
+  @state() private dismissedVersionStrip: string | undefined = readTabValue(VERSION_STRIP_DISMISSED_KEY);
   /** The version whose build this page already reloaded itself for, so a reload that lands does not loop. */
-  private autoReloadedFor: string | undefined;
+  private autoReloadedFor: string | undefined = readTabValue(RELOADED_FOR_KEY);
   private idleReloadTimer: number | undefined;
   @state() private stripRestarting = false;
   @state() private sessionCleanupDialog: SessionCleanupDialogState | undefined;
@@ -1437,11 +1447,11 @@ export class PiWebApp extends LitElement {
      * taking the version answer's `restart` as a web restart drew an empty "installed … runs ." strip
      * for a daemon that was merely one build behind.
      */
-    const strip = stripChoice(this.versionStrip.kind, this.state.piWebStatus?.update);
-    if (strip === "none") return null;
-    const state = this.state.piWebStatus?.update;
+    const state = this.ownUpdateState();
+    const strip = stripChoice(this.versionStrip.kind, state);
+    if (strip === "none" || this.dismissedVersionStrip === this.stripKey()) return null;
     const dismiss = html`<button type="button" class="dismiss" aria-label="Close" title="Close" @click=${() => { this.dismissVersionStrip(this.stripKey()); }}>×</button>`;
-    const { server, place, action } = this.pageServerRestart();
+    const action = this.plugins.getReservedAction(this.createPluginRuntimeContext(), "restart-pi-web");
     const restartKey = (process: StaleProcess): TemplateResult => action === undefined
       ? html`<button type="button" ?disabled=${this.stripRestarting} @click=${() => { void this.restartFromStrip(process); }}>${this.stripRestarting ? "Restarting…" : "Restart"}</button>`
       : html`<button type="button" @click=${() => { this.runAction(action); }}>${action.title}</button>`;
@@ -1468,13 +1478,13 @@ export class PiWebApp extends LitElement {
       case "restart-web":
         return html`
           <div class="reload-banner" role="status" aria-live="polite">
-            <span>PI WEB ${state?.kind === "restart-web" ? state.installed : ""} is installed, but ${STALE_PROCESS_WORDS.web(server)} ${state?.kind === "restart-web" ? state.running : ""}. Restart PI WEB${place} to finish the update.</span>
+            <span>PI WEB ${state?.kind === "restart-web" ? state.installed : ""} is installed, but ${STALE_PROCESS_WORDS.web("this server")} ${state?.kind === "restart-web" ? state.running : ""}. Restart PI WEB to finish the update.</span>
             ${restartKey("web")}${dismiss}
           </div>`;
       case "restart-daemon":
         return html`
           <div class="reload-banner" role="status" aria-live="polite">
-            <span>PI WEB ${state?.kind === "restart-daemon" ? state.installed : ""} is installed, but ${STALE_PROCESS_WORDS.sessiond(server)} ${state?.kind === "restart-daemon" ? state.running : ""}. Restarting it ends running sessions.</span>
+            <span>PI WEB ${state?.kind === "restart-daemon" ? state.installed : ""} is installed, but ${STALE_PROCESS_WORDS.sessiond("this server")} ${state?.kind === "restart-daemon" ? state.running : ""}. Restarting it ends running sessions.</span>
             ${restartKey("sessiond")}${dismiss}
           </div>`;
     }
@@ -1483,8 +1493,16 @@ export class PiWebApp extends LitElement {
   /** The strip's dismissal: this state for these versions, so a change shows again. */
   private stripKey(): string {
     if (this.versionStrip.kind !== "none") return versionNoticeKey(this.versionStrip) ?? "none";
-    const state = this.state.piWebStatus?.update;
+    const state = this.ownUpdateState();
     return state === undefined ? "none" : updateStateKey(state);
+  }
+
+  /**
+   * The update state of the server this page came from, which is the one the strip speaks about and
+   * restarts; with another machine selected its state is that machine's Updates page's, not the strip's.
+   */
+  private ownUpdateState(): PiWebUpdateState | undefined {
+    return selectedMachineId(this.state) === LOCAL_MACHINE_ID ? this.state.piWebStatus?.update : undefined;
   }
 
   /** The Updates page of a machine, by the id the plugin registry qualified it to, and only that machine's. */
@@ -1493,28 +1511,9 @@ export class PiWebApp extends LitElement {
     if (page !== undefined) this.goTo(page.id);
   }
 
-  /**
-   * The server the strip is about is the one serving this page. The `restart-pi-web` action belongs
-   * to the selected machine's plugins, so with another machine selected it opened that machine's
-   * Updates page, whose restart restarted the other machine and left this server stale (review of the
-   * restart strip, 2026-10-31); there the strip names this page's machine and restarts it itself
-   * (`restartFromStrip`). It
-   * names no command either: a server run by hand or under a process manager has no service to
-   * restart by one.
-   */
-  private pageServerRestart(): { readonly server: string; readonly place: string; readonly action: QualifiedPluginAction | undefined } {
-    if (selectedMachineId(this.state) === LOCAL_MACHINE_ID) return { server: "this server", place: "", action: this.plugins.getReservedAction(this.createPluginRuntimeContext(), "restart-pi-web") };
-    const name = this.state.machines.find((machine) => machine.id === LOCAL_MACHINE_ID)?.name ?? "the server this page came from";
-    return { server: name, place: ` on ${name}`, action: undefined };
-  }
-
   private dismissVersionStrip(key: string): void {
     this.dismissedVersionStrip = key;
-    try {
-      sessionStorage.setItem(VERSION_STRIP_DISMISSED_KEY, key);
-    } catch {
-      // A tab that cannot store the choice still hides the strip until it reloads.
-    }
+    keepTabValue(VERSION_STRIP_DISMISSED_KEY, key);
   }
 
   /** A strip asking for a restart reads the versions again once the server answers after one. */
@@ -1539,7 +1538,7 @@ export class PiWebApp extends LitElement {
    * the reload offered by hand stays.
    */
   private reloadWhenIdle(settled = false): void {
-    if (this.versionStrip.kind === "none" || this.state.status?.isStreaming === true || this.anyDialogOpen() || document.visibilityState !== "visible") return;
+    if (this.versionStrip.kind === "none" || this.anyTurnRunning() || this.modalLayerOpen() || this.settingsOpen || document.visibilityState !== "visible") return;
     if (this.promptEditor?.draftText().trim() !== "") return;
     /** A reload moves the page, never the server: only a page older than its server is what a reload settles. */
     if (this.versionStrip.kind !== "reload") return;
@@ -1554,7 +1553,13 @@ export class PiWebApp extends LitElement {
       return;
     }
     this.autoReloadedFor = waiting;
+    keepTabValue(RELOADED_FOR_KEY, waiting);
     this.hardReloadApp();
+  }
+
+  /** A turn running in any session of the machine the page shows, not only the one on screen. */
+  private anyTurnRunning(): boolean {
+    return this.state.status?.isStreaming === true || Object.values(this.state.sessionStatuses).some((status) => status.isStreaming);
   }
 
   /**
@@ -3071,6 +3076,8 @@ export class PiWebApp extends LitElement {
   private handleActivityTransition(previous: AppState, next: AppState) {
     if (sessionWorkSettled(previous, next)) {
       this.refreshSelectedWorkspaceTool(this.state.workspaceTool);
+      /** A reload that waited for the turn may go now. */
+      this.reloadWhenIdle();
       const sessionId = this.state.selectedSession?.id;
       if (typeof sessionId === "string" && sessionId !== "") {
         this.plugins.emit({ kind: "session-activity-settled", sessionId, machineId: selectedMachineId(this.state) });
@@ -3605,18 +3612,6 @@ export class PiWebApp extends LitElement {
       || this.goToSheetOpen
       || this.state.actionPaletteOpen
       || this.state.commandDialog !== undefined
-      || this.state.modelDialog !== undefined
-      || this.state.thinkingDialog !== undefined
-      || this.state.themeDialog !== undefined
-      || this.sessionCleanupDialog !== undefined
-      || this.state.treeDialog !== undefined
-      || this.state.authDialog !== undefined
-      || this.pluginDialogs.length > 0;
-  }
-
-  /** Any dialog or menu layer is open, which a reload would close. */
-  private anyDialogOpen(): boolean {
-    return this.state.commandDialog !== undefined
       || this.state.modelDialog !== undefined
       || this.state.thinkingDialog !== undefined
       || this.state.themeDialog !== undefined
@@ -7204,7 +7199,7 @@ const PLUGIN_DIALOG_CLASS: Record<NonNullable<PluginDialog["presentation"]>, str
   alert: "plugin-dialog plugin-dialog-alert",
 };
 
-function createPluginRegistry(dialogHost: PluginDialogHost, readPiWebStatus: (machineId: string) => Promise<unknown>, openPage: (pageId: QualifiedContributionId) => void, fleet: PluginFleetSource): PluginRegistry {
+function createPluginRegistry(dialogHost: PluginDialogHost, readPiWebStatus: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>, openPage: (pageId: QualifiedContributionId) => void, fleet: PluginFleetSource): PluginRegistry {
   const registry = new PluginRegistry({
     ui: createPluginHostUi(dialogHost),
     readPiWebStatus,

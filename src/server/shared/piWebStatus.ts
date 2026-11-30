@@ -238,7 +238,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
       daemonRunning: sessiond.available ? sessiond.runtimeVersion : undefined,
       latest: release.latestVersion,
       release: release.skipped === true ? "skipped" : release.error !== undefined ? "failed" : release.updateAvailable ? "newer" : "current",
-      canUpdate: commands.update !== undefined && commands.update !== "",
+      canUpdate: commands.update !== undefined && commands.update !== "" && updateStartsHere(components),
       canUpdateInBackground: commands.autoUpdate !== undefined,
       backgroundEnabled,
       unmetered: options.unmetered !== false,
@@ -667,6 +667,18 @@ function preferredInstallation(components: PiWebStatusResponse["components"]): P
   if (web?.kind === "docker" || sessiond?.kind === "docker") return web?.kind === "docker" ? web : sessiond;
   if (web?.kind === "local" || sessiond?.kind === "local") return web?.kind === "local" ? web : sessiond;
   return web ?? sessiond;
+}
+
+/**
+ * Whether this PI WEB can start its update command itself, detached under its own service manager
+ * (`selfUpdateRoutes.ts`); otherwise the command is the reader's to run (Docker, `pi-web run`,
+ * Windows, a host without a service manager), and the state says so instead of offering a key that
+ * is refused.
+ */
+function updateStartsHere(components: PiWebStatusResponse["components"]): boolean {
+  if (preferredInstallation(components)?.kind === "docker" || supervisedByPiWebRun(process.env)) return false;
+  const backend = nativeServiceBackendKind(process.platform, process.env);
+  return backend !== undefined && backend !== "windows";
 }
 
 function dockerCommands(installation: PiWebInstallationInfo, declaredUpdate: string | undefined): PiWebStatusResponse["commands"] {

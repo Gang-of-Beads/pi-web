@@ -53,6 +53,18 @@ describe("the machine's update state", () => {
     ]);
   });
 
+  it("takes a run that never said it ended as done once its version is installed (a reboot killed its shell)", () => {
+    const longAgo = run({ startedAt: new Date(NOW - UPDATE_RUN_TIMEOUT_MS - 1).toISOString() });
+    expect(piWebUpdateState(facts({ installed: "2.202611.11", webRunning: "2.202611.11", daemonRunning: "2.202611.11", latest: "2.202611.11", run: longAgo })).kind).toBe("current");
+  });
+
+  it("offers a newer release while the session daemon is silent, and says silent only when there is no release to offer", () => {
+    expect([
+      piWebUpdateState(facts({ ...newerRelease, daemonRunning: undefined })).kind,
+      piWebUpdateState(facts({ daemonRunning: undefined })),
+    ]).toEqual(["available", { kind: "unknown", reason: "daemon-silent" }]);
+  });
+
   it("leaves a run from a clock that stepped back as running, not as failed", () => {
     expect(piWebUpdateState(facts({ run: run({ startedAt: new Date(NOW + 3_600_000).toISOString() }) })).kind).toBe("updating");
   });

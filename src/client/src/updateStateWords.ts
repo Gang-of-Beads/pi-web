@@ -11,11 +11,11 @@ export const UPDATE_STATE_WORDS: Readonly<Record<PiWebUpdateState["kind"], { rea
   failed: { short: "failed", long: "The update did not install" },
   "restart-web": { short: "restart web", long: "PI WEB is installed; the web process still runs the old one" },
   "restart-daemon": { short: "restart daemon", long: "PI WEB is installed; the session daemon still runs the old one" },
-  background: { short: "will update", long: "A new release is installed in the background" },
+  background: { short: "will update", long: "A new release will be installed in the background" },
   available: { short: "update", long: "A new release is available" },
   manual: { short: "update by hand", long: "A new release is available; this machine updates by hand" },
   current: { short: "up to date", long: "Up to date" },
-  unknown: { short: "unknown", long: "The release check says nothing" },
+  unknown: { short: "unknown", long: "The update state is not known" },
 };
 
 /** The notice a dismissal hides: the same state for the same versions, so a later change shows again. */

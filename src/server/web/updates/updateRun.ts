@@ -1,7 +1,7 @@
-import { mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { piWebDataDir } from "../../../config.js";
-import type { PiWebUpdateRun } from "../../../shared/piWebUpdateState.js";
+import { UPDATE_RUN_TIMEOUT_MS, type PiWebUpdateRun } from "../../../shared/piWebUpdateState.js";
 
 /**
  * The update this machine started, on disk: an update restarts the process that started it, so what
@@ -10,7 +10,21 @@ import type { PiWebUpdateRun } from "../../../shared/piWebUpdateState.js";
  * Three files in the data directory. `update-run.json` is written before the command starts. The
  * command runs wrapped: its output goes to `update-run.log`, and its exit status to
  * `update-run.exit` when it ends, by the shell that ran it and not by this process, which may be gone.
+ * The status carries the run's start stamp, so a command that outlived its record (a run taken as
+ * failed after 30 minutes and started again) cannot answer for the next one.
+ *
+ * This process is the only one that starts or forgets a run, so both wait for each other here: a
+ * forget never removes a record another start has just written, and two starts cannot both pass
+ * the one-run check.
  */
+
+let runLock: Promise<void> = Promise.resolve();
+
+function underRunLock<T>(operation: () => Promise<T>): Promise<T> {
+  const next = runLock.then(operation);
+  runLock = next.then(() => undefined, () => undefined);
+  return next;
+}
 
 const TAIL_BYTES = 4_096;
 const TAIL_LINES = 12;
@@ -29,13 +43,27 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** The command as the run records it: output to the log, exit status to its file once it ends. */
-export function recordedCommand(command: string, files: UpdateRunFiles): string {
-  return `( ${command}\n) > ${shellQuote(files.log)} 2>&1; echo $? > ${shellQuote(files.exit)}`;
+/** The command as the run records it: output to the log, exit status and the run's stamp to its file once it ends. */
+export function recordedCommand(command: string, files: UpdateRunFiles, runId: string): string {
+  return `( ${command}\n) > ${shellQuote(files.log)} 2>&1; echo "$?" ${shellQuote(runId)} > ${shellQuote(files.exit)}`;
 }
 
-/** Records the run, then starts its command; a command that could not be started leaves no run. */
-export async function startUpdateRun(input: {
+/** Exit status of a command that could not be started at all; its reason is the log. */
+const NOT_STARTED_EXIT = 127;
+
+/** Written whole and renamed into place, so a reader never sees half a record. */
+async function writeWhole(file: string, content: string): Promise<void> {
+  const partial = `${file}.${String(process.pid)}.tmp`;
+  await writeFile(partial, content);
+  await rename(partial, file);
+}
+
+/**
+ * Records the run, then starts its command, unless a run is still under way (one at a time). A
+ * command that could not be started is kept as a failed run with the reason, so the machine says
+ * so and the background updater waits a day, instead of trying again every hour unseen.
+ */
+export function startUpdateRun(input: {
   readonly version: string;
   readonly by: PiWebUpdateRun["by"];
   readonly command: string;
@@ -44,15 +72,22 @@ export async function startUpdateRun(input: {
   readonly now?: () => number;
 }): Promise<void> {
   const files = input.files ?? updateRunFiles();
-  await mkdir(join(files.record, ".."), { recursive: true });
-  await Promise.all([rm(files.exit, { force: true }), rm(files.log, { force: true })]);
-  await writeFile(files.record, `${JSON.stringify({ version: input.version, startedAt: new Date((input.now ?? Date.now)()).toISOString(), by: input.by })}\n`);
-  try {
-    await input.start(recordedCommand(input.command, files));
-  } catch (error) {
-    await rm(files.record, { force: true });
-    throw error;
-  }
+  const now = (input.now ?? Date.now)();
+  return underRunLock(async () => {
+    const under = await readUpdateRun(files);
+    if (under !== undefined && under.exitCode === undefined && now - Date.parse(under.startedAt) < UPDATE_RUN_TIMEOUT_MS) throw new Error(`an update to ${under.version} is already under way`);
+    await mkdir(join(files.record, ".."), { recursive: true });
+    await Promise.all([rm(files.exit, { force: true }), rm(files.log, { force: true })]);
+    const startedAt = new Date(now).toISOString();
+    await writeWhole(files.record, `${JSON.stringify({ version: input.version, startedAt, by: input.by })}\n`);
+    try {
+      await input.start(recordedCommand(input.command, files, startedAt));
+    } catch (error) {
+      await writeFile(files.log, `The update could not be started: ${error instanceof Error ? error.message : String(error)}\n`);
+      await writeWhole(files.exit, `${String(NOT_STARTED_EXIT)} ${startedAt}\n`);
+      throw error;
+    }
+  });
 }
 
 async function tailOf(file: string): Promise<string | undefined> {
@@ -85,12 +120,23 @@ export async function readUpdateRun(files: UpdateRunFiles = updateRunFiles()): P
   const startedAt: unknown = Reflect.get(parsed, "startedAt");
   const by: unknown = Reflect.get(parsed, "by");
   if (typeof version !== "string" || typeof startedAt !== "string" || Number.isNaN(Date.parse(startedAt)) || (by !== "background" && by !== "reader")) return undefined;
-  const exit = Number.parseInt(await readFile(files.exit, "utf8").catch(() => ""), 10);
+  const exit = exitFor(await readFile(files.exit, "utf8").catch(() => ""), startedAt);
   const tail = await tailOf(files.log);
-  return { version, startedAt, by, ...(Number.isNaN(exit) ? {} : { exitCode: exit }), ...(tail === undefined ? {} : { tail }) };
+  return { version, startedAt, by, ...(exit === undefined ? {} : { exitCode: exit }), ...(tail === undefined ? {} : { tail }) };
 }
 
-/** Forget a run that installed what it was for. */
-export async function clearUpdateRun(files: UpdateRunFiles = updateRunFiles()): Promise<void> {
-  await Promise.all([rm(files.record, { force: true }), rm(files.exit, { force: true }), rm(files.log, { force: true })]);
+/** The exit status the file holds for this run; one stamped for another run is none. A status with no stamp is from a build before the stamp. */
+function exitFor(line: string, startedAt: string): number | undefined {
+  const [code, stamp] = line.trim().split(/\s+/u);
+  const exit = Number.parseInt(code ?? "", 10);
+  if (Number.isNaN(exit)) return undefined;
+  return stamp === undefined || stamp === startedAt ? exit : undefined;
+}
+
+/** Forget the run that started at `startedAt`; a newer run started meanwhile stays. */
+export function clearUpdateRun(startedAt: string, files: UpdateRunFiles = updateRunFiles()): Promise<void> {
+  return underRunLock(async () => {
+    if ((await readUpdateRun(files))?.startedAt !== startedAt) return;
+    await Promise.all([rm(files.record, { force: true }), rm(files.exit, { force: true }), rm(files.log, { force: true })]);
+  });
 }

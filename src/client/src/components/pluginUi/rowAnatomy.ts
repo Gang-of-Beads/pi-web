@@ -90,7 +90,7 @@ export const rowAnatomyStyles = css`
   .attention { color: var(--pi-warning); }
   .problem { color: var(--pi-danger); }
   .neutral { color: var(--pi-muted); }
-  .detail { grid-column: 1 / -1; color: var(--pi-dim); font-size: var(--pi-text-xs); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .detail { grid-column: 1 / -1; color: var(--pi-dim); font-size: var(--pi-text-xs); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; white-space: pre-line; }
   .cells { display: grid; gap: var(--pi-space-1); min-width: 0; }
   .detail .status { font-size: inherit; }
   .detail .lead { color: var(--pi-muted); }

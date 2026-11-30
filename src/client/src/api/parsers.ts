@@ -2488,7 +2488,7 @@ function lenientUpdateState(value: unknown): PiWebUpdateState | undefined {
       return state({ kind });
     case "unknown": {
       const reason = value["reason"];
-      return reason === "not-checked" || reason === "check-failed" || reason === "no-version" ? state({ kind, reason }) : undefined;
+      return reason === "not-checked" || reason === "check-failed" || reason === "no-version" || reason === "daemon-silent" ? state({ kind, reason }) : undefined;
     }
     default:
       return undefined;

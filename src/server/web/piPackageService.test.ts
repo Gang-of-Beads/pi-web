@@ -8,8 +8,9 @@ function fakeManager(packages: PiPackageInfo[] = []) {
   const installAndPersist = vi.fn<PiPackageManagerPort["installAndPersist"]>(() => Promise.resolve());
   const removeAndPersist = vi.fn<PiPackageManagerPort["removeAndPersist"]>(() => Promise.resolve(true));
   const update = vi.fn<PiPackageManagerPort["update"]>(() => Promise.resolve());
-  const manager: PiPackageManagerPort = { listConfiguredPackages, installAndPersist, removeAndPersist, update };
-  return { manager, listConfiguredPackages, installAndPersist, removeAndPersist, update };
+  const install = vi.fn<PiPackageManagerPort["install"]>(() => Promise.resolve());
+  const manager: PiPackageManagerPort = { listConfiguredPackages, install, installAndPersist, removeAndPersist, update };
+  return { manager, listConfiguredPackages, install, installAndPersist, removeAndPersist, update };
 }
 
 function deferred<T = void>() {
@@ -133,7 +134,7 @@ describe("DefaultPiPackageService", () => {
       events.push("flush");
       return Promise.resolve();
     });
-    const manager: PiPackageManagerPort = { listConfiguredPackages, installAndPersist, removeAndPersist, update, flush };
+    const manager: PiPackageManagerPort = { listConfiguredPackages, install: () => Promise.resolve(), installAndPersist, removeAndPersist, update, flush };
     const service = new DefaultPiPackageService(manager);
 
     const installPromise = service.install("npm:@acme/new-tools");
@@ -177,7 +178,7 @@ describe("DefaultPiPackageService", () => {
     });
     const removeAndPersist = vi.fn<PiPackageManagerPort["removeAndPersist"]>(() => Promise.resolve(true));
     const update = vi.fn<PiPackageManagerPort["update"]>(() => Promise.resolve());
-    const manager: PiPackageManagerPort = { listConfiguredPackages, installAndPersist, removeAndPersist, update };
+    const manager: PiPackageManagerPort = { listConfiguredPackages, install: () => Promise.resolve(), installAndPersist, removeAndPersist, update };
     const service = new DefaultPiPackageService(manager);
 
     const installPromise = service.install("npm:@acme/new-tools");
@@ -215,7 +216,7 @@ describe("DefaultPiPackageService", () => {
       events.push("flush");
       return Promise.resolve();
     });
-    const manager: PiPackageManagerPort = { listConfiguredPackages, installAndPersist, removeAndPersist, update, flush };
+    const manager: PiPackageManagerPort = { listConfiguredPackages, install: () => Promise.resolve(), installAndPersist, removeAndPersist, update, flush };
     const service = new DefaultPiPackageService(manager);
 
     const installPromise = service.install("npm:@acme/fails");
@@ -258,5 +259,6 @@ function fakePiPackageService(source: string) {
     install: vi.fn((installedSource: string) => Promise.resolve({ action: "install" as const, source: installedSource, packages })),
     remove: vi.fn((removedSource: string, scope: "user" | "project" = "user") => Promise.resolve({ action: "remove" as const, source: removedSource, scope, removed: true, packages })),
     update: vi.fn((updatedSource?: string) => Promise.resolve({ action: "update" as const, ...(updatedSource === undefined ? {} : { source: updatedSource }), packages })),
+    installAt: vi.fn((installedSource: string, version: string) => Promise.resolve({ action: "install" as const, source: `${installedSource}@${version}`, packages })),
   } satisfies PiPackageService;
 }

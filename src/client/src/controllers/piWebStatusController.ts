@@ -50,11 +50,12 @@ export class PiWebStatusController {
    * A forced check's answer replaces the machine's whole entry, so a read still on its way when it
    * lands writes into an entry nobody reads again: the forced answer is the one later readers get.
    */
-  read(machineId: string): Promise<PiWebStatusResponse> {
+  /** A machine's status, answered from a read moments old unless `fresh` asks for the machine's own answer now. */
+  read(machineId: string, options: { readonly fresh?: boolean } = {}): Promise<PiWebStatusResponse> {
     const entry = this.reads.get(machineId) ?? {};
     this.reads.set(machineId, entry);
     if (entry.flight !== undefined) return entry.flight;
-    if (entry.answer !== undefined && this.now() - entry.answer.at < PI_WEB_STATUS_FRESH_MS) return Promise.resolve(entry.answer.value);
+    if (options.fresh !== true && entry.answer !== undefined && this.now() - entry.answer.at < PI_WEB_STATUS_FRESH_MS) return Promise.resolve(entry.answer.value);
     const flight = this.api.piWebStatus(machineId).then((value) => {
       entry.answer = { at: this.now(), value };
       return value;

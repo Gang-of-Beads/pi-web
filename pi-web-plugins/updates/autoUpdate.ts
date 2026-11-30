@@ -30,17 +30,4 @@ export function autoUpdateOffered(status: unknown): boolean {
   return field(field(status, "autoUpdate"), "enabled") === false && typeof command === "string" && command !== "";
 }
 
-/** How long a started background update gets before a version still not installed counts as one that did not work. */
-export const AUTO_UPDATE_GRACE_MS = 60 * 60 * 1000;
-
-/**
- * Whether the background update did not install the newest release: it was started for that
- * version over an hour ago and the release is still newer than what runs. Read from an unparsed status.
- */
-export function autoUpdateStalled(status: unknown, now: number): boolean {
-  const attempted = field(field(status, "autoUpdate"), "attempted");
-  const release = field(status, "release");
-  const at = Date.parse(String(field(attempted, "at")));
-  return field(release, "updateAvailable") === true && field(attempted, "version") === field(release, "latestVersion") && now - at > AUTO_UPDATE_GRACE_MS;
-}
 

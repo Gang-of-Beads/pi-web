@@ -15,8 +15,8 @@ import type { PiWebUpdateState } from "@gang-of-beads/pi-web/plugin-api";
  */
 
 export type PiWebUpdateVerdict =
-  | { kind: "none"; reason: "not-available" | "answered" | "no-command" | "unknown" }
-  | { kind: "offer"; running: string; latest: string };
+  | { kind: "none"; reason: "not-available" | "answered" | "unknown" }
+  | { kind: "offer"; running: string | undefined; latest: string };
 
 /**
  * The pop-up asks only where the machine's update state says a reader may act: `available`. Every
@@ -25,44 +25,51 @@ export type PiWebUpdateVerdict =
  */
 export function piWebUpdateOffer(input: {
   state: PiWebUpdateState | undefined;
+  /** The version the machine runs now, when it says. */
+  running?: string | undefined;
   answeredVersions: readonly string[];
 }): PiWebUpdateVerdict {
   const state = input.state;
   if (state === undefined) return { kind: "none", reason: "unknown" };
   if (state.kind !== "available") return { kind: "none", reason: "not-available" };
   if (input.answeredVersions.includes(state.version)) return { kind: "none", reason: "answered" };
-  return { kind: "offer", running: state.version, latest: state.version };
+  return { kind: "offer", running: input.running, latest: state.version };
 }
 
 /** What the offer reads from a machine's `pi-web/status` answer. */
 export interface PiWebStatusOfferFacts {
   /** The machine's update state, when the pop-up may ask for it (`available`) or must only open the page (`manual`). */
   updateState: PiWebUpdateState | undefined;
-  /** The machine's PI WEB update command; without one the pop-up's PI WEB line opens the Updates page instead. */
-  updateCommand: string | undefined;
+  /** The version the machine runs, installed else running: the one an update moves from. */
+  running: string | undefined;
 }
 
 /**
  * The offer's facts from a `pi-web/status` answer. `running` is the web component's installed
  * version, else its runtime version: the version the server compares the latest release against
  * when it says `updateAvailable` (`src/server/shared/piWebStatus.ts`), and the one an update
- * moves from. While a restart is pending it is newer than the process that answers.
- * The status has no top-level `version`; reading one left `running` unknown on every machine, so
- * the offer stayed silent from the day it shipped (fd56eb53) until this fix.
+ * moves from. While a restart is pending it is newer than the process that answers. A PI WEB older
+ * than the update state has its release check and update command to go by.
  */
 export function piWebOfferFacts(status: unknown): PiWebStatusOfferFacts {
   const record = recordAt(status);
+  const web = recordAt(recordAt(record["components"])["web"]);
+  const running = nonEmptyString(web["installedVersion"]) ?? nonEmptyString(web["runtimeVersion"]);
+  if (record["update"] === undefined) return { updateState: legacyUpdateState(record), running };
   const update = recordAt(record["update"]);
   const version = nonEmptyString(update["version"]);
   return {
+    running,
     updateState: update["kind"] === "available" && version !== undefined ? { kind: "available", version } : update["kind"] === "manual" && version !== undefined ? { kind: "manual", version } : undefined,
-    updateCommand: updateCommandOf(record["commands"]),
   };
 }
 
-/** The update command in a status's `commands`, the one test the pop-up and the handed-over update share: an empty one is none. */
-export function updateCommandOf(commands: unknown): string | undefined {
-  return nonEmptyString(recordAt(commands)["update"]);
+/** What a status without the update state offers: a newer release, startable with its update command or by hand. */
+function legacyUpdateState(record: Record<string, unknown>): PiWebUpdateState | undefined {
+  const release = recordAt(record["release"]);
+  const latest = nonEmptyString(release["latestVersion"]);
+  if (release["updateAvailable"] !== true || latest === undefined) return undefined;
+  return nonEmptyString(recordAt(record["commands"])["update"]) === undefined ? { kind: "manual", version: latest } : { kind: "available", version: latest };
 }
 
 /** The versions this machine has already answered, from its `offer.answered` operation. */

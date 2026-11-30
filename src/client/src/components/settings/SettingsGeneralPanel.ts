@@ -354,7 +354,7 @@ export class SettingsGeneralPanel extends LitElement {
             <input type="checkbox" .checked=${config.config.autoUpdatePackages === true} ?disabled=${this.machineLoading || this.saving} @change=${(event: Event) => { void this.saveMachineAutoUpdate(event, "autoUpdatePackages"); }} />
             <span>
               <strong>Update pi packages in the background</strong>
-              <small>Extensions are installed in the background when a newer version is known, and the previous versions are put back if an update fails (three tries, then you are told). Separate from PI WEB above: an extension runs in every session of this account. A new version applies from the next session.</small>
+              <small>npm extensions with a newer version are installed through pi without asking; git ones stay with the Updates page. A failed try puts the previous version back; three failed tries in a day are reported on the Updates page. Separate from PI WEB above, because an extension runs in every session of this account. New sessions load the new version; running ones keep theirs.</small>
             </span>
           </label>
           <form class="config-form" @submit=${(event: Event) => { void this.saveMachineUpdateCommand(event); }}>

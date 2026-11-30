@@ -1,5 +1,5 @@
 import { SERVICE_RESTART_NOTES, type PiWebComponentStatus, type PiWebInstallationInfo, type PiWebPackageManager, type PiWebReleaseStatus, type PiWebStatusMessage, type PiWebStatusResponse, type PiWebUpdateState, type PiWebStatusSeverity, type PluginListAction, type PluginListModel, type PluginListRow, type PluginListTone } from "@gang-of-beads/pi-web/plugin-api";
-import { AUTO_UPDATE_WORDS, autoUpdateStalled, autoUpdateState } from "./autoUpdate.js";
+import { AUTO_UPDATE_WORDS, autoUpdateState } from "./autoUpdate.js";
 import { MOBILE_DATA_LABEL, MOBILE_DATA_WORDS, updateGate, type MobileDataChoice } from "./mobileData.js";
 import { formatVersion, installationLabel } from "./updatesLogic.js";
 import { piPackagesGroup, type PiPackageGroupActions } from "./piPackageRows.js";
@@ -22,6 +22,8 @@ export interface UpdatesPageActions {
   readonly checking: boolean;
   /** Start an update command; absent when this page cannot run commands. */
   readonly update: ((command: string, version: string) => void) | undefined;
+  /** Why the last update the reader started here could not start, until the status says it runs. */
+  readonly updateFailure?: string | undefined;
   /** Start a restart command; absent when this page cannot run commands. */
   readonly restart: ((target: RestartTarget, command: string) => void) | undefined;
   /** Open the Settings field where the update command is saved; absent on older hosts. */
@@ -54,9 +56,7 @@ function autoUpdateRow(status: PiWebStatusResponse, actions: UpdatesPageActions)
     disabled: actions.autoUpdateSaving === true,
     run: () => { set(state !== "on"); },
   }];
-  const words = state === "on" && autoUpdateStalled(status, Date.now())
-    ? { value: "On", detail: `The background update to ${status.release.latestVersion ?? "the newest release"} did not install. It is tried again once a day; Update below runs it where you can follow it.` }
-    : AUTO_UPDATE_WORDS[state];
+  const words = AUTO_UPDATE_WORDS[state];
   const said = actions.autoUpdateFailed === true ? { ...words, detail: `Could not save this. ${words.detail}` } : words;
   return { rows: [{ id: "automatic", title: "Background updates", ...said }], actions: key };
 }
@@ -136,11 +136,31 @@ function serviceRow(id: string, component: PiWebComponentStatus): PluginListRow 
   return { id, title: component.label, ...body, ...detailOf([body.detail, restartWords].filter((part) => part !== undefined).join(" · ")) };
 }
 
-/** What the state's row says under its words: the failure's reason and the command's last lines, or the version at stake. */
+/** What the state's row says under its words: the failure's reason and the command's last lines, the version at stake, why it is unknown or waits. */
 function stateDetail(state: PiWebUpdateState): string | undefined {
   if (state.kind === "failed") return [state.reason, state.tail].filter((part) => part !== undefined).join("\n");
   if (state.kind === "updating") return [`started ${state.startedAt}`, state.tail].filter((part) => part !== undefined).join("\n");
+  if (state.kind === "unknown") return UNKNOWN_REASON[state.reason];
+  if (state.kind === "background" && state.waiting === "wifi") return `${state.version}, once this phone is on Wi-Fi`;
   return "version" in state ? state.version : undefined;
+}
+
+const UNKNOWN_REASON: Readonly<Record<Extract<PiWebUpdateState, { kind: "unknown" }>["reason"], string>> = {
+  "not-checked": "This machine does not check for new releases.",
+  "check-failed": "The release check failed.",
+  "no-version": "This machine does not say which version it runs.",
+  "daemon-silent": "The session daemon did not answer, so its version is not known.",
+};
+
+/**
+ * The machine's state, or for a PI WEB older than the state (a page newer than its server), what
+ * its release check and commands say, so the page still offers the update it can run.
+ */
+function updateStateOf(status: PiWebStatusResponse): PiWebUpdateState | undefined {
+  if (status.update !== undefined) return status.update;
+  const latest = status.release.latestVersion;
+  if (!status.release.updateAvailable || latest === undefined) return undefined;
+  return status.commands.update !== undefined && status.commands.update !== "" ? { kind: "available", version: latest } : { kind: "manual", version: latest };
 }
 
 /** The state's row in this page's own words; the shell has its own for the strip. */
@@ -149,11 +169,11 @@ const STATE_WORDS: Readonly<Record<PiWebUpdateState["kind"], { readonly title: s
   failed: { title: "The update did not install", value: "failed" },
   "restart-web": { title: "PI WEB is installed; the web process still runs the old one", value: "restart web" },
   "restart-daemon": { title: "PI WEB is installed; the session daemon still runs the old one", value: "restart daemon" },
-  background: { title: "A new release is installed in the background", value: "will update" },
+  background: { title: "A new release will be installed in the background", value: "will update" },
   available: { title: "A new release is available", value: "available" },
   manual: { title: "A new release is available; this machine updates by hand", value: "by hand" },
   current: { title: "Up to date", value: "up to date" },
-  unknown: { title: "The release check said nothing", value: "unknown" },
+  unknown: { title: "The update state is not known", value: "unknown" },
 };
 
 /** What each state's row wears: only a failure is a problem, only an available release asks for a key. */
@@ -182,18 +202,16 @@ function restartActions(status: PiWebStatusResponse, actions: UpdatesPageActions
 
 /**
  * PI WEB's update restarts the web process, which would cut a pi package update short, so it waits
- * while one runs; and it is offered only where the machine's state says a reader may act.
+ * while one runs; and it is offered only where the machine's state says the machine can run it: a
+ * machine that updates by hand shows its command and no key that would be refused.
  */
 function updateAction(status: PiWebStatusResponse, actions: UpdatesPageActions): PluginListAction | undefined {
   const update = actions.update;
   const command = status.commands.update;
-  const state = status.update;
-  const latest = state !== undefined && (state.kind === "available" || state.kind === "manual" || state.kind === "failed") ? state.version : undefined;
+  const state = updateStateOf(status);
+  const latest = state !== undefined && (state.kind === "available" || state.kind === "failed") ? state.version : undefined;
   if (update === undefined || latest === undefined || command === undefined || command === "") return undefined;
   if (state?.kind === "failed") return { id: "update", label: "Try again", primary: true, disabled: actions.piPackages.updater?.busy() === true, run: () => { update(command, latest); } };
-  if (state?.kind === "manual") {
-    return { id: "update", label: `Update to ${latest}`, primary: true, disabled: actions.piPackages.updater?.busy() === true, run: () => { update(command, latest); } };
-  }
   const gate = updateGate(actions.mobileData, actions.metered);
   return {
     id: "update",
@@ -253,7 +271,7 @@ const PAGE_WORDS = {
   stale: "Could not refresh - showing the last read.",
 } as const;
 
-const RUN_NOTE = "Updates and restarts open in a new terminal on the Terminal page, so you can follow them.";
+const RUN_NOTE = "An update runs on the machine, and its last lines show in the row above. A restart opens in a new terminal on the Terminal page, so you can follow it.";
 
 export function updatesPageModel(status: PiWebStatusResponse | undefined, actions: UpdatesPageActions, clock: ClockTime): PluginListModel {
   if (status === undefined) return { read: "reading", groups: [], words: PAGE_WORDS };
@@ -263,13 +281,14 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
   const web = status.components.web;
   const hasUpdateCommand = status.commands.update !== undefined && status.commands.update !== "";
   const restarts = restartActions(status, actions);
-  const update = status.update?.kind === "updating" ? undefined : updateAction(status, actions);
-  const stateRow: PluginListRow[] = status.update === undefined ? [] : [{
+  const updateState = updateStateOf(status);
+  const update = updateState?.kind === "updating" ? undefined : updateAction(status, actions);
+  const stateRow: PluginListRow[] = updateState === undefined ? [] : [{
     id: "state",
-    title: STATE_WORDS[status.update.kind].title,
-    status: { label: STATE_WORDS[status.update.kind].value, tone: STATE_TONE[status.update.kind] },
-    ...detailOf(stateDetail(status.update)),
-  }];
+    title: STATE_WORDS[updateState.kind].title,
+    status: { label: STATE_WORDS[updateState.kind].value, tone: STATE_TONE[updateState.kind] },
+    ...detailOf(stateDetail(updateState)),
+  }, ...(actions.updateFailure === undefined ? [] : [{ id: "update-failure", title: "The update did not start", status: { label: "failed", tone: "problem" as const }, detail: actions.updateFailure }])];
   const automatic = autoUpdateRow(status, actions);
   const piWeb = [checkAction(actions), update, setCommandAction(web.installation, hasUpdateCommand, actions), ...automatic.actions].filter((action) => action !== undefined);
   const runs = restarts.length > 0 || update !== undefined;

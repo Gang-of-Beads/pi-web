@@ -370,8 +370,8 @@ export function parsePiWebConfig(value: Record<string, unknown>, path: string, a
     ...(value["extensionDialogsTimeoutMs"] !== undefined ? { extensionDialogsTimeoutMs: parseExtensionDialogsTimeoutMs(value["extensionDialogsTimeoutMs"], path) } : {}),
     ...(value["agent"] !== undefined ? { agent: parseAgentConfig(value["agent"], path, agentPathHost) } : {}),
     ...(value["updateCommand"] !== undefined ? { updateCommand: parseUpdateCommand(value["updateCommand"], path) } : {}),
-    ...(value["autoUpdate"] !== undefined ? { autoUpdate: parseAutoUpdate(value["autoUpdate"], path) } : {}),
-    ...(value["autoUpdatePackages"] !== undefined ? { autoUpdatePackages: parseAutoUpdate(value["autoUpdatePackages"], path) } : {}),
+    ...(value["autoUpdate"] !== undefined ? { autoUpdate: parseSwitch(value["autoUpdate"], "autoUpdate", path) } : {}),
+    ...(value["autoUpdatePackages"] !== undefined ? { autoUpdatePackages: parseSwitch(value["autoUpdatePackages"], "autoUpdatePackages", path) } : {}),
   };
 }
 
@@ -418,8 +418,8 @@ function parseTlsPath(value: unknown, key: string, path: string): string {
   return value;
 }
 
-function parseAutoUpdate(value: unknown, path: string): boolean {
-  if (typeof value !== "boolean") throw new PiWebConfigError(`PI WEB config ${path.endsWith("autoUpdatePackages") ? "autoUpdatePackages" : "autoUpdate"} must be true or false: ${path}`);
+function parseSwitch(value: unknown, key: string, path: string): boolean {
+  if (typeof value !== "boolean") throw new PiWebConfigError(`PI WEB config ${key} must be true or false: ${path}`);
   return value;
 }
 

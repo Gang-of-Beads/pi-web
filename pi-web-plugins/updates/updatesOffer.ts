@@ -46,7 +46,7 @@ export function piWebOnlyOfferMemory(answeredVersions: readonly string[]): Updat
 export const packagePair = (update: PiPackageUpdateFact): string => `${update.source}@${update.available ?? ""}`;
 
 export interface UpdatesOfferLines {
-  readonly piWeb: { readonly running: string; readonly latest: string } | undefined;
+  readonly piWeb: { readonly running: string | undefined; readonly latest: string } | undefined;
   readonly packages: readonly PiPackageUpdateFact[];
 }
 

@@ -1,4 +1,4 @@
-import { html, render } from "lit";
+import { html, nothing, render } from "lit";
 import type { HtmlTemplateTag, PluginHostUi } from "@gang-of-beads/pi-web/plugin-api";
 import { packageNaming, packageRestartNotes, packageVersions } from "./piPackageRows.js";
 import type { PackageUpdateOutcome, PiPackageUpdater } from "./piPackageUpdater.js";
@@ -113,7 +113,7 @@ export interface UpdatesOfferDialogPorts {
   readonly setAutoUpdate?: ((enabled: boolean) => Promise<unknown>) | undefined;
 }
 
-const PI_WEB_LINE_SAYS = "Restarts the web process and the session daemon, so it runs in a terminal you can follow.";
+const PI_WEB_LINE_SAYS = "Runs on the machine and restarts its web process; the Updates page follows it to the end.";
 
 /**
  * What the PI WEB line says about the services: with an Update key, that the update restarts them
@@ -200,7 +200,7 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
       <h3>PI WEB</h3>
       <ul><li class="line">
         <span class="title">PI WEB ${piWeb.latest}</span>
-        <span class="detail">running ${piWeb.running}</span>
+        ${piWeb.running === undefined ? nothing : html`<span class="detail">running ${piWeb.running}</span>`}
         ${piWebKey()}
         ${says === undefined ? null : html`<span class="say">${says}</span>`}
       </li></ul>
@@ -274,7 +274,7 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
         <button type="button" class="quiet wide" @click=${() => { leave({ kind: "dont-remind" }); }}>Don't remind me about these versions</button>
         ${ports.setAutoUpdate === undefined || lines.piWeb === undefined ? null : html`
           <label class="automatic">
-            <input type="checkbox" .checked=${automatic.wanted ?? automatic.saved} aria-disabled=${automatic.wanted === undefined ? "false" : "true"} @change=${(event: Event) => { if (event.target instanceof HTMLInputElement) setAutomatic(event.target.checked); }} />
+            <input type="checkbox" .checked=${automatic.wanted ?? automatic.saved} ?disabled=${automatic.wanted !== undefined} @change=${(event: Event) => { if (event.target instanceof HTMLInputElement) setAutomatic(event.target.checked); }} />
             <span>Update PI WEB in the background from now on, without asking</span>
           </label>
           ${automatic.failed ? html`<div class="why" role="alert">Could not save this; it is still ${automatic.saved ? "on" : "off"}.</div>` : null}`}
