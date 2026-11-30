@@ -2,8 +2,18 @@ import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-codin
 import type { PiPackageInfo, PiPackageMutationAction, PiPackageMutationResponse, PiPackageScope, PiPackagesResponse } from "../../shared/apiTypes.js";
 import { requireActiveAgentProfile, type ActiveAgentProfileProvider } from "./activeAgentProfileProvider.js";
 
+/** `npm:name` (with or without a version or range) at one exact version, as pi installs it; undefined for any other kind of source. */
+export function npmSourceAt(source: string, version: string): string | undefined {
+  if (!source.startsWith("npm:")) return undefined;
+  const spec = source.slice("npm:".length);
+  const versionAt = spec.indexOf("@", spec.startsWith("@") ? 1 : 0);
+  return `npm:${versionAt === -1 ? spec : spec.slice(0, versionAt)}@${version}`;
+}
+
 export interface PiPackageManagerPort {
   listConfiguredPackages(): PiPackageInfo[];
+  /** Installs without adding the source to the settings: pi's own way to put one version in place. */
+  install(source: string): Promise<void>;
   installAndPersist(source: string, options?: { local?: boolean }): Promise<void>;
   removeAndPersist(source: string, options?: { local?: boolean }): Promise<boolean>;
   update(source?: string): Promise<void>;
@@ -15,6 +25,8 @@ export interface PiPackageService {
   install(source: string): Promise<PiPackageMutationResponse>;
   remove(source: string, scope?: PiPackageScope): Promise<PiPackageMutationResponse>;
   update(source?: string): Promise<PiPackageMutationResponse>;
+  /** Installs one exact version of a configured npm source and leaves the settings as they are. */
+  installAt(source: string, version: string): Promise<PiPackageMutationResponse>;
 }
 
 export type PiPackageServiceForAgentDir = (agentDir: string) => PiPackageService;
@@ -41,6 +53,10 @@ export class ActiveProfilePiPackageService implements PiPackageService {
 
   update(source?: string): Promise<PiPackageMutationResponse> {
     return this.enqueueMutation((service) => service.update(source));
+  }
+
+  installAt(source: string, version: string): Promise<PiPackageMutationResponse> {
+    return this.enqueueMutation((service) => service.installAt(source, version));
   }
 
   private enqueueMutation(operation: (service: PiPackageService) => Promise<PiPackageMutationResponse>): Promise<PiPackageMutationResponse> {
@@ -99,6 +115,15 @@ export class DefaultPiPackageService implements PiPackageService {
     });
   }
 
+  installAt(source: string, version: string): Promise<PiPackageMutationResponse> {
+    return this.enqueueMutation(async () => {
+      const exact = npmSourceAt(source, version);
+      if (exact === undefined) throw new Error(`Only an npm package can be put at one version: ${source}`);
+      await this.manager.install(exact);
+      return this.mutationResponse("install", { source: exact });
+    });
+  }
+
   private enqueueMutation<T>(operation: () => Promise<T>): Promise<T> {
     const queuedMutation = this.mutationQueue.then(operation);
     this.mutationQueue = queuedMutation.then(
@@ -135,6 +160,7 @@ export function createDefaultPiPackageService(cwd: string, agentDir: string): Pi
   const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
   return new DefaultPiPackageService({
     listConfiguredPackages: () => manager.listConfiguredPackages(),
+    install: (source) => manager.install(source),
     installAndPersist: (source, options) => manager.installAndPersist(source, options),
     removeAndPersist: (source, options) => manager.removeAndPersist(source, options),
     update: (source) => manager.update(source),

@@ -1013,6 +1013,11 @@ export class PromptEditor extends LitElement {
     return this.editor?.state.doc.toString() ?? this.draft;
   }
 
+  /** Whether the composer holds anything a page reload would lose: words, or files attached and not sent (those live in memory only). */
+  holdsDraft(): boolean {
+    return this.draftText().trim() !== "" || this.attachments.length > 0;
+  }
+
   /**
    * Whether the scope shown before is this one under its new id (renameComposerScope): a session
    * that was still starting got its id. The draft, attachments and outbox moved with it, so the

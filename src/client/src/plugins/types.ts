@@ -134,8 +134,10 @@ export interface PluginActivationContext {
    * The PI WEB status of the machine this registration belongs to (its components and their
    * versions, the release check, the update commands), read once for the page and every plugin. Absent on hosts older than this contract; read
    * `api/pi-web/status` through `fetchJson` there, which answers for the machine serving the page.
+   * `fresh` reads past the answer shared for thirty seconds, for a reader about to act on it (the
+   * update pop-up before it shows).
    */
-  readonly readPiWebStatus?: () => Promise<unknown>;
+  readonly readPiWebStatus?: (options?: { readonly fresh?: boolean }) => Promise<unknown>;
   /**
    * Turn the background update of the machine this registration belongs to on or off (its
    * `autoUpdate` config). Rejects when the machine could not save it. Absent on hosts older than

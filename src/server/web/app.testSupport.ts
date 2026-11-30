@@ -402,6 +402,7 @@ function fakePiPackageService(): PiPackageService {
       piPackageRequests.push({ action: "update", ...(source === undefined ? {} : { source }) });
       return Promise.resolve({ action: "update", ...(source === undefined ? {} : { source }), packages });
     },
+    installAt: (source, version) => Promise.resolve({ action: "install", source: `${source}@${version}`, packages }),
   };
 }
 

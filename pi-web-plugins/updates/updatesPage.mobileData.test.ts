@@ -78,3 +78,39 @@ describe("the update button on mobile data", () => {
     expect(groups).not.toContain("downloads");
   });
 });
+
+describe("a machine that updates by hand", () => {
+  it("shows the command to run there and the advice, and no key that would be refused", () => {
+    const manual: PiWebStatusResponse = {
+      ...status(),
+      commands: { update: "pi-web-docker update" },
+      update: { kind: "manual", version: "2.0.0" },
+      messages: [{ id: "update-available", severity: "info", title: "PI WEB update available", body: "PI WEB 2.0.0 is available. Run the update command to update PI WEB and restart its services." }],
+    };
+    const model = updatesPageModel(manual, actions(), () => undefined);
+    expect(rowOf(model, "state")?.detail).toBe("2.0.0\nRun on the machine: pi-web-docker update");
+    expect(rowOf(model, "update-available")).toBeDefined();
+    expect(model.groups.flatMap((group) => group.actions ?? []).some((action) => action.id === "update")).toBe(false);
+  });
+
+  it("leaves the advice to the Latest row and its key where the machine runs its own update", () => {
+    const model = updatesPageModel({ ...status(), messages: [{ id: "update-available", severity: "info", title: "PI WEB update available", body: "Run the update command." }] }, actions(), () => undefined);
+    expect(rowOf(model, "update-available")).toBeUndefined();
+  });
+
+  it("keeps the advice where no key is drawn for a new release (a host that cannot ask first)", () => {
+    const model = updatesPageModel({ ...status(), messages: [{ id: "update-available", severity: "info", title: "PI WEB update available", body: "Run the update command." }] }, actions({ update: undefined }), () => undefined);
+    expect(rowOf(model, "update-available")).toBeDefined();
+  });
+});
+
+describe("an update that did not start", () => {
+  it("is told while its version is still the one to install, and not once the state moved on", () => {
+    const updateFailure = { words: "the update command could not be started: ENOENT", version: "2.0.0" };
+    expect(rowOf(updatesPageModel(status(), actions({ updateFailure }), () => undefined), "update-failure")?.detail).toBe(updateFailure.words);
+    const updating: PiWebStatusResponse = { ...status(), update: { kind: "updating", version: "2.0.0", startedAt: "2026-11-24T00:00:00.000Z", by: "background" } };
+    expect(rowOf(updatesPageModel(updating, actions({ updateFailure }), () => undefined), "update-failure")).toBeUndefined();
+    const newer: PiWebStatusResponse = { ...status(), update: { kind: "available", version: "2.0.1" } };
+    expect(rowOf(updatesPageModel(newer, actions({ updateFailure }), () => undefined), "update-failure")).toBeUndefined();
+  });
+});

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { Machine, MachineHealth, PiWebFleetOperation, PiWebFleetReport, PiWebFleetTargetOutcome, PiWebFleetTargetReport } from "../../../shared/apiTypes.js";
 import type { RestartService } from "./restartRoutes.js";
-import type { SelfUpdateService } from "./selfUpdateRoutes.js";
+import type { SelfUpdateApply } from "./selfUpdateRoutes.js";
 import { isRecord } from "../../../shared/unknownValues.js";
 
 /**
@@ -42,7 +42,7 @@ export interface FleetMachineClient {
 
 export interface FleetRouteDeps {
   restart?: RestartService;
-  selfUpdate?: SelfUpdateService;
+  selfUpdate?: SelfUpdateApply;
   /** Identity of the server running the fan-out, for the report header. */
   hubName?: () => Promise<string>;
 }

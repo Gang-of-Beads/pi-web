@@ -17,10 +17,10 @@ export const AUTO_UPDATE_RETRY_MS = 24 * 60 * 60 * 1000;
 const FIRST_CHECK_MS = 2 * 60 * 1000;
 const CHECK_EVERY_MS = 60 * 60 * 1000;
 
-/** Whether the state asks for a background update now. */
 /** The parts of a status this reads, so a caller can hand it a literal. */
-export type AutoUpdateStatusFacts = Pick<PiWebStatusResponse, "update" | "autoUpdate" | "commands"> & { readonly update?: PiWebStatusResponse["update"] };
+export type AutoUpdateStatusFacts = Pick<PiWebStatusResponse, "update" | "autoUpdate" | "commands">;
 
+/** Whether the state asks for a background update now. */
 export function autoUpdateDecision(status: AutoUpdateStatusFacts, nowMs: number): AutoUpdateDecision {
   const state = status.update;
   const command = status.commands.autoUpdate;

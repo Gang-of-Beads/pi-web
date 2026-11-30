@@ -135,6 +135,30 @@ describe("PiWebStatusController", () => {
     expect(harness.state().piWebStatus?.generatedAt).toBe("checked");
   });
 
+  it("asks to read again while an update runs, and reads past the shared answer when asked fresh", async () => {
+    let now = 1_000;
+    const harness = createHarness("local", () => now);
+    const updating: PiWebStatusResponse = { ...status("updating"), update: { kind: "updating", version: "2.0.0", startedAt: "2026-11-30T00:00:00.000Z", by: "reader" } };
+    const failed: PiWebStatusResponse = { ...status("failed"), update: { kind: "failed", version: "2.0.0", at: "2026-11-30T00:00:00.000Z", reason: "The update command failed (exit 3)." } };
+    harness.piWebStatus.mockResolvedValueOnce(updating).mockResolvedValueOnce(failed);
+
+    await harness.controller.refresh();
+    expect(harness.onUpdateRunning).toHaveBeenCalledTimes(1);
+
+    now += 10_000;
+    await harness.controller.refresh({ fresh: true });
+    expect(harness.piWebStatus).toHaveBeenCalledTimes(2);
+    expect(harness.state().piWebStatus?.update?.kind).toBe("failed");
+    expect(harness.onUpdateRunning).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops asking once a status has said updating past the run's timeout", async () => {
+    const harness = createHarness();
+    harness.piWebStatus.mockResolvedValue({ ...status("stuck"), update: { kind: "updating", version: "2.0.0", startedAt: "2026-11-30T00:00:00.000Z", by: "background" } });
+    for (let read = 0; read < 210; read += 1) await harness.controller.refresh({ fresh: true });
+    expect(harness.onUpdateRunning).toHaveBeenCalledTimes(200);
+  });
+
   it("clears current status and reports periodic refresh failures", async () => {
     const harness = createHarness();
     const error = new Error("offline");
@@ -153,16 +177,18 @@ function createHarness(machineId = "local", now?: () => number) {
   const piWebStatus = vi.fn<StatusApi["piWebStatus"]>();
   const checkForUpdates = vi.fn<StatusApi["checkForUpdates"]>();
   const onRefreshError = vi.fn<(machineId: string, error: unknown) => void>();
+  const onUpdateRunning = vi.fn<(machineId: string) => void>();
   const controller = new PiWebStatusController(
     () => state,
     (patch) => { state = { ...state, ...patch }; },
-    { api: { piWebStatus, checkForUpdates }, onRefreshError, ...(now === undefined ? {} : { now }) },
+    { api: { piWebStatus, checkForUpdates }, onRefreshError, onUpdateRunning, ...(now === undefined ? {} : { now }) },
   );
   return {
     controller,
     piWebStatus,
     checkForUpdates,
     onRefreshError,
+    onUpdateRunning,
     state: () => state,
     setStatus: (piWebStatusValue: PiWebStatusResponse) => { state = { ...state, piWebStatus: piWebStatusValue }; },
     selectMachine: (id: string) => { state = { ...state, selectedMachine: machine(id) }; },

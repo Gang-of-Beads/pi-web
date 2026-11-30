@@ -121,6 +121,7 @@ function fakePiPackageService() {
   const install = vi.fn<PiPackageService["install"]>((source) => Promise.resolve({ action: "install", source, packages: [...packages] }));
   const remove = vi.fn<PiPackageService["remove"]>((source, scope = "user") => Promise.resolve({ action: "remove", source, scope, removed: true, packages: [...packages] }));
   const update = vi.fn<PiPackageService["update"]>((source) => Promise.resolve({ action: "update", ...(source === undefined ? {} : { source }), packages: [...packages] }));
-  const service: PiPackageService = { list, install, remove, update };
+  const installAt = vi.fn<PiPackageService["installAt"]>((source, version) => Promise.resolve({ action: "install", source: `${source}@${version}`, packages: [...packages] }));
+  const service: PiPackageService = { list, install, remove, update, installAt };
   return { service, list, install, remove, update };
 }

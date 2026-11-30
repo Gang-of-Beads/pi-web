@@ -9,7 +9,6 @@ import { fallbackDockerStatus, messageCount, shouldShowUpdatesPanel, statusFor, 
 import { isMeteredConnection, readMobileDataChoice, writeMobileDataChoice, type ChoiceStorage, type ConnectionLike, type MobileDataChoice } from "./mobileData.js";
 import { servicesRestartNote, updatesPageModel, type ClockTime, type RestartTarget, type UpdatesPageActions } from "./updatesPage.js";
 
-/** Run an update command in a new shell in the machine's home folder, shown on the global Terminal page. */
 /** A package update's failure in words a reader can act on: the link, the machine's refusal, or the command's own line. */
 function packageFailureWords(describeError: (error: unknown) => string): (error: unknown) => string {
   return (error) => {
@@ -19,6 +18,7 @@ function packageFailureWords(describeError: (error: unknown) => string): (error:
   };
 }
 
+/** Run a command in a new shell in the machine's home folder, shown on the global Terminal page. */
 function runCommandInTerminal(terminal: GlobalPanelTerminal, label: string, command: string): void {
   void terminal.runInNewTerminal({ title: label, command }).catch((error: unknown) => {
     console.error(`Updates plugin failed to run "${label}"`, error);
@@ -81,6 +81,8 @@ interface UpdatesPluginState {
   /** What was last saved for a machine's switch from this page or the pop-up; its status follows within a read. */
   readonly autoUpdateSaved: Map<string, { enabled: boolean; at: number }>;
   readonly autoUpdateFailed: Set<string>;
+  /** Why the last update started from a machine's page could not start, by machine. */
+  readonly updateFailures: Map<string, { readonly words: string; readonly version: string }>;
   readonly updaters: Map<string, PiPackageUpdater>;
   /** The machine's pop-up switch for package lines as stored; undefined until `offer.read` answered. */
   packagesEnabled: boolean | undefined;
@@ -109,11 +111,6 @@ function updaterFor(state: UpdatesPluginState, context: PluginActivationContext,
   return created;
 }
 
-/**
- * The page's buttons. A check marks its machine as checking until the host answers; an update or
- * restart asks on the app's own dialog and then starts in a terminal the reader can follow. A host
- * without a dialog gets no restart or update buttons rather than ones that skip the question.
- */
 /** This device's storage, or undefined where there is none or touching it throws. */
 function browserStorage(): ChoiceStorage | undefined {
   if (typeof window === "undefined") return undefined;
@@ -141,6 +138,13 @@ function savedAutoUpdate(state: UpdatesPluginState, machineId: string, now: numb
   return undefined;
 }
 
+/**
+ * The page's buttons. A check marks its machine as checking until the host answers; an update or
+ * restart asks on the app's own dialog first. An update then runs on the machine, which the status
+ * read again at once follows, and a refusal shows on the page; a restart runs in a terminal the
+ * reader can follow. A host without a dialog gets no restart or update buttons rather than ones
+ * that skip the question.
+ */
 function pageActions(context: GlobalPanelContext, activation: PluginActivationContext, ui: PluginHostUi | undefined, state: UpdatesPluginState): UpdatesPageActions {
   const machineId = context.machine.id;
   const check = context.checkForPiWebUpdates;
@@ -166,9 +170,16 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
       const traffic = !isMeteredConnection(connection()) ? undefined : MOBILE_DATA_TRAFFIC_WARNING;
       ask(`Update PI WEB to ${version}?`, [PI_WEB_UPDATE_WARNING, traffic].filter((part) => part !== undefined).join("\n\n"), "Update", () => {
         if (apply === undefined) return;
-        void apply().catch((error: unknown) => { console.error("Updates plugin could not start the PI WEB update", error); });
+        state.updateFailures.delete(machineId);
+        void apply()
+          .catch((error: unknown) => { state.updateFailures.set(machineId, { words: ui?.describeError(error) ?? String(error), version }); })
+          .finally(() => {
+            void check?.().catch(() => undefined);
+            state.rerenderPage?.();
+          });
       });
     },
+    updateFailure: state.updateFailures.get(machineId),
     setUpdateCommand: context.openUpdateCommandSetting,
     autoUpdateSaving: state.autoUpdateSaving.has(machineId),
     autoUpdateSaved: savedAutoUpdate(state, machineId, Date.now()),
@@ -288,7 +299,8 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
   const apply = context.applyPiWebUpdate;
   if (callOperation === undefined || fetchJson === undefined || ui === undefined) return () => undefined;
   const machineId = machineIdFromRuntimePluginId(context.runtimePluginId);
-  const readStatus = (): Promise<unknown> => context.readPiWebStatus?.() ?? fetchJson("api/pi-web/status");
+  /** An older host without `readPiWebStatus` is asked for this activation's machine, as the client's own read does. */
+  const readStatus = (fresh = false): Promise<unknown> => context.readPiWebStatus?.({ fresh }) ?? fetchJson(machineId === "local" ? "api/pi-web/status" : `api/machines/${encodeURIComponent(machineId)}/pi-web/status`);
   let shown = false;
   let disposed = false;
   let considered: unknown;
@@ -313,7 +325,8 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
     }
     if (settled()) return;
     const memory = current || state.packagesEnabled === undefined ? read.memory : { ...read.memory, packagesEnabled: state.packagesEnabled };
-    const piWeb = piWebUpdateOffer({ state: piWebOfferFacts(status).updateState, answeredVersions: memory.answeredVersions });
+    const facts = piWebOfferFacts(status);
+    const piWeb = piWebUpdateOffer({ state: facts.updateState, running: facts.running, answeredVersions: memory.answeredVersions });
     const piPackages = piPackagesFrom(status);
     const verdict = updatesOffer({ piWeb, piPackages, memory, now: Date.now() });
     if (verdict.kind !== "offer") {
@@ -332,7 +345,7 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
      */
     if (!passive && rereads < OFFER_REREADS) {
       rereads += 1;
-      const fresh = await readStatus().catch(() => undefined);
+      const fresh = await readStatus(true).catch(() => undefined);
       if (disposed) return;
       /** Another status arrived meanwhile and may have shown already; this answer is the one that counts. */
       if (fresh !== undefined && fresh !== consideredStatus) return decideFresh(fresh);
@@ -342,7 +355,7 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
       ui,
       machineName: machineName(context, machineId),
       updater: updaterFor(state, context, machineId),
-      piWebAction: verdict.piWeb === undefined ? undefined : piWebLineAction(context, ui, verdict.piWeb.latest, apply),
+      piWebAction: verdict.piWeb === undefined ? undefined : piWebLineAction(context, ui, verdict.piWeb.latest, apply, (message) => { showPiWebUpdateNotice(context.html, ui, message, "error"); }),
       restartNote: servicesRestartNote(status),
       record: async (writes) => {
         await Promise.all([
@@ -376,13 +389,13 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
   };
 }
 
-function piWebLineAction(context: PluginActivationContext, ui: PluginHostUi, version: string, apply: (() => Promise<void>) | undefined): PiWebLineAction | undefined {
+function piWebLineAction(context: PluginActivationContext, ui: PluginHostUi, version: string, apply: (() => Promise<void>) | undefined, refused: (message: string) => void): PiWebLineAction | undefined {
   const openPage = context.openPage;
   if (openPage === undefined) return undefined;
   const open = (): void => { openPage(`${context.runtimePluginId}:global.updates`); };
   const confirm = ui.confirm;
   const start = async (): Promise<void> => {
-    await apply?.().catch((error: unknown) => { console.error("Updates plugin could not start the PI WEB update", error); });
+    await apply?.().catch((error: unknown) => { refused(`The PI WEB update did not start: ${ui.describeError(error)}`); });
   };
   if (apply === undefined || confirm === undefined) return { kind: "open-updates", run: (closeDialog) => { closeDialog(); open(); } };
   return {
@@ -400,7 +413,7 @@ const plugin: PiWebPlugin = {
   name: "Updates",
   activate: (context) => {
     const { html, svg } = context;
-    const state: UpdatesPluginState = { checking: new Set(), autoUpdateSaving: new Set(), autoUpdateSaved: new Map(), autoUpdateFailed: new Set(), updaters: new Map(), packagesEnabled: undefined, popupSave: { kind: "settled" }, popupWrites: 0, rerenderPage: undefined, considerOffer: undefined, mobileData: undefined };
+    const state: UpdatesPluginState = { checking: new Set(), autoUpdateSaving: new Set(), autoUpdateSaved: new Map(), autoUpdateFailed: new Set(), updateFailures: new Map(), updaters: new Map(), packagesEnabled: undefined, popupSave: { kind: "settled" }, popupWrites: 0, rerenderPage: undefined, considerOffer: undefined, mobileData: undefined };
     const stopOffering = offerUpdates(context, state);
     const openPage = context.openPage;
     return {

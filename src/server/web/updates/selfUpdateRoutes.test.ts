@@ -2,7 +2,6 @@
 // apply start) are tested without running a real update command.
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { join } from "node:path";
 import * as childProcess from "node:child_process";
 
 // The route module destructures spawn, so a namespace spy would not intercept
@@ -22,7 +21,7 @@ vi.mock("./detachedCommand.js", async (importOriginal) => {
   const { nativeServiceBackendKind } = await import("../../../nativeServices/serviceBackendKind.js");
   return { ...actual, currentNativeServiceBackendKind: () => nativeServiceBackendKind(process.platform, process.env, () => true) };
 });
-import { createSelfUpdateService, registerSelfUpdateRoutes, type SelfUpdateService } from "./selfUpdateRoutes.js";
+import { createSelfUpdateService, registerSelfUpdateRoutes, type SelfUpdateApply } from "./selfUpdateRoutes.js";
 
 let app: FastifyInstance | undefined;
 
@@ -31,16 +30,14 @@ afterEach(async () => {
   app = undefined;
 });
 
-function fakeService(onApply: () => void | Promise<void>): SelfUpdateService {
-  return { apply: () => Promise.resolve(onApply()), start: () => Promise.resolve() };
+function fakeService(onApply: () => void | Promise<void>): SelfUpdateApply {
+  return { apply: () => Promise.resolve(onApply()) };
 }
 
 describe("self-update routes", () => {
   it("refuses to apply when the host has no update command", async () => {
     app = Fastify({ logger: false });
-    registerSelfUpdateRoutes(app, {
-      selfUpdate: fakeService(() => { throw new Error("no update command configured"); }),
-    });
+    registerSelfUpdateRoutes(app, fakeService(() => { throw new Error("no update command configured"); }));
     await app.ready();
     const response = await app.inject({ method: "POST", url: "/api/pi-web/update/apply", payload: {} });
     expect(response.statusCode).toBe(400);
@@ -50,9 +47,7 @@ describe("self-update routes", () => {
   it("acknowledges an apply that started detached", async () => {
     let applied = 0;
     app = Fastify({ logger: false });
-    registerSelfUpdateRoutes(app, {
-      selfUpdate: fakeService(() => { applied += 1; }),
-    });
+    registerSelfUpdateRoutes(app, fakeService(() => { applied += 1; }));
     await app.ready();
     const response = await app.inject({ method: "POST", url: "/api/pi-web/update/apply", payload: {} });
     expect(response.statusCode).toBe(202);
@@ -60,8 +55,7 @@ describe("self-update routes", () => {
     expect(applied).toBe(1);
   });
 });
-// Command mode: apply hands the configured command to systemd-run, or to a
-// detached bash child on macOS.
+// The starter hands the offered command to systemd-run, or to a detached bash child on macOS.
 
 describe("self-update command mode", () => {
   const inheritedSupervisor = process.env["PI_WEB_SUPERVISOR"];
@@ -87,26 +81,14 @@ describe("self-update command mode", () => {
     Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
   }
 
-  it("refuses to apply without a configured command", async () => {
-    vi.stubEnv("PI_WEB_CONFIG", join(process.env["PI_WEB_DATA_DIR"] ?? "", "missing-config.json"));
-    vi.stubEnv("PI_WEB_UPDATE_COMMAND", "");
-    try {
-      const service = createSelfUpdateService(undefined);
-      await expect(service.apply()).rejects.toThrow(/no update command configured/);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("hands the configured command to systemd-run, detached", async () => {
+  it("hands the command to systemd-run, detached", async () => {
     // Pinned to Linux: the detach strategy is platform-dependent, and this
     // suite must assert the same thing on a maintainer's Mac as in CI.
     withPlatform("linux");
-    process.env["PI_WEB_UPDATE_COMMAND"] = "/nix/store/xxx/bin/pi-web-autoupdate --force";
     const spawnMock = vi.mocked(childProcess.spawn);
     spawnMock.mockClear();
-    const service = createSelfUpdateService(undefined, () => Promise.resolve({ state: "confirmed" }));
-    await service.apply();
+    const service = createSelfUpdateService(undefined);
+    await service.start("/nix/store/xxx/bin/pi-web-autoupdate --force");
     expect(spawnMock).toHaveBeenCalledOnce();
     const [binary, args] = spawnMock.mock.calls[0] ?? [];
     expect(binary).toBe("systemd-run");
@@ -114,19 +96,14 @@ describe("self-update command mode", () => {
     // apply identifiable in systemd's journal.
     expect(args).toEqual(expect.arrayContaining(["--unit=pi-web-self-update", "/bin/bash", "-lc"]));
     expect(args?.at(-1)).toBe("/nix/store/xxx/bin/pi-web-autoupdate --force");
-
-    const inheritedFromOtherServices = createSelfUpdateService(undefined, () => Promise.resolve({ state: "other-installation" }));
-    await expect(inheritedFromOtherServices.apply()).rejects.toThrow(/PI_WEB_UPDATE_COMMAND/);
-    expect(spawnMock).toHaveBeenCalledOnce();
   });
 
   it("falls back to a detached bash child on macOS, which has no systemd-run", async () => {
     withPlatform("darwin");
-    process.env["PI_WEB_UPDATE_COMMAND"] = "/opt/homebrew/bin/pi-web-autoupdate --force";
     const spawnMock = vi.mocked(childProcess.spawn);
     spawnMock.mockClear();
-    const service = createSelfUpdateService(undefined, () => Promise.resolve({ state: "confirmed" }));
-    await service.apply();
+    const service = createSelfUpdateService(undefined);
+    await service.start("/opt/homebrew/bin/pi-web-autoupdate --force");
     expect(spawnMock).toHaveBeenCalledOnce();
     const [binary, args] = spawnMock.mock.calls[0] ?? [];
     expect(binary).toBe("/bin/bash");

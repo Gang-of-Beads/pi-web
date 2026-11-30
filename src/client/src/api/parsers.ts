@@ -2301,6 +2301,7 @@ function parsePiPackageUpdate(value: unknown): PiPackageUpdate {
     state,
     ...optionalField("error", optionalString(record, "error")),
     serverPluginProcesses: Array.isArray(record["serverPluginProcesses"]) ? record["serverPluginProcesses"].filter(isPiPackageServerProcess) : [],
+    ...(record["background"] === true ? { background: true } : {}),
   };
 }
 
@@ -2488,7 +2489,7 @@ function lenientUpdateState(value: unknown): PiWebUpdateState | undefined {
       return state({ kind });
     case "unknown": {
       const reason = value["reason"];
-      return reason === "not-checked" || reason === "check-failed" || reason === "no-version" ? state({ kind, reason }) : undefined;
+      return reason === "not-checked" || reason === "check-failed" || reason === "no-version" || reason === "daemon-silent" ? state({ kind, reason }) : undefined;
     }
     default:
       return undefined;

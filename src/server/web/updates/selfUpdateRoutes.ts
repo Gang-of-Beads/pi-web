@@ -1,9 +1,4 @@
 import type { FastifyInstance } from "fastify";
-import { declaredUpdateCommand, type DeclaredUpdateCommand } from "../../shared/deploymentUpdateCommand.js";
-import { installationRestartCheck } from "../../shared/piWebStatus.js";
-import { declaredUpdateOffered } from "../../shared/serviceRestartState.js";
-import type { InstallationRestartState } from "../../../shared/serviceRestart.js";
-import { loadPiWebConfig } from "../../../config.js";
 import { supervisedByPiWebRun } from "../../../environment.js";
 import type { NativeServiceBackendKind } from "../../../nativeServices/servicePlan.js";
 import { currentNativeServiceBackendKind, startDetachedCommand, termuxLoginShell, type DetachedCommand } from "./detachedCommand.js";
@@ -28,23 +23,16 @@ import { currentNativeServiceBackendKind, startDetachedCommand, termuxLoginShell
  * stop, update and start from outside their process trees.
  */
 
-export interface SelfUpdateService {
-  /** Resolves when the command started detached; throws when there is nothing to run. */
-  apply(): Promise<void>;
-  /** Starts a command the status already offered for this installation (the automatic update's), detached as `apply` does. */
+/** Starts an update command the status offered for this installation, detached; throws when it cannot. */
+export interface SelfUpdateStarter {
   start(command: string): Promise<void>;
 }
 
-/** The saved command, else the services' one; a config that cannot be read saves none. */
-function updateCommand(): DeclaredUpdateCommand | undefined {
-  try {
-    return declaredUpdateCommand(loadPiWebConfig().config.updateCommand);
-  } catch {
-    return declaredUpdateCommand(undefined);
-  }
+/** Starts this machine's update, as the status offers it; the web process wires it to the tracked run (`updateRun.ts`). */
+export interface SelfUpdateApply {
+  apply(): Promise<void>;
 }
 
-const inheritedUpdateRefusal = "the update command comes from PI_WEB_UPDATE_COMMAND, which the services installed for this user set for themselves, and this PI WEB does not run under them or could not confirm it; save an update command in Settings for this PI WEB";
 
 const selfUpdateRunners: Readonly<Record<NativeServiceBackendKind, (command: string) => DetachedCommand>> = {
   systemd: (command) => ({
@@ -66,40 +54,29 @@ const selfUpdateRunners: Readonly<Record<NativeServiceBackendKind, (command: str
  */
 const supervisedUpdateRefusal = "the update command cannot be started detached under `pi-web run`, because no service manager runs these processes; update the image or package it runs from, then restart the container or the `pi-web run` process";
 
-/** `installation` decides whether an update command from the environment is this PI WEB's (piWebStatus `installationRestartCheck`). */
-export function createSelfUpdateService(
-  logger: { warn: (obj: unknown, msg: string) => void } | undefined,
-  installation: () => Promise<{ state: InstallationRestartState }> = () => installationRestartCheck(),
-): SelfUpdateService {
-  const start = async (command: string): Promise<void> => {
-    if (supervisedByPiWebRun(process.env)) throw new Error(supervisedUpdateRefusal);
-    const backend = currentNativeServiceBackendKind();
-    if (backend === undefined) throw new Error(`the update command cannot be started detached on ${process.platform}`);
-    const runner = selfUpdateRunners[backend](command);
-    await startDetachedCommand(runner, (error) => {
-      logger?.warn({ err: error }, `${runner.launcher} failed to start command self-update`);
-      return new Error(`the update command could not be started: ${error.message}`);
-    });
-  };
+/** Starts a command detached, the way this host's service manager lets a process restart its own service. */
+export function createSelfUpdateService(logger: { warn: (obj: unknown, msg: string) => void } | undefined): SelfUpdateStarter {
   return {
-    async apply() {
-      const declared = updateCommand();
-      if (declared === undefined) throw new Error("no update command configured (set updateCommand in Settings)");
-      if (declared.source === "environment" && !supervisedByPiWebRun(process.env) && currentNativeServiceBackendKind() !== undefined && !declaredUpdateOffered(declared, (await installation()).state)) throw new Error(inheritedUpdateRefusal);
-      await start(declared.command);
+    async start(command: string): Promise<void> {
+      if (supervisedByPiWebRun(process.env)) throw new Error(supervisedUpdateRefusal);
+      const backend = currentNativeServiceBackendKind();
+      if (backend === undefined) throw new Error(`the update command cannot be started detached on ${process.platform}`);
+      const runner = selfUpdateRunners[backend](command);
+      await startDetachedCommand(runner, (error) => {
+        logger?.warn({ err: error }, `${runner.launcher} failed to start command self-update`);
+        return new Error(`the update command could not be started: ${error.message}`);
+      });
     },
-    start,
   };
 }
 
-export interface SelfUpdateRouteDeps {
-  selfUpdate?: SelfUpdateService;
-}
-
-export function registerSelfUpdateRoutes(app: FastifyInstance, deps: SelfUpdateRouteDeps = {}): void {
-  const service = deps.selfUpdate ?? createSelfUpdateService(app.log);
-
-  app.post("/api/pi-web/update/apply", async (_request, reply) => {
+/**
+ * Registered once at `/api` and once at `/api/machines/local`, like every machine-scoped route: the
+ * browser starts an update through the machine's path, `local` included (the Updates page and the
+ * pop-up answered 501 for this machine while only `/api` had it).
+ */
+export function registerSelfUpdateRoutes(app: FastifyInstance, service: SelfUpdateApply, prefix = "/api"): void {
+  app.post(`${prefix}/pi-web/update/apply`, async (_request, reply) => {
     try {
       await service.apply();
       return await reply.code(202).send({ started: true });

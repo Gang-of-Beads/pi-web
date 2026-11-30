@@ -17,8 +17,14 @@ describe("the offer's facts, read from a machine's pi-web/status answer", () => 
     ...(update === undefined ? {} : { update }),
   }) satisfies PiWebStatusResponse;
 
-  it("reads the state the machine gives, and the update command", () => {
-    expect(piWebOfferFacts(status({ kind: "available", version: "2.202610.1" }))).toEqual({ updateState: { kind: "available", version: "2.202610.1" }, updateCommand: "pi-web update" });
+  it("reads the state the machine gives, and the version it runs", () => {
+    const withVersions = { ...status({ kind: "available", version: "2.202610.1" }), components: { web: { component: "web", label: "Web/UI", stale: false, available: true, runtimeVersion: "2.202609.28", installedVersion: "2.202609.28" } } };
+    expect(piWebOfferFacts(withVersions)).toEqual({ updateState: { kind: "available", version: "2.202610.1" }, running: "2.202609.28" });
+  });
+
+  it("reads a PI WEB older than the state by its release check and update command", () => {
+    const old = { ...status(undefined), release: { packageName: "@gang-of-beads/pi-web", updateAvailable: true, latestVersion: "2.202610.1" } };
+    expect([piWebOfferFacts(old).updateState, piWebOfferFacts({ ...old, commands: {} }).updateState]).toEqual([{ kind: "available", version: "2.202610.1" }, { kind: "manual", version: "2.202610.1" }]);
   });
 
   it("keeps only the two states the pop-up acts on", () => {
@@ -36,7 +42,7 @@ describe("the offer's facts, read from a machine's pi-web/status answer", () => 
 
   it("knows nothing from an answer of another shape", () => {
     expect([piWebOfferFacts(undefined), piWebOfferFacts({ version: "1.0.0", release: "x", components: [] })])
-      .toEqual([{ updateState: undefined, updateCommand: undefined }, { updateState: undefined, updateCommand: undefined }]);
+      .toEqual([{ updateState: undefined, running: undefined }, { updateState: undefined, running: undefined }]);
   });
 });
 
@@ -47,8 +53,8 @@ describe("the offer's facts, read from a machine's pi-web/status answer", () => 
  */
 describe("the PI WEB update offer", () => {
   it("offers an available version nobody has answered", () => {
-    expect(piWebUpdateOffer({ state: { kind: "available", version: "2.202609.7" }, answeredVersions: [] }))
-      .toEqual({ kind: "offer", running: "2.202609.7", latest: "2.202609.7" });
+    expect(piWebUpdateOffer({ state: { kind: "available", version: "2.202609.7" }, running: "2.202609.6", answeredVersions: [] }))
+      .toEqual({ kind: "offer", running: "2.202609.6", latest: "2.202609.7" });
   });
 
   it("stays quiet in every state that is not the reader's to act on", () => {

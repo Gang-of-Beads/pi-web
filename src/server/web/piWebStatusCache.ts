@@ -6,6 +6,8 @@ export interface PiWebStatusCacheOptions {
   ttlMs?: number;
   now?: () => number;
   onError?: (error: unknown) => void;
+  /** A status that must be read live is answered but not kept (an update under way); readers at the same moment still share its load. */
+  cacheable?: (status: PiWebStatusResponse) => boolean;
 }
 
 export interface PiWebStatusCacheLoadOptions {
@@ -37,7 +39,7 @@ export function createPiWebStatusCache(load: (options: PiWebStatusCacheLoadOptio
     const promise = Promise.resolve()
       .then(() => load({ force }))
       .then((status) => {
-        if (sequence === loadSequence) cached = { status, expiresAt: now() + ttlMs };
+        if (sequence === loadSequence) cached = options.cacheable?.(status) === false ? undefined : { status, expiresAt: now() + ttlMs };
         return status;
       })
       .finally(() => {

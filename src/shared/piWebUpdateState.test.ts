@@ -45,12 +45,23 @@ describe("the machine's update state", () => {
       piWebUpdateState(facts({ run: run({ exitCode: 2 }) })),
       piWebUpdateState(facts({ run: run({ exitCode: 0 }) })),
       piWebUpdateState(facts({ run: run({ startedAt: new Date(NOW - UPDATE_RUN_TIMEOUT_MS - 1).toISOString() }) })),
-
     ].map((state) => (state.kind === "failed" ? state.reason : state.kind))).toEqual([
       "The update command failed (exit 2).",
       "The update command finished, but the new version is not installed.",
       "The update did not finish within 30 minutes.",
     ]);
+  });
+
+  it("takes a run that never said it ended as done once its version is installed (a reboot killed its shell)", () => {
+    const longAgo = run({ startedAt: new Date(NOW - UPDATE_RUN_TIMEOUT_MS - 1).toISOString() });
+    expect(piWebUpdateState(facts({ installed: "2.202611.11", webRunning: "2.202611.11", daemonRunning: "2.202611.11", latest: "2.202611.11", run: longAgo })).kind).toBe("current");
+  });
+
+  it("offers a newer release while the session daemon is silent, and says silent only when there is no release to offer", () => {
+    expect([
+      piWebUpdateState(facts({ ...newerRelease, daemonRunning: undefined })).kind,
+      piWebUpdateState(facts({ daemonRunning: undefined })),
+    ]).toEqual(["available", { kind: "unknown", reason: "daemon-silent" }]);
   });
 
   it("leaves a run from a clock that stepped back as running, not as failed", () => {
@@ -116,6 +127,7 @@ describe("the machine's update state", () => {
 
   it("does not call a daemon that did not answer current", () => {
     expect(piWebUpdateState(facts({ daemonRunning: undefined, installed: "2.202611.11", webRunning: "2.202611.11" }))).toEqual({ kind: "unknown", reason: "daemon-silent" });
+    expect(piWebUpdateState(facts({ daemonRunning: undefined, installed: "2.202611.11", webRunning: "2.202611.11", release: "skipped" }))).toEqual({ kind: "unknown", reason: "not-checked" });
     expect(piWebUpdateState(facts({ daemonRunning: undefined, installed: "2.202611.11", webRunning: "2.202611.10" })).kind).toBe("restart-web");
   });
 });

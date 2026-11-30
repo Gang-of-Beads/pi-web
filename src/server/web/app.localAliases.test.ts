@@ -5,6 +5,12 @@ import { appTestContext, registerAppTestHooks } from "./app.testSupport.js";
 registerAppTestHooks();
 
 describe("buildApp local machine aliases", () => {
+  it("takes an update or a restart through the local machine's path, as the browser addresses every machine", () => {
+    for (const url of ["/api/machines/local/pi-web/update/apply", "/api/machines/local/pi-web/restart"]) {
+      expect(appTestContext.app.hasRoute({ method: "POST", url })).toBe(true);
+    }
+  });
+
   it("serves local session and terminal proxy routes through machine-scoped aliases", async () => {
     const sessionsResponse = await appTestContext.app.inject({ method: "GET", url: `/api/machines/local/sessions?cwd=${encodeURIComponent(appTestContext.projectDir)}` });
 
