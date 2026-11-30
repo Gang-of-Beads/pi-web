@@ -1624,6 +1624,8 @@ export interface PiWebRuntimeComponent {
   runtimeVersion?: string;
   /** Version of the Pi coding agent library loaded by this component's process; omitted when the component does not report it. */
   piVersion?: string;
+  /** The machine's platform, `termux` for a phone: a download here spends that machine's network, not the reader's. */
+  platform?: "linux" | "darwin" | "win32" | "termux";
   available: boolean;
   capabilities: PiWebCapability[];
   /** Present only for a session daemon that supports active-profile reporting. */

@@ -2335,6 +2335,10 @@ function parsePiWebRuntimeComponents(value: unknown): PiWebRuntimeResponse["comp
   return { web: parsePiWebRuntimeComponent(record["web"]), sessiond: parsePiWebRuntimeComponent(record["sessiond"]) };
 }
 
+function optionalPlatform(value: unknown): PiWebRuntimeComponent["platform"] {
+  return value === "linux" || value === "darwin" || value === "win32" || value === "termux" ? value : undefined;
+}
+
 function parsePiWebRuntimeComponent(value: unknown): PiWebRuntimeComponent {
   const record = requireRecord(value);
   return {
@@ -2342,6 +2346,7 @@ function parsePiWebRuntimeComponent(value: unknown): PiWebRuntimeComponent {
     label: requireString(record, "label"),
     ...optionalField("runtimeVersion", optionalString(record, "runtimeVersion")),
     ...optionalField("piVersion", optionalString(record, "piVersion")),
+    ...optionalField("platform", optionalPlatform(record["platform"])),
     available: requireBoolean(record, "available"),
     capabilities: parsePiWebCapabilities(record["capabilities"]),
     ...optionalField("error", optionalString(record, "error")),
@@ -2382,6 +2387,7 @@ function parsePiWebComponentStatus(value: unknown): PiWebComponentStatus {
     ...optionalField("runtimeVersion", optionalString(record, "runtimeVersion")),
     ...optionalField("installedVersion", optionalString(record, "installedVersion")),
     ...optionalField("piVersion", optionalString(record, "piVersion")),
+    ...optionalField("platform", optionalPlatform(record["platform"])),
     stale: requireBoolean(record, "stale"),
     available: requireBoolean(record, "available"),
     ...optionalField("installation", optionalPiWebInstallationInfo(record["installation"])),

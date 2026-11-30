@@ -7,7 +7,7 @@ function status(): PiWebStatusResponse {
     packageName: "@gang-of-beads/pi-web",
     generatedAt: "2026-11-24T00:00:00.000Z",
     components: {
-      web: { component: "web", label: "Web/UI", runtimeVersion: "1.0.0", installedVersion: "1.0.0", stale: false, available: true },
+      web: { component: "web", label: "Web/UI", runtimeVersion: "1.0.0", installedVersion: "1.0.0", stale: false, available: true, platform: "termux" },
       sessiond: { component: "sessiond", label: "Session daemon", runtimeVersion: "1.0.0", installedVersion: "1.0.0", stale: false, available: true },
     },
     release: { packageName: "@gang-of-beads/pi-web", updateAvailable: true, latestVersion: "2.0.0" },
@@ -50,9 +50,9 @@ describe("the mobile-data row", () => {
 
   it("says when the device is on mobile data, and when it is not", () => {
     const onMobile = updatesPageModel(status(), actions({ metered: true }), () => undefined);
-    expect(rowOf(onMobile, "mobile-data")?.detail).toMatch(/This device is on mobile data/);
+    expect(rowOf(onMobile, "mobile-data")?.detail).toMatch(/This phone is on mobile data/);
     const wired = updatesPageModel(status(), actions({ metered: false }), () => undefined);
-    expect(rowOf(wired, "mobile-data")?.detail).not.toMatch(/This device is on mobile data/);
+    expect(rowOf(wired, "mobile-data")?.detail).not.toMatch(/This phone is on mobile data/);
   });
 });
 
@@ -69,5 +69,12 @@ describe("the update button on mobile data", () => {
       expect(model.groups.find((group) => group.id === "pi-web")?.actions?.find((action) => action.id === "update")?.label)
         .toBe("Update to 2.0.0");
     }
+  });
+
+  it("leaves the row away on a machine that is not a phone", () => {
+    const desktop = status();
+    desktop.components.web.platform = "linux";
+    const groups = updatesPageModel(desktop, actions({}), () => undefined).groups.map((group) => group.id);
+    expect(groups).not.toContain("downloads");
   });
 });
