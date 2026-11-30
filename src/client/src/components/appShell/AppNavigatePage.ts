@@ -318,6 +318,8 @@ export class AppNavigatePage extends LitElement {
     if (this.view === undefined) return;
     const machineId = this.view.listed.scope.machineId;
     const scopeChanged = SCOPE_PROPERTIES.some((name) => changed.has(name)) || machineId !== this.shownMachineId;
+    /** A query typed for sessions would filter the machines list to nothing: each list starts clean. */
+    if (changed.has("kind")) this.query = "";
     if (changed.has("kind") || changed.has("pathProjectId") || machineId !== this.shownMachineId) {
       this.exitSelection();
       if (this.openedForVisit.size > 0) this.openedForVisit = new Set();
@@ -708,25 +710,29 @@ export class AppNavigatePage extends LitElement {
     `;
   }
 
+  /** What the list on screen holds, for the search box's words. */
+  private listKindWord(): string {
+    return this.kind === "machine" ? "machines" : "projects";
+  }
+
   private renderListHeader(showsSessions: boolean) {
+    const words = showsSessions ? "sessions, #tags" : this.listKindWord();
     return html`
-        ${showsSessions ? html`
-          <div class="search-row">
-            <input
-              class="search"
-              type="search"
-              inputmode="search"
-              autocomplete="off"
-              spellcheck="false"
-              enterkeyhint="search"
-              aria-label="Search sessions and tags"
-              placeholder="Search sessions, #tags"
-              .value=${this.query}
-              @input=${(event: Event) => { if (event.target instanceof HTMLInputElement) this.query = event.target.value; }}
-            />
-          </div>
-          ${this.renderTagSuggestions()}
-        ` : nothing}
+        <div class="search-row">
+          <input
+            class="search"
+            type="search"
+            inputmode="search"
+            autocomplete="off"
+            spellcheck="false"
+            enterkeyhint="search"
+            aria-label=${`Search ${words}`}
+            placeholder=${`Search ${words}`}
+            .value=${this.query}
+            @input=${(event: Event) => { if (event.target instanceof HTMLInputElement) this.query = event.target.value; }}
+          />
+        </div>
+        ${showsSessions ? this.renderTagSuggestions() : nothing}
         <div class="actions">
           ${showsSessions ? this.renderCreateSession() : this.renderAddChoice()}
           ${this.renderSelectKey()}

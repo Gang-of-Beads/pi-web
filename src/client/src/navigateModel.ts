@@ -424,12 +424,24 @@ function nextLevelFor(input: NavigateInput): NavigateLevel | undefined {
   return input.projects.length === 0 && input.machines.length > 1 ? "machine" : "project";
 }
 
+/** A choice matches by its name or its detail (a project's path), as a session matches by its name. */
+function choiceMatches(choice: { readonly label: string; readonly detail?: string | undefined }, query: string): boolean {
+  const trimmed = query.trim().toLowerCase();
+  if (trimmed === "") return true;
+  return choice.label.toLowerCase().includes(trimmed) || (choice.detail?.toLowerCase().includes(trimmed) ?? false);
+}
+
+/** The choices the query keeps, and the current one always: the page must show where the reader stands. */
+function keptChoices(choices: NavigateChoice[], query: string): NavigateChoice[] {
+  return choices.filter((choice) => choice.current || choiceMatches(choice, query));
+}
+
 function choicesFor(level: NavigateLevel | undefined, input: NavigateInput): NavigateChoice[] {
   if (level === undefined) return [];
   if (level === "machine") {
-    return input.machines.map((machine) => ({ level, id: machine.id, label: machine.name, current: machine.id === input.scope.machineId, ...(machine.reachability === undefined ? {} : { reachability: machine.reachability }) }));
+    return keptChoices(input.machines.map((machine) => ({ level, id: machine.id, label: machine.name, current: machine.id === input.scope.machineId, ...(machine.reachability === undefined ? {} : { reachability: machine.reachability }) })), input.query);
   }
-  return presentProjectsFirst(input.projects).map((project) => {
+  return keptChoices(presentProjectsFirst(input.projects).map((project) => {
     const detail = projectDetail(project);
     return {
       level,
@@ -439,7 +451,7 @@ function choicesFor(level: NavigateLevel | undefined, input: NavigateInput): Nav
       current: project.id === input.scope.projectId,
       ...projectFolderFlag(project),
     };
-  });
+  }), input.query);
 }
 
 function choiceTitle(level: NavigateLevel | undefined): string {
