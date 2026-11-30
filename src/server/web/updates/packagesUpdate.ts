@@ -269,9 +269,16 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
     return { candidate, installed: false, reason: why, stranded, ...(left === undefined ? {} : { left }) };
   };
 
-  /** A try that threw still ends with an outcome, so a counted try is never left without its reason. */
+  /**
+   * A try that threw still ends with an outcome, so a counted try is never left without its reason;
+   * what it left installed is read again, since it may have thrown after npm installed, and is not
+   * claimed when that cannot be read.
+   */
   const tryOneSafely = (candidate: PackageCandidate): Promise<TryOutcome> =>
-    tryOne(candidate).catch((error: unknown) => ({ candidate, installed: false, reason: errorWords(error), left: candidate.installed }));
+    tryOne(candidate).catch(async (error: unknown) => {
+      const left = await installedVersion(candidate.source).catch(() => undefined);
+      return { candidate, installed: false, reason: errorWords(error), ...(left === undefined ? {} : { left }) };
+    });
 
   const run = async (): Promise<void> => {
     if (!deps.enabled() || !deps.unmetered()) return;
@@ -366,19 +373,23 @@ export function nextRecord(record: PackagesUpdateRecord, packages: readonly PiPa
       Reflect.deleteProperty(failures, source);
       continue;
     }
-    const words = failureWords(outcome, tries[candidatePair(outcome.candidate)]?.tries ?? 0);
+    const words = failureWords(outcome, tries[candidatePair(outcome.candidate)]?.tries ?? 0, endedAt);
     if (words !== undefined) failures[source] = { words, at: endedAt, ...(outcome.left === undefined ? {} : { installed: outcome.left }) };
   }
   const installed = installedNotice(outcomes, endedAt) ?? record.installed;
   return { tries, failures, ...(installed === undefined ? {} : { installed }) };
 }
 
-/** What a failure tells, when it tells: a version that could not be put back at once, otherwise the third failure of the day. */
-function failureWords(outcome: TryOutcome, triesToday: number): string | undefined {
+/**
+ * What a failure tells, when it tells: a version that could not be put back at once, otherwise the
+ * third failure of a day. The day is named, so a failure told yesterday does not read as today's.
+ */
+function failureWords(outcome: TryOutcome, triesToday: number, endedAt: string): string | undefined {
   const { source, available, installed } = outcome.candidate;
   if (outcome.stranded !== undefined) return `${source} ${available} failed (${outcome.reason ?? "unknown"}), and ${installed} could not be put back: ${outcome.stranded}. Update it from the Updates page.`;
   if (triesToday < PACKAGES_UPDATE_TRIES) return undefined;
-  return `${source} ${available} failed ${String(PACKAGES_UPDATE_TRIES)} times today; ${installed} stays installed. ${outcome.reason ?? ""}`.trim();
+  const left = outcome.left === undefined ? "the installed version could not be read" : `${outcome.left} stays installed`;
+  return `${source} ${available} failed ${String(PACKAGES_UPDATE_TRIES)} times on ${endedAt.slice(0, 10)}; ${left}. ${outcome.reason ?? ""}`.trim();
 }
 
 function installedNotice(outcomes: readonly TryOutcome[], at: string): PackagesInstalled | undefined {

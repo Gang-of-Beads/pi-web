@@ -34,6 +34,16 @@ export type UpdateStrip = "none" | "updating" | "failed" | "restart-web" | "rest
  * older build and carries no versions for the state; its `reload` is the page's own staleness and is
  * taken, everything else comes from the state, which knows whether a daemon restart is needed.
  */
+/**
+ * The dismissal of the strip that is drawn: a reload by the page's and the server's versions, any
+ * other by its state and versions, so closing one strip never hides another (closing a failure kept
+ * a pending restart's key, and every later state strip stayed hidden).
+ */
+export function stripDismissalKey(strip: UpdateStrip, versionKey: string | undefined, state: PiWebUpdateState | undefined): string {
+  if (strip === "reload") return versionKey ?? "none";
+  return state === undefined ? "none" : updateStateKey(state);
+}
+
 export function stripChoice(pageStale: "reload" | "restart" | "none", state: PiWebUpdateState | undefined): UpdateStrip {
   return pageStale === "reload" ? "reload" : updateStrip(state);
 }

@@ -174,7 +174,7 @@ describe("the background pi package update", () => {
     const record = await w.record();
     expect(record.tries[PAIR]?.tries).toBe(PACKAGES_UPDATE_TRIES);
     expect(record.failures[SOURCE]).toMatchObject({ installed: "1.0.0" });
-    expect(record.failures[SOURCE]?.words).toContain("failed 3 times today; 1.0.0 stays installed. npm ERR! 404");
+    expect(record.failures[SOURCE]?.words).toContain("failed 3 times on 2026-11-30; 1.0.0 stays installed. npm ERR! 404");
     expect(w.calls).toEqual([`update ${SOURCE}`, `update ${SOURCE}`, `update ${SOURCE}`]);
 
     w.advance(PACKAGES_RETRY_MS);
@@ -226,10 +226,21 @@ describe("the background pi package update", () => {
     expect(packagesUpdateMessages(record, [row({ installed: "1.0.0" })], w.now())).toEqual([]);
   });
 
-  it("ends a try that threw with its reason, and spends no try of a package it never reached", async () => {
+  it("ends a try that threw with its reason", async () => {
     const w = await world({ update: () => { throw new Error("listing lost"); } });
     await w.updater.check();
     expect((await w.record()).tries[PAIR]).toMatchObject({ tries: 1, reason: "listing lost" });
+  });
+
+  it("does not claim the old version stays when a try threw after npm installed the new one", () => {
+    const candidate = { source: SOURCE, installed: "1.0.0", available: "2.0.0", restarts: [] };
+    const thirdTry: PackagesUpdateRecord = { tries: { [PAIR]: { since: new Date(START).toISOString(), last: new Date(START).toISOString(), tries: 2 } }, failures: {} };
+    const at = new Date(START + 10 * MINUTE).toISOString();
+    const read = nextRecord(thirdTry, [row()], [{ candidate, installed: false, reason: "status lost", left: "2.0.0" }], START + 10 * MINUTE, at);
+    expect(read.failures[SOURCE]).toMatchObject({ installed: "2.0.0" });
+    expect(read.failures[SOURCE]?.words).toContain("2.0.0 stays installed");
+    const unread = nextRecord(thirdTry, [row()], [{ candidate, installed: false, reason: "status lost" }], START + 10 * MINUTE, at);
+    expect(unread.failures[SOURCE]?.words).toContain("the installed version could not be read");
   });
 
   it("looks again five minutes after a PI WEB update held it", async () => {

@@ -58,6 +58,7 @@ import {
 import { registerFleetRoutes } from "./updates/fleetRoutes.js";
 import { createRestartService, registerRestartRoutes } from "./updates/restartRoutes.js";
 import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/selfUpdateRoutes.js";
+import { trackPackageChanges } from "./updates/packageChanges.js";
 import { createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
 import { clearUpdateRun, readUpdateRun, startUpdateRun } from "./updates/updateRun.js";
 import { createPackagesUpdater, packagesUpdateFile, packagesUpdateMessages, readPackagesUpdate } from "./updates/packagesUpdate.js";
@@ -451,10 +452,11 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       cacheable: (status) => status.update?.kind !== "updating",
     },
   );
-  const piPackages = invalidatePiWebStatusOnPackageChange(deps.piPackages ?? createActiveProfilePiPackageService(agentProfileProvider), () => {
+  const packageChanges = trackPackageChanges(invalidatePiWebStatusOnPackageChange(deps.piPackages ?? createActiveProfilePiPackageService(agentProfileProvider), () => {
     piPackageUpdates.forgetListings();
     piWebStatusCache.invalidate();
-  });
+  }));
+  const piPackages = packageChanges.service;
   const firstPackageCheck = setTimeout(() => {
     piWebStatusCache.get().catch((error: unknown) => { app.log.warn({ err: error }, "The first pi package update check could not start"); });
   }, FIRST_PACKAGE_CHECK_DELAY_MS);
@@ -462,7 +464,9 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   app.addHook("onClose", (_instance, done) => { clearTimeout(firstPackageCheck); done(); });
 
   /** Extension updates in the background (owner, 2026-11-30): its own switch and record; see `packagesUpdate.ts`. */
-  let packagesUpdating = (): boolean => false;
+  let backgroundPackagesBusy = (): boolean => false;
+  /** A package change under way (any), or the background update between its changes (its load check). */
+  const packagesUpdating = (): boolean => packageChanges.busy() || backgroundPackagesBusy();
   if (deps.autoUpdate === true) {
     const packagesUpdater = createPackagesUpdater({
       enabled: () => { try { return loadPiWebConfig().config.autoUpdatePackages === true; } catch { return false; } },
@@ -484,7 +488,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       changed: () => { piWebStatusCache.invalidate(); },
       log: app.log,
     });
-    packagesUpdating = () => packagesUpdater.busy();
+    backgroundPackagesBusy = () => packagesUpdater.busy();
     /** A restart looks soon, once the machine has settled and PI WEB's own first check has run, rather than at the next hour. */
     const first = setTimeout(() => { void packagesUpdater.check(); }, PACKAGES_FIRST_CHECK_MS);
     const every = setInterval(() => { void packagesUpdater.check(); }, PACKAGES_UPDATE_CHECK_MS);
@@ -672,7 +676,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     const command = status.commands.update;
     if (command === undefined || command === "") throw new Error(missingUpdateCommandWords());
     /** The update restarts this process, which would cut a background package install off in the middle. */
-    if (packagesUpdating()) throw new Error("a pi package update is under way in the background; try again in a minute");
+    if (packagesUpdating()) throw new Error("a pi package update is under way; try again in a minute");
     await startTrackedUpdate(status.release.latestVersion ?? status.components.web.installedVersion ?? "the newest release", "reader", command);
   };
   registerSelfUpdateRoutes(app, { apply: applyUpdate });

@@ -21,6 +21,13 @@ export const PI_WEB_STATUS_FRESH_MS = 30_000;
 /** How many statuses in a row that say the package check runs ask to be read again, before the regular cadence takes over. */
 const PACKAGE_CHECK_REREADS = 3;
 
+/**
+ * How many statuses in a row that say an update runs ask to be read again: at ten seconds apart, past
+ * the run's thirty-minute timeout, so a status that never leaves "updating" falls back to the regular
+ * cadence instead of being read every ten seconds for good.
+ */
+const UPDATE_REREADS = 200;
+
 interface StatusRead {
   flight?: Promise<PiWebStatusResponse>;
   answer?: { at: number; value: PiWebStatusResponse };
@@ -32,6 +39,7 @@ export class PiWebStatusController {
   private readonly onPackageCheckRunning: (machineId: string) => void;
   private readonly onUpdateRunning: (machineId: string) => void;
   private readonly packageCheckRereads = new Map<string, number>();
+  private readonly updateRereads = new Map<string, number>();
   private requestSequence = 0;
   private pendingUpdateCheck: { machineId: string; requestSequence: number; promise: Promise<void> } | undefined;
   private readonly now: () => number;
@@ -117,7 +125,14 @@ export class PiWebStatusController {
   /** What a status shown still owes: the end of an update under way, the answer of a package check. */
   private follow(machineId: string, status: PiWebStatusResponse): void {
     this.followPackageCheck(machineId, status);
-    if (status.update?.kind === "updating") this.onUpdateRunning(machineId);
+    if (status.update?.kind !== "updating") {
+      this.updateRereads.delete(machineId);
+      return;
+    }
+    const rereads = this.updateRereads.get(machineId) ?? 0;
+    if (rereads >= UPDATE_REREADS) return;
+    this.updateRereads.set(machineId, rereads + 1);
+    this.onUpdateRunning(machineId);
   }
 
   /**

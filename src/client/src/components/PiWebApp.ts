@@ -165,7 +165,7 @@ import "./appShell/AppPanelEdgeControl";
 import { goToScope, type GoToScope, type NavigateListScope, type ShownPageKind } from "../goToScope";
 import { quickSwitcherSessionStates, sessionIdsIn } from "../quickSwitcher";
 import { restartHasLanded, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
-import { stripChoice, updateStateKey } from "../updateStateWords";
+import { stripChoice, stripDismissalKey } from "../updateStateWords";
 import { oneRowPerIdentity } from "../transcriptInvariant";
 import { readPinnedSessionIds, togglePinnedSessionId, writePinnedSessionIds } from "../sessionPins";
 import { readPinnedProjectIds, togglePinnedProjectId, writePinnedProjectIds } from "../projectPins";
@@ -1496,8 +1496,7 @@ export class PiWebApp extends LitElement {
   /** The dismissal of the strip that is drawn: this state for these versions, so a change shows again. */
   private stripKey(): string {
     const state = this.ownUpdateState();
-    if (stripChoice(this.versionStrip.kind, state) === "reload") return versionNoticeKey(this.versionStrip) ?? "none";
-    return state === undefined ? "none" : updateStateKey(state);
+    return stripDismissalKey(stripChoice(this.versionStrip.kind, state), versionNoticeKey(this.versionStrip), state);
   }
 
   /**

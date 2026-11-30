@@ -152,6 +152,13 @@ describe("PiWebStatusController", () => {
     expect(harness.onUpdateRunning).toHaveBeenCalledTimes(1);
   });
 
+  it("stops asking once a status has said updating past the run's timeout", async () => {
+    const harness = createHarness();
+    harness.piWebStatus.mockResolvedValue({ ...status("stuck"), update: { kind: "updating", version: "2.0.0", startedAt: "2026-11-30T00:00:00.000Z", by: "background" } });
+    for (let read = 0; read < 210; read += 1) await harness.controller.refresh({ fresh: true });
+    expect(harness.onUpdateRunning).toHaveBeenCalledTimes(200);
+  });
+
   it("clears current status and reports periodic refresh failures", async () => {
     const harness = createHarness();
     const error = new Error("offline");

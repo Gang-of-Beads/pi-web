@@ -45,7 +45,6 @@ describe("the machine's update state", () => {
       piWebUpdateState(facts({ run: run({ exitCode: 2 }) })),
       piWebUpdateState(facts({ run: run({ exitCode: 0 }) })),
       piWebUpdateState(facts({ run: run({ startedAt: new Date(NOW - UPDATE_RUN_TIMEOUT_MS - 1).toISOString() }) })),
-
     ].map((state) => (state.kind === "failed" ? state.reason : state.kind))).toEqual([
       "The update command failed (exit 2).",
       "The update command finished, but the new version is not installed.",

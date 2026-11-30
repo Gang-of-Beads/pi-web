@@ -97,6 +97,11 @@ describe("a machine that updates by hand", () => {
     const model = updatesPageModel({ ...status(), messages: [{ id: "update-available", severity: "info", title: "PI WEB update available", body: "Run the update command." }] }, actions(), () => undefined);
     expect(rowOf(model, "update-available")).toBeUndefined();
   });
+
+  it("keeps the advice where no key is drawn for a new release (a host that cannot ask first)", () => {
+    const model = updatesPageModel({ ...status(), messages: [{ id: "update-available", severity: "info", title: "PI WEB update available", body: "Run the update command." }] }, actions({ update: undefined }), () => undefined);
+    expect(rowOf(model, "update-available")).toBeDefined();
+  });
 });
 
 describe("an update that did not start", () => {

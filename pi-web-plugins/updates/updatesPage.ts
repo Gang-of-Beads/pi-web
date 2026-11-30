@@ -252,12 +252,30 @@ function checkAction(actions: UpdatesPageActions): PluginListAction | undefined 
 const DRAWN_BY_ROWS: ReadonlySet<string> = new Set(["web-stale", "sessiond-stale", "sessiond-unavailable", "pi-package-updates"]);
 
 /**
- * An update available is the Latest row and its Update button. Where there is no button (no update
- * command, or a machine that updates by hand: Docker, `pi-web run`, Windows) the message's body is the
- * only place that says how this machine is updated, so it gets its row.
+ * Whether the update-available advice is already said by the page in a state: by the state's row
+ * itself (an update under way, or one the background will run), by the Update key when the page
+ * draws one (a new release, a failed run), or never (a machine that updates by hand, whose advice
+ * says how - under `pi-web run`, restart the container - beside the command its row shows; and every
+ * state without a release to offer).
  */
-function drawnByRows(message: PiWebStatusMessage, offersUpdateKey: boolean): boolean {
-  return message.id === "update-available" ? offersUpdateKey : DRAWN_BY_ROWS.has(message.id);
+const ADVICE_SAID: Readonly<Record<PiWebUpdateState["kind"], "row" | "key" | "never">> = {
+  updating: "row",
+  background: "row",
+  available: "key",
+  failed: "key",
+  manual: "never",
+  "restart-web": "never",
+  "restart-daemon": "never",
+  current: "never",
+  unknown: "never",
+};
+
+/** An update available gets a row of its own unless the page says it already; see `ADVICE_SAID`. A PI WEB older than the state goes by its command. */
+function drawnByRows(message: PiWebStatusMessage, state: PiWebUpdateState | undefined, keyDrawn: boolean, hasUpdateCommand: boolean): boolean {
+  if (message.id !== "update-available") return DRAWN_BY_ROWS.has(message.id);
+  if (state === undefined) return hasUpdateCommand;
+  const said = ADVICE_SAID[state.kind];
+  return said === "row" || (said === "key" && keyDrawn);
 }
 
 const SEVERITY_TONE: Readonly<Record<PiWebStatusSeverity, PluginListTone>> = { info: "neutral", warning: "attention", error: "problem" };
@@ -305,7 +323,7 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
     read: "ready",
     words: PAGE_WORDS,
     groups: [
-      { id: "messages", heading: "Messages", rows: status.messages.filter((message) => !drawnByRows(message, hasUpdateCommand && updateState?.kind !== "manual")).map(messageRow) },
+      { id: "messages", heading: "Messages", rows: status.messages.filter((message) => !drawnByRows(message, updateState, update !== undefined, hasUpdateCommand)).map(messageRow) },
       {
         id: "pi-web",
         heading: "PI WEB",
