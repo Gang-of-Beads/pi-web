@@ -847,14 +847,16 @@ Two pure machines, composed by the list. Each is its own module, and the list is
 |---|---|---|
 | `browsing` | hold, or a modifier-click, on a row | `selecting(group, {row})` |
 | `selecting(ids)` | tap a row of the same group | the row toggled |
-|  | Select all | every visible row of the group |
-|  | a refresh drops rows | those ids pruned |
+| `selecting({})` | tap a row of another group | `selecting(that group, {row})`: an empty selection takes the group of the first row chosen (owner, 2026-11-30) |
+| `selecting(ids)` | tap a row of another group | unchanged; those rows are drawn disabled |
+|  | Select all | every visible row of the group; on an empty selection, of the group of the first row in view |
+|  | a refresh drops rows, or moves one to the other group | those ids pruned |
 |  | an action | `acting(action, ids)` |
 |  | ✕ Done, Escape, back, another list (kind, project or machine) | `browsing` |
 | `acting(action, ids)` | done: the action started, its rows moved at once ([instant-actions.md](instant-actions.md)) | `browsing`; the machine's answer settles the rows, and a refusal moves them back with the reason |
 |  | cancelled: the machine is known to be out of reach, so the press is refused with nothing moved | `selecting(ids)` |
 
-Selecting is a page of its own (owner, 2026-10-09): a header with the way out (✕) where the grid key stands, the count as its title and Select all, and under it a row of equal-size action keys, lie over the path bar, the kinds, the scope switch, the search and the create key. Those stay in place, inert under a translucent scrim, so no row moves when the page enters or leaves selecting and the row under the finger stays under it (owner, 2026-10-09). A hold is a touch or pen press held 500 ms; a mouse never holds, so on the desktop a press stays the row's own and Shift or Cmd/Ctrl-click enters selecting, with a quiet Select key in the list header for a mouse that does not know the gesture. Entering selecting pushes a history frame, so back leaves the selection first. A session pinned on another machine is not selectable here: it is acted on where it lives.
+Selecting is a page of its own (owner, 2026-10-09): a header with the way out (✕) where the grid key stands, the count as its title and Select all, and under it a row of equal-size action keys, lie over the path bar, the kinds, the scope switch, the search and the create key. Those stay in place, inert under the overlay (translucent on a touch screen, opaque with a mouse, where the resident panel draws the actions in its tools card), so no row moves when the page enters or leaves selecting and the row under the finger stays under it (owner, 2026-10-09). A hold is a touch or pen press held 500 ms; a mouse never holds, so on the desktop a press stays the row's own and Shift or Cmd/Ctrl-click enters selecting, with a quiet Select key in the list header for a mouse that does not know the gesture. Entering selecting pushes a history frame, so back leaves the selection first. A session pinned on another machine is not selectable here: it is acted on where it lives.
 
 **Reorder** (`listReorder.ts`), per reorderable list (pinned sessions, pinned projects, projects, machines):
 

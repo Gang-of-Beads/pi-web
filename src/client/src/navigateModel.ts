@@ -424,16 +424,19 @@ function nextLevelFor(input: NavigateInput): NavigateLevel | undefined {
   return input.projects.length === 0 && input.machines.length > 1 ? "machine" : "project";
 }
 
-/** A choice matches by its name or its detail (a project's path), as a session matches by its name. */
-function choiceMatches(choice: { readonly label: string; readonly detail?: string | undefined }, query: string): boolean {
-  const trimmed = query.trim().toLowerCase();
+/**
+ * A choice matches by its name or its detail (a project's path), as a session matches by its name.
+ * Machines and projects carry no tags, so a `#` the sessions box taught is read as the word after it.
+ */
+export function choiceMatchesQuery(choice: { readonly label: string; readonly detail?: string | undefined }, query: string): boolean {
+  const trimmed = query.trim().toLowerCase().replace(/^#/u, "");
   if (trimmed === "") return true;
   return choice.label.toLowerCase().includes(trimmed) || (choice.detail?.toLowerCase().includes(trimmed) ?? false);
 }
 
 /** The choices the query keeps, and the current one always: the page must show where the reader stands. */
 function keptChoices(choices: NavigateChoice[], query: string): NavigateChoice[] {
-  return choices.filter((choice) => choice.current || choiceMatches(choice, query));
+  return choices.filter((choice) => choice.current || choiceMatchesQuery(choice, query));
 }
 
 function choicesFor(level: NavigateLevel | undefined, input: NavigateInput): NavigateChoice[] {

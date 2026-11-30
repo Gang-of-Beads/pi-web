@@ -9,7 +9,7 @@ import { LitElement, css, html, nothing, unsafeCSS, type PropertyValues } from "
 import { customElement, property, state } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
 import type { SessionInfo } from "../../api";
-import { navigateModel, type NavigateChoice, type NavigateInput, type NavigateLevel, type NavigateSection, type NavigateSessionRow, type NavigateSessionState } from "../../navigateModel";
+import { choiceMatchesQuery, navigateModel, type NavigateChoice, type NavigateInput, type NavigateLevel, type NavigateSection, type NavigateSessionRow, type NavigateSessionState } from "../../navigateModel";
 import { switcherBreadcrumb, type BreadcrumbLevel } from "../../switcherBreadcrumb";
 import { createHeldRowOrder, TAP_SETTLE_MS } from "../../heldRowOrder";
 import { ListMotion } from "../../listMotion";
@@ -31,6 +31,7 @@ import { NavigateReorder, type TouchDragReadiness } from "../../navigateReorder"
 import { tagSuggestions, typedTag, withTag } from "../../tagSearch";
 import type { ReorderPoint } from "../../listReorder";
 import { isSelecting, type SelectionOutcome } from "../../selectionModel";
+import { keyBelongsToInputMethod } from "../keyboardEventTarget";
 import { renderSelectionActions, renderSelectionHeader, selectionBarStyles } from "./navigateSelectionBar";
 import { sessionLabel } from "../../sessionLabels";
 import { LOCAL_MACHINE_ID, machineSessionKey } from "../../machineKeys";
@@ -154,6 +155,11 @@ interface SelectableRow {
 type DragList = "pinned-sessions" | "pinned-projects" | "projects" | "machines";
 
 /** The group a Select key starts, per kind of list; machines have no bulk actions (bulk-selection.md). */
+const SEARCH_WORDS: Readonly<Record<NavigateKind, string>> = { sessions: "sessions, #tags", machine: "machines", project: "projects" };
+
+/** A row's group as its `data-select-group` names it. */
+const SELECT_GROUP_OF: Readonly<Record<string, NavigateBulkGroup | undefined>> = { live: "live", archived: "archived", projects: "projects" };
+
 const SELECT_KEY_GROUP: Readonly<Record<NavigateKind, NavigateBulkGroup | undefined>> = {
   sessions: "live",
   project: "projects",
@@ -309,22 +315,23 @@ export class AppNavigatePage extends LitElement {
   }
 
   protected override willUpdate(changed: PropertyValues): void {
-    if (this.shownMachineId !== undefined && this.input !== undefined && this.input.scope.machineId !== this.shownMachineId) {
+    const machineSwitched = this.shownMachineId !== undefined && this.input !== undefined && this.input.scope.machineId !== this.shownMachineId;
+    if (machineSwitched) {
       this.pathProjectId = undefined;
       this.lastProjectId = undefined;
     }
+    /** A query typed for one list, or on one machine, would filter the next to nothing: each starts clean, before it is drawn. */
+    if (changed.has("kind") || machineSwitched) this.query = "";
     if (this.readerChanging || changed.get("readerChanging") === true) this.noteReaderInput();
     this.view = this.computeView();
     if (this.view === undefined) return;
     const machineId = this.view.listed.scope.machineId;
     const scopeChanged = SCOPE_PROPERTIES.some((name) => changed.has(name)) || machineId !== this.shownMachineId;
-    /** A query typed for sessions would filter the machines list to nothing: each list starts clean. */
-    if (changed.has("kind")) this.query = "";
     if (changed.has("kind") || changed.has("pathProjectId") || machineId !== this.shownMachineId) {
       this.exitSelection();
       if (this.openedForVisit.size > 0) this.openedForVisit = new Set();
     }
-    else this.selection.dispatch({ type: "rows", ids: new Set(this.selectableRows().map((row) => row.id)) });
+    else this.pruneSelection();
     this.shownMachineId = machineId;
     this.motion.prepare(this.listBody(), this.view.rowKeys, { scopeChanged, readerActive: Date.now() < this.readerQuietUntil || this.reorder.state.phase !== "idle" });
   }
@@ -634,7 +641,7 @@ export class AppNavigatePage extends LitElement {
     const { listed, model, segments, choices } = view;
     const showsSessions = this.kind === "sessions";
     return html`
-      <section class=${isSelecting(this.selection.state) ? "navigate selecting" : "navigate"} @pointerdown=${this.pressGuard} @click=${this.holdReleaseGuard}>
+      <section class="navigate" @pointerdown=${this.pressGuard} @click=${this.holdReleaseGuard}>
         <div class="head-stack">
           <div class="list-head" ?inert=${isSelecting(this.selection.state)}>${this.renderBrowseHeader(segments, listed, input.scope.projectId, showsSessions)}</div>
           ${isSelecting(this.selection.state) ? this.renderSelection(this.selection.state) : nothing}
@@ -658,7 +665,7 @@ export class AppNavigatePage extends LitElement {
                 ${view.choiceSections === undefined
                   ? repeat(choices, choiceRowKey, (choice) => this.renderChoice(choice))
                   : repeat(view.choiceSections, (section) => section.id, (section) => this.renderChoiceSection(section))}
-                ${this.renderChoicesStatus(choices.length)}
+                ${this.renderChoicesStatus(choices)}
               `}
         </div>
         <undo-bar .view=${this.undoBar} .onUndo=${this.onUndo} .onPause=${this.onUndoPause} .onResume=${this.onUndoResume}></undo-bar>
@@ -667,9 +674,17 @@ export class AppNavigatePage extends LitElement {
   }
 
 
-  /** Under the choices: nothing while they load, unless a server said why they cannot; the empty claim only once they did. */
-  private renderChoicesStatus(choiceCount: number) {
-    if (choiceCount > 0) return nothing;
+  /**
+   * Under the choices: nothing while they load, unless a server said why they cannot; a query that
+   * matches nothing says so (the place the reader stands stays listed); the empty claim only once
+   * they answered.
+   */
+  private renderChoicesStatus(choices: readonly NavigateChoice[]) {
+    const query = this.query.trim();
+    if (query !== "" && !choices.some((choice) => choiceMatchesQuery(choice, query))) {
+      return html`<p class="empty" role="status">${choices.length === 0 ? `Nothing matches “${query}”.` : `Nothing else matches “${query}”.`}</p>`;
+    }
+    if (choices.length > 0) return nothing;
     if (this.loadingChoices) {
       return this.projectsProblem === undefined || this.pathProjectId !== undefined ? nothing : html`<p class="empty problem" role="status">${this.projectsProblem}</p>`;
     }
@@ -711,12 +726,8 @@ export class AppNavigatePage extends LitElement {
   }
 
   /** What the list on screen holds, for the search box's words. */
-  private listKindWord(): string {
-    return this.kind === "machine" ? "machines" : "projects";
-  }
-
   private renderListHeader(showsSessions: boolean) {
-    const words = showsSessions ? "sessions, #tags" : this.listKindWord();
+    const words = SEARCH_WORDS[this.kind];
     return html`
         <div class="search-row">
           <input
@@ -730,6 +741,7 @@ export class AppNavigatePage extends LitElement {
             placeholder=${`Search ${words}`}
             .value=${this.query}
             @input=${(event: Event) => { if (event.target instanceof HTMLInputElement) this.query = event.target.value; }}
+            @keydown=${(event: KeyboardEvent) => { this.searchKey(event); }}
           />
         </div>
         ${showsSessions ? this.renderTagSuggestions() : nothing}
@@ -764,6 +776,40 @@ export class AppNavigatePage extends LitElement {
     </div>`;
   }
 
+  /**
+   * Escape empties the search and keeps the page open; Enter opens the one row the search left, as
+   * the quick switcher's search does.
+   */
+  private searchKey(event: KeyboardEvent): void {
+    if (keyBelongsToInputMethod(event)) return;
+    if (event.key === "Escape" && this.query !== "") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.query = "";
+      return;
+    }
+    if (event.key !== "Enter" || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || this.query.trim() === "") return;
+    const open = this.onlyMatch();
+    if (open === undefined) return;
+    event.preventDefault();
+    open();
+  }
+
+  /** The row the search left alone, as the way to open it. */
+  private onlyMatch(): (() => void) | undefined {
+    const view = this.view;
+    if (view === undefined) return undefined;
+    if (this.kind === "sessions") {
+      const rows = view.sections.filter((section) => !this.sectionFolded(section)).flatMap((section) => section.rows);
+      const row = rows.length === 1 ? rows[0] : undefined;
+      return row === undefined ? undefined : () => { this.tapSessionRow(row, null); };
+    }
+    const query = this.query.trim();
+    const matched = (view.choiceSections?.flatMap((section) => section.choices) ?? view.choices).filter((choice) => choiceMatchesQuery(choice, query));
+    const choice = matched.length === 1 ? matched[0] : undefined;
+    return choice === undefined ? undefined : () => { this.openChoice(choice); };
+  }
+
   private pickTag(tag: string): void {
     this.query = withTag(this.query, tag);
     this.renderRoot.querySelector<HTMLInputElement>(".search")?.focus();
@@ -781,26 +827,56 @@ export class AppNavigatePage extends LitElement {
 
   /**
    * Selecting lays its keys over the browsing header instead of replacing it (owner, 2026-10-09):
-   * the header keeps its height under a translucent scrim, so no row moves when the page enters
-   * or leaves selecting, and the row under the finger that held it is still under the finger.
+   * the header keeps its height, inert under the overlay, so no row moves when the page enters or
+   * leaves selecting, and the row under the finger that held it is still under the finger. The
+   * overlay lets the phone's header show through dimmed; off a touch screen it is opaque, and the
+   * resident panel draws the actions where its tools card stands.
    */
   private renderSelection(state: Exclude<NavigateSelectionState, { phase: "browsing" }>) {
     const chosen = this.selectableRows().filter((row) => row.group === state.group && state.ids.has(row.id));
-    const allGroup = state.ids.size === 0 ? this.firstVisibleGroup() ?? state.group : state.group;
     const bar = {
       state,
+      /** The actions of the group already chosen; while nothing is, the bar shows its hint instead. */
       actions: this.onBulkAction === undefined ? [] : navigateBulkActions(state.group, chosen),
-      visibleIds: this.visibleSelectableIds(allGroup),
+      canSelectAll: this.selectAllTarget(state) !== undefined,
       onExit: () => { this.exitSelection(); },
-      onSelectAll: (ids: readonly string[]) => { this.selection.dispatch({ type: "select-all", group: allGroup, ids }); },
+      onSelectAll: () => {
+        const target = this.selectAllTarget(state, this.groupInView());
+        if (target !== undefined) this.selection.dispatch({ type: "select-all", ...target });
+      },
       onChoose: (action: NavigateBulkActionId, ids: readonly string[]) => { void this.runBulkAction(state.group, action, ids); },
     };
     return html`
       <div class="selection-overlay">
         ${renderSelectionHeader(bar)}
-        ${renderSelectionActions(bar)}
+        <div class="selection-card">${renderSelectionActions(bar)}</div>
       </div>
     `;
+  }
+
+  /**
+   * What Select all takes: once a row is chosen, every visible row of its group not chosen yet;
+   * while none is, every visible row of the group the reader looks at (`inView`, else the first in
+   * list order). Undefined when that adds nothing.
+   */
+  private selectAllTarget(state: Exclude<NavigateSelectionState, { phase: "browsing" }>, inView?: NavigateBulkGroup): { group: NavigateBulkGroup; ids: string[] } | undefined {
+    if (state.phase === "acting") return undefined;
+    const group = state.ids.size > 0 ? state.group : inView ?? this.firstVisibleGroup();
+    if (group === undefined) return undefined;
+    const ids = this.visibleSelectableIds(group);
+    return ids.some((id) => !state.ids.has(id)) ? { group, ids } : undefined;
+  }
+
+  /** The group of the first selectable row on screen, read from the list as it is scrolled. */
+  private groupInView(): NavigateBulkGroup | undefined {
+    const body = this.listBody();
+    if (body === null) return undefined;
+    const box = body.getBoundingClientRect();
+    for (const row of body.querySelectorAll<HTMLElement>("[data-select-group]")) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom > box.top && rect.top < box.bottom) return SELECT_GROUP_OF[row.dataset["selectGroup"] ?? ""];
+    }
+    return undefined;
   }
 
   private async runBulkAction(group: NavigateBulkGroup, action: NavigateBulkActionId, ids: readonly string[]): Promise<void> {
@@ -838,6 +914,13 @@ export class AppNavigatePage extends LitElement {
     if (this.openedForVisit.has(section.id)) this.openedForVisit = new Set([...this.openedForVisit].filter((id) => id !== section.id));
     else this.folds[this.kind].toggle(section.id, section.foldedByDefault === true);
     this.foldRevision += 1;
+  }
+
+  /** A chosen row that left the list, or moved to the other group (restored on another device, say), leaves the selection. */
+  private pruneSelection(): void {
+    const state = this.selection.state;
+    if (!isSelecting(state)) return;
+    this.selection.dispatch({ type: "rows", ids: new Set(this.selectableRows().filter((row) => row.group === state.group).map((row) => row.id)) });
   }
 
   /** Leave selecting, from the way-out key, Escape, the back gesture, or a change of list. */
@@ -928,7 +1011,7 @@ export class AppNavigatePage extends LitElement {
     return { pinned: row.pins.global, archived: sessionRowKind(row.session) === "archived", archivable: this.canArchiveSessions && !isPendingStartSessionInfo(row.session), unread: this.input?.unreadSessionIds?.has(row.session.id) === true };
   }
 
-  /** While selecting, a row of the selected group leads with its mark instead of its icon. */
+  /** While selecting, a row that can be chosen leads with its mark instead of its icon: while nothing is chosen, a row of either group. */
   private rowIcon(group: NavigateBulkGroup | undefined, id: string, icon: unknown) {
     const selected = this.rowSelected(group, id);
     if (selected === undefined) return icon;
@@ -1017,13 +1100,19 @@ export class AppNavigatePage extends LitElement {
     ><span class="kind-icon" data-kind=${kind}>${icon}</span><span class="kind-label">${label}</span></button>`;
   }
 
+  private openChoice(choice: NavigateChoice): void {
+    if (choice.level === "project") { this.pathProjectId = choice.id; this.lastProjectId = choice.id; }
+    this.onChoose?.(choice.level, choice.id);
+    this.kind = "sessions";
+  }
+
   private renderChoice(choice: NavigateChoice) {
     const icon = choice.level === "machine" ? renderMachineIcon() : renderProjectIcon();
     const kind: NavigateRowKind = choice.level;
     const rowId = choiceRowKey(choice);
     const group: NavigateBulkGroup | undefined = choice.level === "project" ? "projects" : undefined;
     const selected = this.rowSelected(group, choice.id);
-    const draggable = choice.level === "machine" ? this.onReorderMachines !== undefined : this.canReorderProjects;
+    const draggable = this.query.trim() === "" && (choice.level === "machine" ? this.onReorderMachines !== undefined : this.canReorderProjects);
     const readiness: TouchDragReadiness = choice.level === "machine" ? "long-press" : isSelecting(this.selection.state) ? "rest" : "batch-hold";
     const mark = (choice.level === "machine" ? this.machineRowMarks : this.rowMarks).get(`${choice.level}:${choice.id}`);
     return this.renderRowShell(rowId, kind, choice.id, choice.label, html`
@@ -1032,17 +1121,14 @@ export class AppNavigatePage extends LitElement {
         class=${`row${choice.current ? " current" : ""}${projectRowClass(choice)}${markClass(mark)}`}
         title=${choice.detail ?? choice.label}
         aria-pressed=${selected === undefined ? nothing : String(selected)}
+        aria-disabled=${selected === undefined && isSelecting(this.selection.state) ? "true" : nothing}
+        data-select-group=${group ?? nothing}
         @pointerdown=${(event: PointerEvent) => { this.selection.pointerDown(group, choice.id, event); if (draggable) this.reorder.mouseDown(choice.id, event); }}
         @pointermove=${(event: PointerEvent) => { this.selection.pointerMove(event); }}
         @pointerup=${() => { this.selection.pointerEnd(); }}
         @pointercancel=${() => { this.selection.pointerEnd(); }}
         @touchstart=${draggable ? (event: TouchEvent) => { this.reorder.touchStart(choice.id, event, readiness); } : nothing}
-        @click=${(event: MouseEvent) => {
-          if (this.selection.click(group, choice.id, event) === "selection") return;
-          if (choice.level === "project") { this.pathProjectId = choice.id; this.lastProjectId = choice.id; }
-          this.onChoose?.(choice.level, choice.id);
-          this.kind = "sessions";
-        }}
+        @click=${(event: MouseEvent) => { if (this.selection.click(group, choice.id, event) === "row") this.openChoice(choice); }}
       >
         <span class="row-title"><span class="row-icon" data-kind=${choice.level}>${this.rowIcon(group, choice.id, icon)}</span>${kind === "project" && this.pinnedProjectIds.has(choice.id) ? html`<span class="pin" title="Pinned" aria-label="Pinned">${renderPinIcon()}</span>` : nothing}<span class="row-name">${choice.label}</span></span>
         ${mark !== undefined ? renderMark(mark) : choice.reachability !== undefined ? html`<span class="row-path reachability" data-state=${choice.reachability.state} title=${choice.reachability.reason ?? choice.reachability.text}><span class="reachability-dot" aria-hidden="true"></span>${choice.reachability.text}${choice.reachability.reason === undefined ? nothing : html`<span class="reachability-reason">: ${choice.reachability.reason}</span>`}</span>` : choice.detail === undefined ? nothing : html`<span class="row-path">${choice.detail}</span>`}
@@ -1226,6 +1312,8 @@ export class AppNavigatePage extends LitElement {
         aria-current=${row.current ? "true" : "false"}
         aria-busy=${opening ? "true" : "false"}
         aria-pressed=${selected === undefined ? nothing : String(selected)}
+        aria-disabled=${selected === undefined && isSelecting(this.selection.state) ? "true" : nothing}
+        data-select-group=${group ?? nothing}
         aria-haspopup=${tapOpensMenu ? "menu" : nothing}
         aria-expanded=${tapOpensMenu ? String(this.openMenuRowId === sessionRowKey(row)) : nothing}
         title=${label}
@@ -1259,7 +1347,7 @@ export class AppNavigatePage extends LitElement {
       ${this.renderSectionToggle(section, section.rows.length)}
       ${folded ? nothing : section.rows.length === 0 && section.emptyText !== undefined
         ? html`<p class="empty section-empty" role="status" data-motion-key=${`empty:${section.id}`}>${section.emptyText}</p>`
-        : repeat(section.rows, sessionRowKey, (row) => this.renderSession(row, section.ordering === "pins" && row.machineId === this.view?.listed.scope.machineId))}
+        : repeat(section.rows, sessionRowKey, (row) => this.renderSession(row, section.ordering === "pins" && row.machineId === this.view?.listed.scope.machineId && this.query.trim() === ""))}
     `;
   }
 
@@ -1345,6 +1433,9 @@ export class AppNavigatePage extends LitElement {
        enters from the Select key, and the dimmed header the scrim let through read as a black
        box on the desktop (owner, 2026-11-30). */
     @media not (pointer: coarse) { .selection-overlay { background: var(--pi-bg); } }
+    :host([panel]) .selection-card { flex: 1 1 auto; box-sizing: border-box; margin: var(--pi-space-2) var(--pi-space-4) 0; border: 1px solid var(--pi-border); border-radius: var(--pi-radius-lg); background: var(--pi-surface); box-shadow: var(--pi-elevation-3); }
+    :host([panel]) .selection-card .selection-actions, :host([panel]) .selection-card .selection-hint { padding: var(--pi-space-4); }
+    .row[aria-disabled="true"] { opacity: var(--pi-disabled-opacity); }
     /* A hold is the row's own gesture: iOS must not start a callout or a text selection under it, which cancels the press. */
     .row-wrap > .row { -webkit-touch-callout: none; }
     .select-key { box-sizing: border-box; flex: 0 0 auto; min-height: var(--pi-control-height-comfort); padding: 0 var(--pi-space-5); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: transparent; color: var(--pi-muted); font: inherit; cursor: pointer; }
