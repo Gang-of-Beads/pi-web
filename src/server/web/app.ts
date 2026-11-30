@@ -269,6 +269,7 @@ function invalidatePiWebStatusOnWrite(config: PiWebConfigService, statusCache: P
 
 /** How often the background extension update looks; the ceiling is once a day per batch. */
 const PACKAGES_UPDATE_CHECK_MS = 60 * 60 * 1000;
+const PACKAGES_FIRST_CHECK_MS = 90 * 1000;
 
 const FIRST_PACKAGE_CHECK_DELAY_MS = 60_000;
 
@@ -477,11 +478,17 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       notify: (words, level) => {
         app.log[level === "warning" ? "warn" : "info"]({ words }, "background pi package update");
         packagesNotice = { words, level };
+        /** The read that decided this update may have cached a status without the word. */
+        piWebStatusCache.invalidate();
       },
       log: app.log,
     });
+    /** Not at the first tick of the hour: a restart should check soon, once the machine has settled. */
+    const first = setTimeout(() => { void packagesUpdater?.check(); }, PACKAGES_FIRST_CHECK_MS);
     const every = setInterval(() => { void packagesUpdater?.check(); }, PACKAGES_UPDATE_CHECK_MS);
+    first.unref();
     every.unref();
+    app.addHook("onClose", (_instance, done) => { clearTimeout(first); done(); });
     app.addHook("onClose", (_instance, done) => { clearInterval(every); done(); });
   }
 
