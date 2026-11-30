@@ -676,18 +676,18 @@ export class AppNavigatePage extends LitElement {
 
   /**
    * Under the choices: nothing while they load, unless a server said why they cannot; a query that
-   * matches nothing says so (the place the reader stands stays listed); the empty claim only once
-   * they answered.
+   * matches nothing says so (the place the reader stands stays listed), and so does an empty list,
+   * both only once the choices answered: a list still loading has nothing to claim yet.
    */
   private renderChoicesStatus(choices: readonly NavigateChoice[]) {
+    if (this.loadingChoices) {
+      return this.projectsProblem === undefined || this.pathProjectId !== undefined ? nothing : html`<p class="empty problem" role="status">${this.projectsProblem}</p>`;
+    }
     const query = this.query.trim();
     if (query !== "" && !choices.some((choice) => choiceMatchesQuery(choice, query))) {
       return html`<p class="empty" role="status">${choices.length === 0 ? `Nothing matches “${query}”.` : `Nothing else matches “${query}”.`}</p>`;
     }
     if (choices.length > 0) return nothing;
-    if (this.loadingChoices) {
-      return this.projectsProblem === undefined || this.pathProjectId !== undefined ? nothing : html`<p class="empty problem" role="status">${this.projectsProblem}</p>`;
-    }
     return html`<p class="empty" role="status">Nothing to choose at this level.</p>`;
   }
 
@@ -805,7 +805,8 @@ export class AppNavigatePage extends LitElement {
       return row === undefined ? undefined : () => { this.tapSessionRow(row, null); };
     }
     const query = this.query.trim();
-    const matched = (view.choiceSections?.flatMap((section) => section.choices) ?? view.choices).filter((choice) => choiceMatchesQuery(choice, query));
+    const shown = view.choiceSections?.filter((section) => !this.sectionFolded(section)).flatMap((section) => section.choices) ?? view.choices;
+    const matched = shown.filter((choice) => choiceMatchesQuery(choice, query));
     const choice = matched.length === 1 ? matched[0] : undefined;
     return choice === undefined ? undefined : () => { this.openChoice(choice); };
   }
@@ -936,6 +937,8 @@ export class AppNavigatePage extends LitElement {
       this.reorder.heldBySelection();
       document.addEventListener("keydown", this.escapeSelection, { capture: true });
       this.onSelectingChange?.(() => { this.exitSelection(); });
+      /** The header holding the Select key turns inert, which drops its focus to the page: the keyboard picks up at the way out. */
+      if (this.shadowRoot?.activeElement?.closest(".list-head") != null) void this.updateComplete.then(() => { this.renderRoot.querySelector<HTMLElement>(".selection-header .quick-access")?.focus(); });
       return;
     }
     document.removeEventListener("keydown", this.escapeSelection, { capture: true });
@@ -993,7 +996,8 @@ export class AppNavigatePage extends LitElement {
   /** The group an empty selection's Select all takes: the first one the reader can see, in list order. */
   private firstVisibleGroup(): NavigateBulkGroup | undefined {
     const view = this.view;
-    if (view === undefined || this.kind !== "sessions") return undefined;
+    if (view === undefined) return undefined;
+    if (this.kind !== "sessions") return this.visibleSelectableIds("projects").length > 0 ? "projects" : undefined;
     return view.sections
       .filter((section) => !this.sectionFolded(section))
       .flatMap((section) => section.rows)

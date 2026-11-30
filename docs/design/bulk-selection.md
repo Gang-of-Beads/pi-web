@@ -35,8 +35,9 @@ The machine is `selectionModel.ts`, a pure classifier with every state enumerate
 
 ### What the page looks like while selecting
 
-- The list header becomes a selection bar, the same height as the search field and sticky: `✕ · 3 selected · Select all · [actions]`.
-- Rows show a leading check mark, and a tap toggles instead of opening. The ⋯ keys hide.
+- The list header becomes a selection bar, the same height as the search field and sticky: `✕ · 3 selected · Select all`. The actions of the chosen group stand under it, in the tools card (with a mouse) or a row of keys (on a touch screen); while nothing is chosen a mouse sees the hint "Choose the rows to act on." instead.
+- Rows show a leading check mark, and a tap toggles instead of opening. While a row is chosen, a row of the other group is disabled and a tap on it does nothing until the selection is emptied. The ⋯ keys hide.
+- Select all on an empty selection takes the group the reader looks at (the first selectable row in view); on the projects list, the projects. Entered from the keyboard, focus lands on the way out (✕).
 - Every target meets the coarse-pointer floor (44 px).
 
 ### Actions
