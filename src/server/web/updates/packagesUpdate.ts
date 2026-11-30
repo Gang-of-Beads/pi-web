@@ -85,6 +85,8 @@ export interface PackagesUpdaterDeps {
   readonly enabled: () => boolean;
   /** The `source@version` pairs that are newer, from the status' package check. */
   readonly newer: () => Promise<readonly string[]>;
+  /** What each source is installed at now, so an update that changed nothing is seen as one. */
+  readonly installed: () => Promise<ReadonlyMap<string, string | undefined>>;
   readonly agentDir: string;
   readonly files: PackagesUpdateFiles;
   /** Installs every pending update. */
@@ -114,10 +116,16 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
     if (packagesUpdateHolds(record, now())) return;
     const pairs = await deps.newer();
     if (pairs.length === 0) return;
+    const sources = pairs.map((pair) => pair.slice(0, pair.lastIndexOf("@")));
+    const before = await deps.installed();
     await snapshotPackages(deps.agentDir, deps.files);
     const attempts = (record?.attempts ?? 0) + 1;
     try {
       await deps.update();
+      /** The manager returns even when it installed nothing: a source still where it was is a failure to this run. */
+      const after = await deps.installed();
+      const moved = sources.filter((source) => before.get(source) !== after.get(source));
+      if (moved.length === 0) throw new Error("The update ran, but no package changed version.");
       await clearPackagesUpdate(deps.files);
       deps.log.info({ pairs }, "background pi package update installed");
       deps.notify(`${pairs.length === 1 ? "A pi package was updated" : `${String(pairs.length)} pi packages were updated`}; it applies to the next session.`, "info");

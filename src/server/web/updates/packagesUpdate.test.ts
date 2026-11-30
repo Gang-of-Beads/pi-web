@@ -12,21 +12,23 @@ async function world(patch: { update?: () => Promise<void>; newer?: readonly str
   await mkdir(join(agentDir, "npm"), { recursive: true });
   await writeFile(join(agentDir, "npm", "package.json"), JSON.stringify({ name: "agent", version: "1.0.0", dependencies: { "pi-tool": "^1.0.0" } }));
   await writeFile(join(agentDir, "npm", "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: {} }));
+  const installed = new Map<string, string | undefined>([["npm:pi-tool", "1.0.0"]]);
   const said: string[] = [];
   const reinstalls: number[] = [];
   const updater = createPackagesUpdater({
     enabled: () => patch.enabled ?? true,
     newer: () => Promise.resolve(patch.newer ?? ["npm:pi-tool@2.0.0"]),
+    installed: () => Promise.resolve(new Map(installed)),
     agentDir,
     files: packagesUpdateFiles(dir),
-    update: patch.update ?? (() => Promise.resolve()),
+    update: patch.update ?? (() => { installed.set("npm:pi-tool", "2.0.0"); return Promise.resolve(); }),
     reinstall: () => { reinstalls.push(1); return Promise.resolve(); },
     unmetered: () => patch.unmetered ?? true,
     notify: (words) => { said.push(words); },
     log: { info: () => undefined, warn: () => undefined },
     now: () => NOW,
   });
-  return { updater, files: packagesUpdateFiles(dir), agentDir, said, reinstalls };
+  return { updater, files: packagesUpdateFiles(dir), agentDir, said, reinstalls, installed };
 }
 
 describe("the background pi package update", () => {
@@ -60,6 +62,7 @@ describe("the background pi package update", () => {
     const w = await world({
       update: async () => {
         await writeFile(join(w.agentDir, "npm", "package.json"), JSON.stringify({ name: "agent", version: "2.0.0", dependencies: {} }));
+        w.installed.set("npm:pi-tool", "2.0.0");
         throw new Error("npm ERR! 404");
       },
     });

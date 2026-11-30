@@ -467,6 +467,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   if (deps.autoUpdate === true) {
     packagesUpdater = createPackagesUpdater({
       enabled: () => { try { return loadPiWebConfig().config.autoUpdatePackages === true; } catch { return false; } },
+      installed: async () => new Map((await piWebStatusCache.get()).piPackages?.packages.map((update) => [update.source, update.installed]) ?? []),
       newer: async () => (await piWebStatusCache.get()).piPackages?.packages.filter((update) => update.state === "newer" && update.available !== undefined).map((update) => `${update.source}@${update.available ?? ""}`) ?? [],
       agentDir: await agentProfileProvider.getActiveAgentProfile().then((active) => active.status === "available" ? active.profile.dir : piWebDataDir()).catch(() => piWebDataDir()),
       files: packagesUpdateFiles(piWebDataDir()),
