@@ -434,9 +434,13 @@ export function choiceMatchesQuery(choice: { readonly label: string; readonly de
   return choice.label.toLowerCase().includes(trimmed) || (choice.detail?.toLowerCase().includes(trimmed) ?? false);
 }
 
-/** The choices the query keeps, and the current one always: the page must show where the reader stands. */
+/**
+ * The choices the query keeps: the matches only, the place the reader stands included only when it
+ * matches, as on the Sessions list (owner, 2026-11-30: a search shows what matches). The path above
+ * the list still says where the reader stands.
+ */
 function keptChoices(choices: NavigateChoice[], query: string): NavigateChoice[] {
-  return choices.filter((choice) => choice.current || choiceMatchesQuery(choice, query));
+  return choices.filter((choice) => choiceMatchesQuery(choice, query));
 }
 
 function choicesFor(level: NavigateLevel | undefined, input: NavigateInput): NavigateChoice[] {

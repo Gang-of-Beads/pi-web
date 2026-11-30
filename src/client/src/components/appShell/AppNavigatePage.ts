@@ -675,16 +675,16 @@ export class AppNavigatePage extends LitElement {
 
 
   /**
-   * Under the choices: a query that matches none of the rows on show says so (the place the reader
-   * stands stays listed); an empty list says so once the choices answered; while they load there is
-   * nothing to claim, unless a server said why they cannot. A list with rows on screen has answered,
-   * whatever else is still loading.
+   * Under the choices: a query that matches none of the rows on show says so (and where the matches
+   * are, when only folded sections hold them); an empty list says so once the choices answered; while
+   * they load there is nothing to claim, unless a server said why they cannot. A list with rows on
+   * screen has answered, whatever else is still loading.
    */
   private renderChoicesStatus(choices: readonly NavigateChoice[], shown: readonly NavigateChoice[]) {
     const query = this.query.trim();
     const answered = !this.loadingChoices || choices.length > 0;
     if (query !== "" && answered && !shown.some((choice) => choiceMatchesQuery(choice, query))) {
-      return html`<p class="empty" role="status">${choices.length === 0 ? `Nothing matches “${query}”.` : `Nothing else matches “${query}”.`}</p>`;
+      return html`<p class="empty" role="status">${choices.length === 0 ? `Nothing matches “${query}”.` : `What matches “${query}” is in a folded section.`}</p>`;
     }
     if (choices.length > 0) return nothing;
     if (this.loadingChoices) {
