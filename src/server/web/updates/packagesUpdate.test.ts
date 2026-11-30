@@ -64,7 +64,8 @@ describe("the background pi package update", () => {
       },
     });
     await w.updater.check();
-    expect((JSON.parse(await readFile(join(w.agentDir, "npm", "package.json"), "utf8")) as { version: string }).version).toBe("1.0.0");
+    const restored: unknown = JSON.parse(await readFile(join(w.agentDir, "npm", "package.json"), "utf8"));
+    expect(typeof restored === "object" && restored !== null && Reflect.get(restored, "version")).toBe("1.0.0");
     expect(w.reinstalls).toHaveLength(1);
     expect((await readPackagesUpdate(w.files.record))?.failed).toBeUndefined();
   });
