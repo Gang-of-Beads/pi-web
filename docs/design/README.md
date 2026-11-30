@@ -23,6 +23,7 @@ Code cites these documents for the reasons behind its shape. Start with the cont
 - [The interactive card](interactive-card.md): one generic card an extension declares instead of a terminal screen.
 - [List layout](list-layout.md): one or two tiles per row.
 - [Navigation and session lists](navigation-lists.md): the Navigate page's menus, sections and empty states.
+- [Quick open across machines](quick-open.md): Cmd/Ctrl+P over every machine, its order, and where the keyboard starts.
 - [The navigation state machine](navigation-state-machine.md): places and transitions of the app shell; the state diagram's D8 indexes its bugs.
 - [PI WEB gives the agent no tools of its own](no-builtin-agent-tools.md): why the daemon registers no agent tools, and where delegation lives instead.
 - [Plugins that follow pi's philosophy](plugins-follow-pi.md): where core, the plugin API and the bundled plugins depart from it, the target and the order of work.

@@ -1,8 +1,9 @@
-import type { SessionInfo } from "./api";
+import type { Machine, Project, SessionInfo, Workspace } from "./api";
 import { browserLocalStorage } from "./browserLocalStorage";
 import { machineSessionKey } from "./machineKeys";
 import { sessionLabel } from "./sessionLabels";
-import { modifiedMs, sessionRowKind } from "./sessionOrder";
+import { quickSwitcherProjectName } from "./quickSwitcher";
+import { modifiedMs, sessionRowKind, type SessionRowKind } from "./sessionOrder";
 import { sessionMatchesSearch } from "./sessionSearch";
 
 /**
@@ -13,11 +14,11 @@ import { sessionMatchesSearch } from "./sessionSearch";
  * - With no query, the keyboard starts on the session opened before the one on screen, so
  *   Cmd+P, Enter goes back to it.
  * - With a query, rows are ranked by how well they match (title start, a word start, the title,
- *   the project or machine, the first message), then by how recently the reader opened them, then
- *   by their last activity; live sessions before archived ones. The best match is preselected.
+ *   the project or machine, the first message), then live before archived, then by how recently the
+ *   reader opened them, then by their last activity. The best match is preselected.
  * - Rows are drawn from what this browser already knows and refreshed from each machine. While the
- *   query stands, a refresh keeps the rows on screen where they are and adds new ones below, as
- *   VS Code appends its slower results; a new query ranks everything again.
+ *   query stands (an empty one too), a refresh keeps the rows on screen where they are and adds new
+ *   ones below, as VS Code appends its slower results; a new query or scope ranks everything again.
  */
 
 /** One session as quick open lists it: where it lives and what the reader knows it by. */
@@ -38,6 +39,12 @@ export interface RecentOpen {
 
 /** Which machines quick open searches; kept per browser. */
 export type QuickOpenScope = "all" | "machine";
+
+/** The one way a session becomes a quick open row, on whichever machine it lives: its project named from that machine's lists. */
+export function quickOpenRow(session: SessionInfo, machine: Pick<Machine, "id" | "name">, workspaces: readonly Workspace[], projects: readonly Project[]): QuickOpenRow {
+  const project = quickSwitcherProjectName(workspaces.find((workspace) => workspace.path === session.cwd), projects);
+  return { machineId: machine.id, machineName: machine.name, session, ...(project === undefined ? {} : { project }) };
+}
 
 export function quickOpenRowKey(row: Pick<QuickOpenRow, "machineId" | "session">): string {
   return machineSessionKey(row.machineId, row.session.id);
@@ -83,21 +90,26 @@ export function quickOpenMatch(row: QuickOpenRow, query: string): number | undef
 }
 
 /**
+ * Where a row stands apart from its match: a live session first; an archived one, or one whose
+ * folder is gone (it opens its menu, to continue in another folder), only for a query.
+ */
+const ROW_STANDING: Readonly<Record<SessionRowKind, number>> = { live: 0, "project-gone": 0, archived: 1, "folder-gone": 1 };
+
+/**
  * The rows in the order quick open ranks them. With no query: the live sessions, the ones the
- * reader opened most recently first, then by last activity. With one: every match, live before
- * archived, then by match, then as with no query. A session whose folder is gone cannot open and is
- * left out.
+ * reader opened most recently first, then by last activity. With one: every match, by match (the
+ * owner's first key), then live before archived, then as with no query.
  */
 export function rankQuickOpen(rows: readonly QuickOpenRow[], query: string, recent: readonly RecentOpen[]): QuickOpenRow[] {
   const opened = new Map(recent.map((entry, index) => [machineSessionKey(entry.machineId, entry.sessionId), index]));
   const searching = queryTokens(query).length > 0;
   const ranked = rows.flatMap((row) => {
-    const kind = sessionRowKind(row.session);
-    if (kind === "folder-gone" || (!searching && kind === "archived")) return [];
+    const standing = ROW_STANDING[sessionRowKind(row.session)];
+    if (!searching && standing > 0) return [];
     const match = searching ? quickOpenMatch(row, query) : 0;
-    return match === undefined ? [] : [{ row, match, archived: kind === "archived" ? 1 : 0, opened: opened.get(quickOpenRowKey(row)) ?? Number.POSITIVE_INFINITY, at: modifiedMs(row.session.modified) }];
+    return match === undefined ? [] : [{ row, match, standing, opened: opened.get(quickOpenRowKey(row)) ?? Number.POSITIVE_INFINITY, at: modifiedMs(row.session.modified) }];
   });
-  ranked.sort((left, right) => left.archived - right.archived || left.match - right.match || left.opened - right.opened || right.at - left.at);
+  ranked.sort((left, right) => left.match - right.match || left.standing - right.standing || left.opened - right.opened || right.at - left.at);
   return ranked.map((entry) => entry.row);
 }
 
@@ -113,8 +125,9 @@ export function quickOpenPreselect(keys: readonly string[], query: string, recen
 }
 
 /**
- * The order to draw while one query stands: the rows already on screen where they were, less the
- * ones gone, and the newly known ones after them in ranked order.
+ * The order to draw while one query stands (the empty one too: rows move only for the reader's own
+ * change, owner, 2026-11-30): the rows already on screen where they were, less the ones gone, and the
+ * newly known ones after them in ranked order.
  */
 export function heldQuickOpenOrder(shown: readonly string[] | undefined, ranked: readonly string[]): string[] {
   if (shown === undefined) return [...ranked];

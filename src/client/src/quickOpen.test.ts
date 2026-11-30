@@ -61,7 +61,7 @@ describe("quick open ranking", () => {
     expect(keys(rankQuickOpen(rows, "", [{ machineId: "a", sessionId: "opened", at: 1 }]))).toEqual(["a:opened", "b:new", "a:old"]);
   });
 
-  it("with a query ranks by match, then recent opens, then activity, live before archived", () => {
+  it("with a query ranks by match, then live before archived, then recent opens, then activity", () => {
     const rows = [
       row("a", "word", { name: "Fix the deploy script", modified: "2026-11-29T00:00:00.000Z" }),
       row("b", "start", { name: "Deploy staging", modified: "2026-11-01T00:00:00.000Z" }),
@@ -69,7 +69,13 @@ describe("quick open ranking", () => {
       row("a", "start-opened", { name: "Deploy docs", modified: "2026-10-01T00:00:00.000Z" }),
       row("a", "nothing", { name: "Lunch" }),
     ];
-    expect(keys(rankQuickOpen(rows, "deploy", [{ machineId: "a", sessionId: "start-opened", at: 1 }]))).toEqual(["a:start-opened", "b:start", "a:word", "b:archived-start"]);
+    expect(keys(rankQuickOpen(rows, "deploy", [{ machineId: "a", sessionId: "start-opened", at: 1 }]))).toEqual(["a:start-opened", "b:start", "b:archived-start", "a:word"]);
+  });
+
+  it("lists a session whose folder is gone for a query only, with the archived ones", () => {
+    const rows = [row("a", "gone", { name: "Deploy old", cwdMissing: true }), row("a", "live", { name: "Deploy new" })];
+    expect(keys(rankQuickOpen(rows, "", []))).toEqual(["a:live"]);
+    expect(keys(rankQuickOpen(rows, "deploy", []))).toEqual(["a:live", "a:gone"]);
   });
 
   it("tells the same session on two machines apart", () => {

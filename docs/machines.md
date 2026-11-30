@@ -110,7 +110,7 @@ Settings tabs name the machine they edit. Pi packages, PI WEB plugins, session d
 
 ## Find a session on any machine
 
-**Open session** (Cmd+P on a Mac, Ctrl+P elsewhere) searches the sessions of every machine in the list, not only the selected one. The **All machines** key beside the search box narrows it to the selected machine; this browser remembers the choice. Rows come at once from what the browser already knows and are refreshed from each machine; a machine that has not answered yet is named under the list. With nothing typed, the keyboard starts on the session you opened before the one on screen, so Cmd+P, Enter goes back to it; with a query, on the best match. Up and down move, Enter opens, and opening a session on another machine selects that machine. See [the design](design/quick-open.md).
+**Open session** (Cmd+P on a Mac, Ctrl+P elsewhere) searches the sessions of every machine in the list, not only the selected one. The **All machines** key beside the search box narrows it to the selected machine; this browser remembers the choice. Rows come at once from what the browser already knows and are refreshed from each machine; a machine that has not answered yet is named under the list. With nothing typed it lists live sessions, and the keyboard starts on the session you opened before the one on screen, so Cmd+P, Enter goes back to it; with a query it lists archived ones too, and starts on the best match. Up and down move, Enter opens, and opening a session on another machine selects that machine. See [the design](design/quick-open.md).
 
 ## Credentials stay on each machine
 

@@ -8,8 +8,8 @@ import type { BoardAnswer } from "../sync/sessionBoard";
 import { switcherInitialFocus, touchPrimaryPointer } from "../keyboardDismissal";
 import { customElement, property, state } from "lit/decorators.js";
 import type { Machine, Project, SessionInfo, Workspace } from "../api";
-import { quickSwitcherFilterSessions, quickSwitcherModel, quickSwitcherProjectName, quickSwitcherSessionSubtitle, quickSwitcherWorkspaces, type QuickSwitcherFilter, type QuickSwitcherGroup, type QuickSwitcherModel } from "../quickSwitcher";
-import { heldQuickOpenOrder, movedQuickOpenKey, quickOpenPreselect, quickOpenRowKey, rankQuickOpen, type QuickOpenRow, type QuickOpenScope, type RecentOpen } from "../quickOpen";
+import { quickSwitcherFilterSessions, quickSwitcherModel, quickSwitcherSessionSubtitle, sessionSubtitle, quickSwitcherWorkspaces, type QuickSwitcherFilter, type QuickSwitcherGroup, type QuickSwitcherModel } from "../quickSwitcher";
+import { heldQuickOpenOrder, movedQuickOpenKey, quickOpenPreselect, quickOpenRow, quickOpenRowKey, rankQuickOpen, type QuickOpenRow, type QuickOpenScope, type RecentOpen } from "../quickOpen";
 import { LongPressTracker } from "../longPress";
 import { renderSessionRowIndicator, sessionRowIndicator } from "./sessionRowIndicator";
 import type { SessionStateBadgeKind } from "./activityBadge";
@@ -100,11 +100,8 @@ export class QuickSwitcher extends LitElement {
 
   /** This machine's sessions as ranked rows, inside the path's project and folder. */
   private machineRows(): QuickOpenRow[] {
-    const machineName = this.machines.find((machine) => machine.id === this.rowsMachineId)?.name ?? "";
-    return quickSwitcherFilterSessions(this.sessions, this.filter, this.workspaces).map((session) => {
-      const project = quickSwitcherProjectName(this.workspaces.find((workspace) => workspace.path === session.cwd), this.projects);
-      return { machineId: this.rowsMachineId, machineName, session, ...(project === undefined ? {} : { project }) };
-    });
+    const machine = { id: this.rowsMachineId, name: this.machines.find((candidate) => candidate.id === this.rowsMachineId)?.name ?? "" };
+    return quickSwitcherFilterSessions(this.sessions, this.filter, this.workspaces).map((session) => quickOpenRow(session, machine, this.workspaces, this.projects));
   }
 
   private groupedList(): SwitcherList {
@@ -124,8 +121,12 @@ export class QuickSwitcher extends LitElement {
   private placeCursor(): void {
     const signature = `${this.scope}\u0000${this.query.trim().toLowerCase()}`;
     const keys = this.list.keys;
-    if (this.cursorFor === signature && this.cursorKey !== undefined && keys.includes(this.cursorKey)) return;
+    if (this.cursorFor !== signature) this.cursorSteered = false;
+    const kept = this.cursorFor === signature && this.cursorKey !== undefined && keys.includes(this.cursorKey);
+    /** Until the reader moves it, an empty query's cursor goes on looking for the session opened before, whose machine may answer later; the rows stay put. */
+    if (kept && (this.cursorSteered || this.query.trim() !== "")) return;
     const next = quickOpenPreselect(keys, this.query, this.recent, this.currentSessionKey);
+    if (kept && next === this.cursorKey) return;
     this.cursorMoved = this.cursorMoved || next !== this.cursorKey;
     this.cursorKey = next;
     if (next !== undefined) this.cursorFor = signature;
@@ -174,6 +175,8 @@ export class QuickSwitcher extends LitElement {
   @state() private cursorKey: string | undefined;
   /** The query and scope the cursor was placed for; another one places it again. */
   private cursorFor: string | undefined;
+  /** The reader moved the cursor for this query: it is theirs, and rows arriving do not move it. */
+  private cursorSteered = false;
   /** The ranked list's order while one query stands; see `heldQuickOpenOrder`. */
   private heldRanked: { readonly signature: string; readonly keys: readonly string[] } | undefined;
   /** The list as this update draws it, so the keyboard acts on the rows the eye sees. */
@@ -209,7 +212,9 @@ export class QuickSwitcher extends LitElement {
             autocapitalize="none"
             spellcheck="false"
             enterkeyhint="search"
-            aria-label="Search sessions and projects"
+            aria-label="Search sessions"
+            aria-controls="quick-open-rows"
+            aria-activedescendant=${this.cursorDomId() ?? nothing}
             placeholder=${searchPlaceholder("Search sessions", this.openerShortcut)}
             .value=${this.query}
             @input=${(event: Event) => { this.onQueryInput(event); }}
@@ -219,6 +224,7 @@ export class QuickSwitcher extends LitElement {
             class="scope-key"
             aria-pressed=${this.scope === "all" ? "true" : "false"}
             title=${this.scope === "all" ? "Searching every machine; press to search only this one" : "Searching this machine; press to search every machine"}
+            @mousedown=${(event: MouseEvent) => { event.preventDefault(); }}
             @click=${() => { this.onScopeChange?.(this.scope === "all" ? "machine" : "all"); }}
           >All machines</button>`}
           <button class="bar-key" title="Close" aria-label="Close" @click=${() => this.onClose?.()}>${renderCrossIcon()}</button>
@@ -426,38 +432,61 @@ export class QuickSwitcher extends LitElement {
   /** The ranked list: one column in rank order, so the keyboard's down is the eye's down. */
   private renderRanked(rows: readonly QuickOpenRow[]) {
     return html`
-      ${rows.length === 0 ? nothing : html`<div class="rows ranked">${rows.map((row) => this.renderRankedRow(row))}</div>`}
+      ${rows.length === 0 ? nothing : html`<div class="rows ranked" id="quick-open-rows">${rows.map((row) => this.renderRankedRow(row))}</div>`}
       ${this.renderRankedMeaning(rows.length)}
     `;
   }
 
-  /** A row of the machine these props describe keeps its menu and marks; another machine's row only opens. */
+  /**
+   * A row of the machine these props describe keeps its menu and marks; another machine's row only
+   * opens. Both say the same subtitle, from the same row (`quickOpenRow`), the machine first when
+   * every machine is listed.
+   */
   private renderRankedRow(row: QuickOpenRow) {
-    const place = this.scope === "all" ? row.machineName : undefined;
-    if (row.machineId === this.rowsMachineId) return this.renderSessionRow(row.session, place);
+    const subtitle = withPlace(this.scope === "all" ? row.machineName : undefined, sessionSubtitle(row.session, row.project));
+    if (row.machineId === this.rowsMachineId) return this.renderSessionRow(row.session, subtitle);
     const key = quickOpenRowKey(row);
     const opening = isOpeningKey(this.opening, key);
     return html`
       <div class="row-wrap">
         <button
+          id=${this.rowDomId(key) ?? nothing}
           class=${`row session-row${key === this.cursorKey ? " cursor" : ""}${opening ? " opening" : ""}${ROW_KIND_CLASS[sessionRowKind(row.session)]}`}
           aria-busy=${opening ? "true" : "false"}
           @click=${() => { this.onOpenRow?.(row.session, row.machineId); }}
         >
           <span class="row-title" dir="auto">${sessionLabel(row.session)}</span>
-          <span class="row-subtitle">${renderOpeningWords(this.opening, key) ?? rankedSubtitle(row)}</span>
+          <span class="row-subtitle">${renderOpeningWords(this.opening, key) ?? subtitle}</span>
           ${opening ? html`<span class="row-state">${renderOpeningSpinner()}</span>` : nothing}
         </button>
       </div>
     `;
   }
 
-  /** What an empty ranked list means: no match, or machines still being read. */
+  /**
+   * What a ranked list says under its rows: the machines whose sessions have not all answered, and
+   * for an empty list what the empty means. A list still waiting for a machine (or for the machine
+   * list itself) claims nothing about that machine: "so far" is all it knows.
+   */
   private renderRankedMeaning(count: number) {
-    const reading = this.scope === "all" && this.unanswered.length > 0 ? html`<p class="scope-notice" role="status">Not answered yet: ${this.unanswered.join(", ")}</p>` : nothing;
+    const waiting = this.machines.length === 0 || this.unanswered.length > 0;
+    const reading = this.unanswered.length > 0 ? html`<p class="scope-notice" role="status">Not answered yet: ${this.unanswered.join(", ")}</p>` : nothing;
     if (count > 0) return reading;
-    const words = this.query.trim() === "" ? "No sessions yet." : `No session matches “${this.query.trim()}”.`;
-    return html`${this.unanswered.length > 0 && this.scope === "all" ? nothing : html`<p class="empty" role="status"><span>${words}</span></p>`}${reading}`;
+    const query = this.query.trim();
+    const words = query === ""
+      ? (waiting ? "Reading sessions…" : "No sessions yet.")
+      : `No session matches “${query}”${waiting ? " so far" : ""}.`;
+    return html`<p class="empty" role="status"><span>${words}</span></p>${reading}`;
+  }
+
+  /** The id of a drawn row the search field names as its active one (VS Code's active item), by its place in the list. */
+  private rowDomId(key: string): string | undefined {
+    const index = this.list.keys.indexOf(key);
+    return index === -1 ? undefined : `quick-open-row-${String(index)}`;
+  }
+
+  private cursorDomId(): string | undefined {
+    return this.cursorKey === undefined ? undefined : this.rowDomId(this.cursorKey);
   }
 
   /** The finger lifted: the order still holds for a moment, then takes the live one. */
@@ -467,7 +496,7 @@ export class QuickSwitcher extends LitElement {
     this.holdRecheck = setTimeout(() => { this.holdRecheck = undefined; this.requestUpdate(); }, holdMs);
   }
 
-  private renderSessionRow(session: SessionInfo, place?: string) {
+  private renderSessionRow(session: SessionInfo, subtitle?: string) {
     if (this.renamingSessionId === session.id) return this.renderRenameRow(session);
     const selected = this.selectedSession?.id === session.id;
     const unread = this.unreadSessionIds.has(session.id);
@@ -483,6 +512,7 @@ export class QuickSwitcher extends LitElement {
     return html`
       <div class="row-wrap">
         <button
+          id=${this.rowDomId(this.rowKey(session)) ?? nothing}
           class=${`row session-row ${selected ? "selected" : ""} ${unread ? "unread" : ""} ${isOpeningKey(this.opening, this.rowKey(session)) ? "opening" : ""}${this.rowKey(session) === this.cursorKey ? " cursor" : ""}${ROW_KIND_CLASS[kind]}`}
           aria-current=${selected ? "true" : nothing}
           aria-busy=${isOpeningKey(this.opening, this.rowKey(session)) ? "true" : "false"}
@@ -497,7 +527,7 @@ export class QuickSwitcher extends LitElement {
           @pointercancel=${() => { this.longPress.cancel(); }}
         >
           <span class="row-title" dir="auto">${pinned ? html`<span class="pin-mark" title="Pinned" aria-label="Pinned">${renderPinIcon()}</span> ` : nothing}${sessionLabel(session)}</span>
-          <span class="row-subtitle">${renderOpeningWords(this.opening, this.rowKey(session)) ?? withPlace(place, quickSwitcherSessionSubtitle(session, this.workspaces, this.projects))}</span>
+          <span class="row-subtitle">${renderOpeningWords(this.opening, this.rowKey(session)) ?? subtitle ?? quickSwitcherSessionSubtitle(session, this.workspaces, this.projects)}</span>
           ${isOpeningKey(this.opening, this.rowKey(session)) ? html`<span class="row-state">${renderOpeningSpinner()}</span>` : interrupted ? html`<span class="row-flag interrupted" title="A restart interrupted this run" aria-label="A restart interrupted this run"></span>` : html`<span class="row-state">${renderSessionRowIndicator(sessionRowIndicator(stateKind, unread))}</span>`}
         </button>
         <button
@@ -615,6 +645,7 @@ export class QuickSwitcher extends LitElement {
       event.preventDefault();
       this.cursorMoved = next !== this.cursorKey;
       this.cursorKey = next;
+      this.cursorSteered = true;
       return;
     }
     if (event.key !== "Enter" || keyboardEventOriginatesFromNativeActivationControl(event)) return;
@@ -638,10 +669,7 @@ export class QuickSwitcher extends LitElement {
     else this.onOpenRow?.(row.session, row.machineId);
   }
 
-  /**
-   * One model for rendering and for Enter-to-open, so the row the keyboard
-   * opens is always the row the eye sees first.
-   */
+  /** The sections of the list on this machine with no query, as the eye sees them. */
   private model() {
     return quickSwitcherModel({
       sessions: quickSwitcherFilterSessions(this.sessions, this.filter, this.workspaces),
@@ -866,7 +894,6 @@ declare global {
   }
 }
 
-/** The class a session row adds for what it is: a row whose folder is gone is drawn muted, as on Navigate. */
 /** The list one update draws: today's sections, or the ranked rows of quick open. */
 type SwitcherList =
   | { readonly kind: "groups"; readonly keys: readonly string[]; readonly model: QuickSwitcherModel; readonly held: readonly SessionInfo[] }
@@ -874,16 +901,11 @@ type SwitcherList =
 
 const ARROW_STEP: Readonly<Partial<Record<string, number>>> = { ArrowDown: 1, ArrowUp: -1 };
 
-/** Where a row of another machine lives, then what it holds. */
-function rankedSubtitle(row: QuickOpenRow): string {
-  const messages = `${String(row.session.messageCount)} ${row.session.messageCount === 1 ? "message" : "messages"}`;
-  return [row.machineName, row.project, messages].filter((part) => part !== undefined && part !== "").join(" · ");
-}
-
 function withPlace(place: string | undefined, subtitle: string): string {
   return place === undefined || place === "" ? subtitle : `${place} · ${subtitle}`;
 }
 
+/** The class a session row adds for what it is: a row whose folder is gone is drawn muted, as on Navigate. */
 const ROW_KIND_CLASS: Readonly<Record<SessionRowKind, string>> = { live: "", archived: "", "folder-gone": " folder-missing", "project-gone": " folder-missing" };
 
 /** What a tap on a session row does, by what the row is. */

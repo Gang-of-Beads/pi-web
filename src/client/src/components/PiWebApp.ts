@@ -71,7 +71,7 @@ import { fixedContainingBox } from "../fixedContainingBox";
 import { setAccessGateOn } from "../accessGate";
 import { LOCAL_MACHINE_ID, machineSessionKey, machineWorkspaceKey } from "../machineKeys";
 import { askConfirmation, confirmationText, type ConfirmRequest } from "../confirmDialog";
-import { modifiedMs, sessionSections, withProjectGone, type SessionSectionDefinition } from "../sessionOrder";
+import { modifiedMs, sessionRowKind, sessionSections, withProjectGone, type SessionSectionDefinition } from "../sessionOrder";
 import { commandsForSession } from "../commandLedger";
 import { routedWorkspaceTool } from "../routedWorkspaceTool";
 import { shownWorkspacePanel, workspacePanelHoldsCanvas, workspacePanelMayHoldCanvas } from "../workspacePanelCanvas";
@@ -163,8 +163,8 @@ import { foregroundMachineList, type MachineListSurface } from "./appShell/machi
 import type { ShellToolTab } from "../appShell/shellToolTabs";
 import "./appShell/AppPanelEdgeControl";
 import { goToScope, type GoToScope, type NavigateListScope, type ShownPageKind } from "../goToScope";
-import { quickSwitcherProjectName, quickSwitcherSessionStates, sessionIdsIn } from "../quickSwitcher";
-import { noteRecentOpen, readQuickOpenScope, readRecentOpens, writeQuickOpenScope, type QuickOpenRow, type QuickOpenScope, type RecentOpen } from "../quickOpen";
+import { quickSwitcherSessionStates, sessionIdsIn } from "../quickSwitcher";
+import { noteRecentOpen, quickOpenRow, readQuickOpenScope, readRecentOpens, writeQuickOpenScope, type QuickOpenRow, type QuickOpenScope, type RecentOpen } from "../quickOpen";
 import { restartHasLanded, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
 import { stripChoice, updateStateKey } from "../updateStateWords";
 import { oneRowPerIdentity } from "../transcriptInvariant";
@@ -816,6 +816,8 @@ export class PiWebApp extends LitElement {
   @state() private quickSwitcherOpen = false;
   /** Which machines quick open searches: this browser's choice, every machine unless narrowed (owner, 2026-11-30). */
   @state() private quickOpenScope: QuickOpenScope = readQuickOpenScope();
+  /** The boards quick open keeps reading while it is open on every machine; released when it closes or narrows. */
+  private quickOpenWatches: (() => void)[] = [];
   /** The sessions this browser opened, newest first: quick open starts on the one before this one. */
   private recentOpens: readonly RecentOpen[] = readRecentOpens();
   /** The one navigation surface; see `navigateModel`. */
@@ -1293,6 +1295,7 @@ export class PiWebApp extends LitElement {
 
   protected override updated(): void {
     this.syncAppRowInset();
+    if (!this.quickSwitcherOpen && this.quickOpenWatches.length > 0) this.releaseQuickOpenWatches();
     if (supportsPiWebCapability(this.state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)) setAccessGateOn(true);
     this.pluginFleet.changed();
     if (this.columnListWasOpen && !this.columnGoToOpen) this.followCornerKeyFocus("goTo");
@@ -4474,42 +4477,68 @@ export class PiWebApp extends LitElement {
   }
 
   /**
-   * Show the browsed machine's board, and read it unless a complete one was
-   * read moments ago; `force` reads it now, after a change this client made.
-   * A board without every answer keeps being read by itself while it is the
-   * one browsed (B48).
+   * Quick open across machines: each machine's board and projects are read, what this browser knows
+   * drawn meanwhile, and a board that has not answered is read again by itself while the sheet stays
+   * open on every machine (a machine that wakes up answers without the sheet being opened again).
    */
-  /** Quick open across machines: each machine's board is read, what this browser knows drawn meanwhile. */
   private readEveryBoard(): void {
+    this.releaseQuickOpenWatches();
     for (const machine of this.shownMachines()) {
       void this.sessionBoards.read(machine.id).catch(() => undefined).finally(() => { this.requestUpdate(); });
+      if (machine.id !== selectedMachineId(this.state)) void this.projects.read(machine.id).catch(() => undefined).finally(() => { this.requestUpdate(); });
     }
+    this.quickOpenWatches = this.shownMachines().map((machine) => this.sessionBoards.watch(machine.id));
   }
 
-  /** Every machine's sessions this browser knows, for quick open's all-machines scope. */
+  private releaseQuickOpenWatches(): void {
+    for (const release of this.quickOpenWatches) release();
+    this.quickOpenWatches = [];
+  }
+
+  /**
+   * Every machine's sessions this browser knows, for quick open's all-machines scope, made into rows
+   * the one way the machine scope makes them. The machine on screen adds what its lists show and its
+   * sessions being created, as its own scope does; another machine's pinned rows are the ones it
+   * still pins. A session whose folder is gone on another machine is left out: it opens nowhere, and
+   * its way on (continue in another folder) lives on its machine.
+   */
   private quickOpenRows(): QuickOpenRow[] {
+    const selected = selectedMachineId(this.state);
     return this.shownMachines().flatMap((machine) => {
       const board = this.sessionBoards.known(machine.id);
-      if (board === undefined) return [];
-      const projects = this.projects.listed(machine.id) ?? (machine.id === selectedMachineId(this.state) ? this.state.projects : []);
-      return this.shownSessions(dedupeById([...board.sessions, ...(board.pinnedElsewhere ?? [])]), machine.id).map((session) => {
-        const project = quickSwitcherProjectName(board.workspaces.find((workspace) => workspace.path === session.cwd), projects);
-        return { machineId: machine.id, machineName: machine.name, session, ...(project === undefined ? {} : { project }) };
-      });
+      const projects = this.projects.listed(machine.id) ?? (machine.id === selected ? this.state.projects : []);
+      const pinned = this.pinnedSessionIdsFor(machine.id);
+      const sessions = machine.id === selected
+        ? this.withCreatingRows(this.shownSessions(dedupeById([...this.state.sessions, ...this.quickSwitcherSessionsWithPins(), ...(board?.sessions ?? [])]), machine.id), machine.id)
+        : this.withCreatingRows(this.shownSessions(dedupeById([...(board?.sessions ?? []), ...(board?.pinnedElsewhere ?? []).filter((session) => pinned.has(session.id))]), machine.id), machine.id)
+          .filter((session) => sessionRowKind(session) !== "folder-gone");
+      const workspaces = dedupeById([...(board?.workspaces ?? []), ...(machine.id === selected ? this.quickSwitcherWorkspaces : [])]);
+      return sessions.map((session) => quickOpenRow(session, machine, workspaces, projects));
     });
   }
 
-  /** The machines whose sessions have not all answered, by name: quick open says so rather than look complete. */
+  /**
+   * The machines whose sessions have not all answered, by name, in the scope searched: quick open says
+   * so rather than look complete.
+   */
   private quickOpenUnanswered(): string[] {
-    return this.shownMachines().filter((machine) => this.sessionBoards.answer(machine.id) !== "complete").map((machine) => machine.name);
+    const machines = this.quickOpenScope === "all" ? this.shownMachines() : this.shownMachines().filter((machine) => machine.id === this.rowsMachineId());
+    return machines.filter((machine) => this.sessionBoards.answer(machine.id) !== "complete").map((machine) => machine.name);
   }
 
   private chooseQuickOpenScope(scope: QuickOpenScope): void {
     this.quickOpenScope = scope;
     writeQuickOpenScope(scope);
     if (scope === "all") this.readEveryBoard();
+    else this.releaseQuickOpenWatches();
   }
 
+  /**
+   * Show the browsed machine's board, and read it unless a complete one was
+   * read moments ago; `force` reads it now, after a change this client made.
+   * A board without every answer keeps being read by itself while it is the
+   * one browsed (B48).
+   */
   private async loadQuickSwitcherData(force = false): Promise<void> {
     this.mirrorSessionBoard();
     await this.sessionBoards.browse(this.browsedMachineId(), { force });
@@ -7183,7 +7212,7 @@ export class PiWebApp extends LitElement {
           .scope=${this.quickOpenScope}
           .onScopeChange=${(scope: QuickOpenScope) => { this.chooseQuickOpenScope(scope); }}
           .everywhere=${this.quickOpenScope === "all" ? this.quickOpenRows() : []}
-          .unanswered=${this.quickOpenScope === "all" ? this.quickOpenUnanswered() : []}
+          .unanswered=${this.quickOpenUnanswered()}
           .recent=${this.recentOpens}
           .currentSessionKey=${state.selectedSession === undefined ? undefined : machineSessionKey(selectedMachineId(state), state.selectedSession.id)}
           .onOpenRow=${(session: SessionInfo, machineId: string) => { void this.openSessionFromQuickSwitcher(session, machineId); }}
