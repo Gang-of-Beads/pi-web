@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { updateStateKey, updateStrip } from "./updateStateWords.js";
+import { stripChoice, updateStateKey, updateStrip } from "./updateStateWords.js";
 
 describe("what the version strip speaks about", () => {
   it("shows an update under way, a failure, and a web restart", () => {
@@ -26,6 +26,16 @@ describe("what the version strip speaks about", () => {
       updateStrip({ kind: "unknown", reason: "not-checked" }),
       updateStrip(undefined),
     ]).toEqual(["none", "none", "none", "none", "none", "none"]);
+  });
+
+  it("takes a page older than its server from the version answer, and every restart from the state", () => {
+    expect([
+      stripChoice("reload", { kind: "restart-daemon", installed: "2.0.0", running: "1.0.0", required: false }),
+      stripChoice("restart", { kind: "restart-daemon", installed: "2.0.0", running: "1.0.0", required: false }),
+      stripChoice("restart", { kind: "restart-daemon", installed: "2.0.0", running: "1.0.0", required: true }),
+      stripChoice("restart", { kind: "restart-web", installed: "2.0.0", running: "1.0.0" }),
+      stripChoice("restart", { kind: "current" }),
+    ]).toEqual(["reload", "none", "restart-daemon", "restart-web", "none"]);
   });
 
   it("keys a dismissal by the state and what it is about", () => {

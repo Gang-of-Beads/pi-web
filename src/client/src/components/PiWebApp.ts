@@ -165,7 +165,7 @@ import "./appShell/AppPanelEdgeControl";
 import { goToScope, type GoToScope, type NavigateListScope, type ShownPageKind } from "../goToScope";
 import { quickSwitcherSessionStates, sessionIdsIn } from "../quickSwitcher";
 import { restartHasLanded, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
-import { updateStateKey, updateStrip } from "../updateStateWords";
+import { stripChoice, updateStateKey } from "../updateStateWords";
 import { oneRowPerIdentity } from "../transcriptInvariant";
 import { readPinnedSessionIds, togglePinnedSessionId, writePinnedSessionIds } from "../sessionPins";
 import { readPinnedProjectIds, togglePinnedProjectId, writePinnedProjectIds } from "../projectPins";
@@ -1437,7 +1437,7 @@ export class PiWebApp extends LitElement {
      * taking the version answer's `restart` as a web restart drew an empty "installed … runs ." strip
      * for a daemon that was merely one build behind.
      */
-    const strip = this.versionStrip.kind === "reload" ? "reload" : updateStrip(this.state.piWebStatus?.update);
+    const strip = stripChoice(this.versionStrip.kind, this.state.piWebStatus?.update);
     if (strip === "none") return null;
     const state = this.state.piWebStatus?.update;
     const dismiss = html`<button type="button" class="dismiss" aria-label="Close" title="Close" @click=${() => { this.dismissVersionStrip(this.stripKey()); }}>×</button>`;
