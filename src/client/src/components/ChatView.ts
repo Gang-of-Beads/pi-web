@@ -190,18 +190,21 @@ export const chatStyles = css`${unsafeCSS(uiIconStyle)}
   /* Quiet through colour, not opacity: the .75 layer put 12px muted text at
      3.96:1 on the dock, under the AA floor it reads at full strength. */
   .activity-dock.idle { width: fit-content; max-width: min(60%, 240px); padding: var(--pi-space-2) var(--pi-space-5); font-size: var(--pi-text-xs); }
-  /* Waiting on an answer is one short phrase too, and a phrase stretched over
-     1223px of empty bar is the same empty card in a different colour. Only the
-     working state keeps the full row, because it carries the elapsed clock at
-     the far end and needs the distance between the two. */
-  .activity-dock.asking { width: fit-content; max-width: min(calc(100% - 2 * var(--pi-chat-gutter)), 420px); }
-  .activity-dock.opening { width: fit-content; max-width: min(calc(100% - 2 * var(--pi-chat-gutter)), 420px); color: var(--pi-muted); }
+  /* Waiting on an answer is often one short phrase, and a phrase stretched over
+     1223px of empty bar is the same empty card in a different colour: the dock
+     hugs its words. Only the working state keeps the full row, because it
+     carries the elapsed clock at the far end and needs the distance between the
+     two. A long step ("Running ask_user: context: …") grows to the column's
+     width before it is cut: a 420px ceiling cut it at half a desktop chat
+     (owner, 2026-11-30). */
+  .activity-dock.asking { width: fit-content; max-width: calc(100% - 2 * var(--pi-chat-gutter)); }
+  .activity-dock.opening { width: fit-content; max-width: calc(100% - 2 * var(--pi-chat-gutter)); color: var(--pi-muted); }
   /* Idle turn, live children: readable as "waiting on something", not as the
      assistant working. */
   /* The named work has no drawer page to open: the pill states it and stays a
      state line - no pointer affordance, because a control that looks
      actionable and is inert is worse than a sentence. */
-  .activity-dock.busy { width: fit-content; max-width: min(calc(100% - 2 * var(--pi-chat-gutter)), 420px); border-color: var(--pi-purple-border); color: var(--pi-purple); padding: var(--pi-space-2) var(--pi-space-5); font: inherit; font-size: var(--pi-text-xs); }
+  .activity-dock.busy { width: fit-content; max-width: calc(100% - 2 * var(--pi-chat-gutter)); border-color: var(--pi-purple-border); color: var(--pi-purple); padding: var(--pi-space-2) var(--pi-space-5); font: inherit; font-size: var(--pi-text-xs); }
   .activity-dock { transition: color var(--pi-motion-base) var(--pi-ease), background-color var(--pi-motion-base) var(--pi-ease), border-color var(--pi-motion-base) var(--pi-ease); }
   .activity-dock.busy .dot { background: currentColor; opacity: 1; animation: pulse 1s ease-in-out infinite; }
   .activity-elapsed { flex: 0 0 auto; margin-left: auto; color: inherit; font-size: var(--pi-text-2xs); font-variant-numeric: tabular-nums; opacity: .85; }

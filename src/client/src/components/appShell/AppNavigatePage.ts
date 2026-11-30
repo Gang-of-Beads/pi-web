@@ -786,12 +786,13 @@ export class AppNavigatePage extends LitElement {
    */
   private renderSelection(state: Exclude<NavigateSelectionState, { phase: "browsing" }>) {
     const chosen = this.selectableRows().filter((row) => row.group === state.group && state.ids.has(row.id));
+    const allGroup = state.ids.size === 0 ? this.firstVisibleGroup() ?? state.group : state.group;
     const bar = {
       state,
       actions: this.onBulkAction === undefined ? [] : navigateBulkActions(state.group, chosen),
-      visibleIds: this.visibleSelectableIds(state.group),
+      visibleIds: this.visibleSelectableIds(allGroup),
       onExit: () => { this.exitSelection(); },
-      onSelectAll: (ids: readonly string[]) => { this.selection.dispatch({ type: "select-all", ids }); },
+      onSelectAll: (ids: readonly string[]) => { this.selection.dispatch({ type: "select-all", group: allGroup, ids }); },
       onChoose: (action: NavigateBulkActionId, ids: readonly string[]) => { void this.runBulkAction(state.group, action, ids); },
     };
     return html`
@@ -906,6 +907,17 @@ export class AppNavigatePage extends LitElement {
       .flatMap((section) => section.rows.filter((row) => this.sessionGroup(row) === group).map((row) => row.session.id));
   }
 
+  /** The group an empty selection's Select all takes: the first one the reader can see, in list order. */
+  private firstVisibleGroup(): NavigateBulkGroup | undefined {
+    const view = this.view;
+    if (view === undefined || this.kind !== "sessions") return undefined;
+    return view.sections
+      .filter((section) => !this.sectionFolded(section))
+      .flatMap((section) => section.rows)
+      .map((row) => this.sessionGroup(row))
+      .find((group) => group !== undefined);
+  }
+
   /** A row whose folder is gone is in Archived without being archived: neither group's bulk actions apply to it. */
   private sessionGroup(row: NavigateSessionRow): NavigateBulkGroup | undefined {
     if (row.machineId !== this.view?.listed.scope.machineId) return undefined;
@@ -923,11 +935,12 @@ export class AppNavigatePage extends LitElement {
     return selected ? renderCheckIcon() : renderPendingRingIcon();
   }
 
-  /** Whether a row is selected; undefined while the list is not selecting that row's group. */
+  /** Whether a row is selected; undefined when it cannot be: not selecting, or another group already chosen. */
   private rowSelected(group: NavigateBulkGroup | undefined, id: string): boolean | undefined {
     const state = this.selection.state;
-    if (!isSelecting(state) || state.group !== group) return undefined;
-    return state.ids.has(id);
+    if (!isSelecting(state) || group === undefined) return undefined;
+    if (state.group === group) return state.ids.has(id);
+    return state.ids.size === 0 ? false : undefined;
   }
 
   /**
@@ -1328,6 +1341,10 @@ export class AppNavigatePage extends LitElement {
     .list-tools { display: contents; }
     .selection-overlay { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; background: var(--pi-bg-overlay); }
     .selection-overlay .selection-header { background: var(--pi-bg); }
+    /* The scrim is for the phone's hold, which keeps the header in view under the finger. A mouse
+       enters from the Select key, and the dimmed header the scrim let through read as a black
+       box on the desktop (owner, 2026-11-30). */
+    @media not (pointer: coarse) { .selection-overlay { background: var(--pi-bg); } }
     /* A hold is the row's own gesture: iOS must not start a callout or a text selection under it, which cancels the press. */
     .row-wrap > .row { -webkit-touch-callout: none; }
     .select-key { box-sizing: border-box; flex: 0 0 auto; min-height: var(--pi-control-height-comfort); padding: 0 var(--pi-space-5); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: transparent; color: var(--pi-muted); font: inherit; cursor: pointer; }

@@ -36,6 +36,7 @@ export function renderSelectionHeader(input: SelectionBarInput) {
 export function renderSelectionActions(input: SelectionBarInput) {
   const acting = input.state.phase === "acting";
   const count = input.state.ids.size;
+  if (count === 0) return html`<p class="selection-hint" role="status">Choose the rows to act on.</p>`;
   return html`
     <div class="selection-actions">
       ${input.actions.map((action) => html`
@@ -60,6 +61,8 @@ export const selectionBarStyles = css`
   .selection-actions { flex: 0 0 auto; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: stretch; gap: var(--pi-space-3); padding: var(--pi-space-3) var(--pi-bar-inset) 0; }
   .selection-key { box-sizing: border-box; min-width: 0; min-height: var(--pi-control-height-comfort); padding: var(--pi-space-2) var(--pi-space-3); border: 1px solid var(--pi-accent-border); border-radius: var(--pi-radius-md); background: var(--pi-selection-bg); color: var(--pi-text-bright); font: inherit; line-height: 1.2; overflow-wrap: anywhere; cursor: pointer; }
   .selection-key:disabled { opacity: var(--pi-disabled-opacity); cursor: default; }
+  .selection-hint { margin: 0; padding: var(--pi-space-3) var(--pi-bar-inset) 0; color: var(--pi-muted); font-size: var(--pi-text-sm); }
+  @media (pointer: coarse) { .selection-hint { display: none; } }
   .selection-key small { color: var(--pi-muted); font-size: var(--pi-text-2xs); }
   @media (pointer: coarse) { .selection-key { min-height: var(--pi-control-height-touch, 44px); } }
 `;
