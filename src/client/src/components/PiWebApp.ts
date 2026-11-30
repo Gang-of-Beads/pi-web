@@ -165,7 +165,7 @@ import "./appShell/AppPanelEdgeControl";
 import { goToScope, type GoToScope, type NavigateListScope, type ShownPageKind } from "../goToScope";
 import { quickSwitcherSessionStates, sessionIdsIn } from "../quickSwitcher";
 import { restartHasLanded, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
-import { updateStateKey, updateStrip } from "../updateStateWords";
+import { stripChoice, updateStateKey } from "../updateStateWords";
 import { oneRowPerIdentity } from "../transcriptInvariant";
 import { readPinnedSessionIds, togglePinnedSessionId, writePinnedSessionIds } from "../sessionPins";
 import { readPinnedProjectIds, togglePinnedProjectId, writePinnedProjectIds } from "../projectPins";
@@ -1431,7 +1431,13 @@ export class PiWebApp extends LitElement {
    * reload. The reader can close a strip until the state changes.
    */
   private renderVersionStrip(): TemplateResult | null {
-    const strip = this.versionStrip.kind === "reload" ? "reload" : this.versionStrip.kind === "restart" ? "restart-web" : updateStrip(this.state.piWebStatus?.update);
+    /**
+     * Only the page's own staleness comes from the server's version answer. Restarts come from the
+     * machine's state, which knows whether a daemon restart is even needed and carries both versions;
+     * taking the version answer's `restart` as a web restart drew an empty "installed … runs ." strip
+     * for a daemon that was merely one build behind.
+     */
+    const strip = stripChoice(this.versionStrip.kind, this.state.piWebStatus?.update);
     if (strip === "none") return null;
     const state = this.state.piWebStatus?.update;
     const dismiss = html`<button type="button" class="dismiss" aria-label="Close" title="Close" @click=${() => { this.dismissVersionStrip(this.stripKey()); }}>×</button>`;
@@ -1513,7 +1519,7 @@ export class PiWebApp extends LitElement {
 
   /** A strip asking for a restart reads the versions again once the server answers after one. */
   private recheckRestartStrip(): void {
-    if (this.versionStrip.kind === "restart") void this.checkClientFreshness();
+    if (this.state.piWebStatus?.update?.kind === "restart-web") void this.checkClientFreshness();
   }
 
   private async checkClientFreshness(): Promise<void> {

@@ -30,6 +30,15 @@ export function updateStateKey(state: PiWebUpdateState): string {
  */
 export type UpdateStrip = "none" | "updating" | "failed" | "restart-web" | "restart-daemon" | "reload";
 
+/**
+ * What the strip shows at all. The server's version answer says only that *some* process runs an
+ * older build and carries no versions for the state; its `reload` is the page's own staleness and is
+ * taken, everything else comes from the state, which knows whether a daemon restart is needed.
+ */
+export function stripChoice(pageStale: "reload" | "restart" | "none", state: PiWebUpdateState | undefined): UpdateStrip {
+  return pageStale === "reload" ? "reload" : updateStrip(state);
+}
+
 export function updateStrip(state: PiWebUpdateState | undefined): UpdateStrip {
   if (state === undefined) return "none";
   switch (state.kind) {
