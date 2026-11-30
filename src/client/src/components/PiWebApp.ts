@@ -363,6 +363,11 @@ function keepaliveInit(keepalive: boolean): Pick<RequestInit, "keepalive"> | und
 }
 
 /** What the page shows of one machine's pins, from that machine's answer. */
+/** Which machines quick open's watches were taken for, as one comparable value. */
+function quickOpenMachinesKey(machines: readonly Pick<Machine, "id">[]): string {
+  return machines.map((machine) => machine.id).join("\u0000");
+}
+
 function machinePinView(machineId: string, answered: MachinePins): { machineId: string; ids: ReadonlySet<string>; projects?: ReadonlyMap<string, ReadonlySet<string>>; pinnedProjects?: ReadonlySet<string> } {
   return {
     machineId,
@@ -818,6 +823,8 @@ export class PiWebApp extends LitElement {
   @state() private quickOpenScope: QuickOpenScope = readQuickOpenScope();
   /** The boards quick open keeps reading while it is open on every machine; released when it closes or narrows. */
   private quickOpenWatches: (() => void)[] = [];
+  /** The machines those watches were taken for, so a machine that joins is noticed. */
+  private quickOpenWatchedFor: string | undefined;
   /** The sessions this browser opened, newest first: quick open starts on the one before this one. */
   private recentOpens: readonly RecentOpen[] = readRecentOpens();
   /** The one navigation surface; see `navigateModel`. */
@@ -1296,6 +1303,7 @@ export class PiWebApp extends LitElement {
   protected override updated(): void {
     this.syncAppRowInset();
     if (!this.quickSwitcherOpen && this.quickOpenWatches.length > 0) this.releaseQuickOpenWatches();
+    this.followQuickOpenMachines();
     if (supportsPiWebCapability(this.state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)) setAccessGateOn(true);
     this.pluginFleet.changed();
     if (this.columnListWasOpen && !this.columnGoToOpen) this.followCornerKeyFocus("goTo");
@@ -4483,16 +4491,28 @@ export class PiWebApp extends LitElement {
    */
   private readEveryBoard(): void {
     this.releaseQuickOpenWatches();
-    for (const machine of this.shownMachines()) {
+    const machines = this.shownMachines();
+    const selected = selectedMachineId(this.state);
+    for (const machine of machines) {
       void this.sessionBoards.read(machine.id).catch(() => undefined).finally(() => { this.requestUpdate(); });
-      if (machine.id !== selectedMachineId(this.state)) void this.projects.read(machine.id).catch(() => undefined).finally(() => { this.requestUpdate(); });
+      if (machine.id !== selected) void this.projects.read(machine.id).catch(() => undefined).finally(() => { this.requestUpdate(); });
     }
-    this.quickOpenWatches = this.shownMachines().map((machine) => this.sessionBoards.watch(machine.id));
+    this.quickOpenWatches = machines.flatMap((machine) => machine.id === selected
+      ? [this.sessionBoards.watch(machine.id)]
+      : [this.sessionBoards.watch(machine.id), this.projects.keepReading(machine.id)]);
+    this.quickOpenWatchedFor = quickOpenMachinesKey(machines);
   }
 
   private releaseQuickOpenWatches(): void {
     for (const release of this.quickOpenWatches) release();
     this.quickOpenWatches = [];
+    this.quickOpenWatchedFor = undefined;
+  }
+
+  /** A machine that joins the list while the sheet is open on every machine is read and watched too. */
+  private followQuickOpenMachines(): void {
+    if (!this.quickSwitcherOpen || this.quickOpenScope !== "all") return;
+    if (this.quickOpenWatchedFor !== quickOpenMachinesKey(this.shownMachines())) this.readEveryBoard();
   }
 
   /**
@@ -4504,17 +4524,29 @@ export class PiWebApp extends LitElement {
    */
   private quickOpenRows(): QuickOpenRow[] {
     const selected = selectedMachineId(this.state);
+    /** The selected machine's own lists, once the switcher's data has caught up with it: during a machine switch they still hold the old machine's. */
+    const onScreen = this.quickSwitcherMachineId === selected ? [...this.state.sessions, ...this.quickSwitcherSessionsWithPins()] : [];
     return this.shownMachines().flatMap((machine) => {
       const board = this.sessionBoards.known(machine.id);
       const projects = this.projects.listed(machine.id) ?? (machine.id === selected ? this.state.projects : []);
-      const pinned = this.pinnedSessionIdsFor(machine.id);
       const sessions = machine.id === selected
-        ? this.withCreatingRows(this.shownSessions(dedupeById([...this.state.sessions, ...this.quickSwitcherSessionsWithPins(), ...(board?.sessions ?? [])]), machine.id), machine.id)
-        : this.withCreatingRows(this.shownSessions(dedupeById([...(board?.sessions ?? []), ...(board?.pinnedElsewhere ?? []).filter((session) => pinned.has(session.id))]), machine.id), machine.id)
+        ? this.withCreatingRows(this.shownSessions(dedupeById([...onScreen, ...(board?.sessions ?? [])]), machine.id), machine.id)
+        : this.withCreatingRows(this.shownSessions(dedupeById([...(board?.sessions ?? []), ...this.stillPinnedElsewhere(machine.id, board?.pinnedElsewhere ?? [])]), machine.id), machine.id)
           .filter((session) => sessionRowKind(session) !== "folder-gone");
       const workspaces = dedupeById([...(board?.workspaces ?? []), ...(machine.id === selected ? this.quickSwitcherWorkspaces : [])]);
       return sessions.map((session) => quickOpenRow(session, machine, workspaces, projects));
     });
+  }
+
+  /**
+   * Another machine's pinned rows that it still pins, by the pins it last answered; never a read from
+   * here, which runs on every render (an unreachable machine was asked again on each one).
+   */
+  private stillPinnedElsewhere(machineId: string, pinnedElsewhere: readonly SessionInfo[]): readonly SessionInfo[] {
+    const answered = this.machinePinAnswers.get(machineId);
+    if (answered === undefined) return pinnedElsewhere;
+    const ids = machinePinView(machineId, answered).ids;
+    return pinnedElsewhere.filter((session) => ids.has(session.id));
   }
 
   /**

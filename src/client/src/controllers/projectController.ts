@@ -116,6 +116,11 @@ export class ProjectController {
     return this.listings.refresh(machineId);
   }
 
+  /** Keep a machine's projects read again by themselves while they lack an answer, until the returned release is called. */
+  keepReading(machineId: string): () => void {
+    return this.listings.watch(machineId);
+  }
+
   /** A machine's projects as it last answered; undefined until it has. */
   listed(machineId: string): readonly Project[] | undefined {
     return this.listings.entry(machineId).data;

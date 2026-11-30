@@ -212,8 +212,8 @@ export class QuickSwitcher extends LitElement {
             autocapitalize="none"
             spellcheck="false"
             enterkeyhint="search"
-            aria-label="Search sessions"
-            aria-controls="quick-open-rows"
+            aria-label=${this.scope === "all" ? "Search sessions" : "Search sessions and projects"}
+            aria-controls=${list.kind === "ranked" && list.rows.length > 0 ? "quick-open-rows" : nothing}
             aria-activedescendant=${this.cursorDomId() ?? nothing}
             placeholder=${searchPlaceholder("Search sessions", this.openerShortcut)}
             .value=${this.query}
@@ -489,6 +489,11 @@ export class QuickSwitcher extends LitElement {
     return this.cursorKey === undefined ? undefined : this.rowDomId(this.cursorKey);
   }
 
+  private rowElement(key: string): HTMLElement | null {
+    const id = this.rowDomId(key);
+    return id === undefined ? null : this.renderRoot.querySelector<HTMLElement>(`#${id}`);
+  }
+
   /** The finger lifted: the order still holds for a moment, then takes the live one. */
   private letGoOfRows(): void {
     const holdMs = this.rowOrder.letGo(Date.now());
@@ -597,7 +602,7 @@ export class QuickSwitcher extends LitElement {
 
   private renderRenameRow(session: SessionInfo) {
     return html`
-      <form class="row rename-row" @submit=${(event: Event) => { event.preventDefault(); void this.confirmRename(session); }}>
+      <form id=${this.rowDomId(this.rowKey(session)) ?? nothing} class="row rename-row" @submit=${(event: Event) => { event.preventDefault(); void this.confirmRename(session); }}>
         <input
           class="rename-input"
           aria-label=${`Rename ${sessionLabel(session)}`}
@@ -665,7 +670,8 @@ export class QuickSwitcher extends LitElement {
     }
     const row = list.rows.find((candidate) => quickOpenRowKey(candidate) === key);
     if (row === undefined) return;
-    if (row.machineId === this.rowsMachineId) this.openSession(row.session);
+    /** Enter does what a tap does: a row of this machine whose folder is gone opens its menu, at the row. */
+    if (row.machineId === this.rowsMachineId) this.tapRow(row.session, this.rowElement(key));
     else this.onOpenRow?.(row.session, row.machineId);
   }
 
