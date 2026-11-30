@@ -6,7 +6,10 @@
  * accidental press (docs/design/bulk-selection.md). The page is a dumb executor of this.
  *
  * A selection stays inside one group (live sessions, archived sessions, projects), because the
- * actions differ between them. An action acts at once with Undo (instant-actions.md), so
+ * actions differ between them. An empty selection is not held to the group it started with: the
+ * first row chosen, or Select all, gives it its group (owner, 2026-11-30: the desktop Select key
+ * always started with live sessions, so the archived rows the reader scrolled to could not be
+ * chosen at all). An action acts at once with Undo (instant-actions.md), so
  * "acting" settles as done, back to the list, or as cancelled when the machine is known to be
  * out of reach and nothing moved, back to the selection.
  */
@@ -22,7 +25,7 @@ export type SelectionEvent<Group extends string> =
   | { readonly type: "hold"; readonly group: Group; readonly id: string }
   | { readonly type: "start"; readonly group: Group }
   | { readonly type: "tap"; readonly group: Group; readonly id: string }
-  | { readonly type: "select-all"; readonly ids: readonly string[] }
+  | { readonly type: "select-all"; readonly group: Group; readonly ids: readonly string[] }
   | { readonly type: "rows"; readonly ids: ReadonlySet<string> }
   | { readonly type: "choose"; readonly action: string }
   | { readonly type: "settled"; readonly outcome: SelectionOutcome }
@@ -47,8 +50,8 @@ function fromBrowsing<Group extends string>(event: SelectionEvent<Group>): Selec
 
 function fromSelecting<Group extends string>(state: Selecting<Group>, event: SelectionEvent<Group>): SelectionState<Group> | undefined {
   if (event.type === "exit") return BROWSING;
-  if (event.type === "tap" || event.type === "hold") return event.group === state.group ? { ...state, ids: toggled(state.ids, event.id) } : undefined;
-  if (event.type === "select-all") return { ...state, ids: new Set(event.ids) };
+  if (event.type === "tap" || event.type === "hold") return chosenIn(state, event.group, (ids) => toggled(ids, event.id));
+  if (event.type === "select-all") return chosenIn(state, event.group, () => new Set(event.ids));
   if (event.type === "rows") return pruned(state, event.ids);
   if (event.type === "choose" && state.ids.size > 0) return { phase: "acting", group: state.group, ids: state.ids, action: event.action };
   return undefined;
@@ -57,6 +60,12 @@ function fromSelecting<Group extends string>(state: Selecting<Group>, event: Sel
 function fromActing<Group extends string>(state: Acting<Group>, event: SelectionEvent<Group>): SelectionState<Group> | undefined {
   if (event.type !== "settled") return undefined;
   return event.outcome === "done" ? BROWSING : { phase: "selecting", group: state.group, ids: state.ids };
+}
+
+/** A change to the rows chosen in `group`: the selection's own group, or any group while nothing is chosen. */
+function chosenIn<Group extends string>(state: Selecting<Group>, group: Group, next: (ids: ReadonlySet<string>) => ReadonlySet<string>): Selecting<Group> | undefined {
+  if (group === state.group) return { ...state, ids: next(state.ids) };
+  return state.ids.size === 0 ? { ...state, group, ids: next(new Set()) } : undefined;
 }
 
 function toggled(ids: ReadonlySet<string>, id: string): ReadonlySet<string> {

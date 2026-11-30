@@ -24,19 +24,20 @@ The machine is `selectionModel.ts`, a pure classifier with every state enumerate
 |---|---|---|
 | `browsing` | hold / modifier-click on a row | `selecting({row})` |
 | `selecting(ids)` | tap a row | the same state with that row toggled |
-|  | Select all | every visible row of that group |
+|  | Select all | every visible row of that group; with nothing chosen, of the group of the first row in view |
 |  | ✕, Escape, back, leaving the page | `browsing` |
 |  | choose an action | `acting(action, ids)` |
 | `acting(action, ids)` | the action is started | `browsing`; the rows move at once and the machine's answer settles them |
 |  | the machine is known to be out of reach | `selecting(ids)`; nothing moved |
 
 - A selection is kept by id across list refreshes. A row that disappears (deleted on another device, say) drops out, and the count shows it.
-- A selection stays inside **one group**: live sessions, archived sessions, projects. Actions differ between groups, so a hold in Archived selects among archived rows only.
+- A selection stays inside **one group**: live sessions, archived sessions, projects. Actions differ between groups, so a hold in Archived selects among archived rows only. An empty selection is open: the first row chosen gives it its group (owner, 2026-11-30: the desktop Select key always meant live sessions, so archived rows could not be chosen); once a row is chosen, the other group's rows are drawn disabled.
 
 ### What the page looks like while selecting
 
-- The list header becomes a selection bar, the same height as the search field and sticky: `✕ · 3 selected · Select all · [actions]`.
-- Rows show a leading check mark, and a tap toggles instead of opening. The ⋯ keys hide.
+- The list header becomes a selection bar, the same height as the search field and sticky: `✕ · 3 selected · Select all`. The actions of the chosen group stand under it, in the tools card (with a mouse) or a row of keys (on a touch screen); while nothing is chosen a mouse sees the hint "Choose the rows to act on." instead.
+- Rows show a leading check mark, and a tap toggles instead of opening. While a row is chosen, a row of the other group is disabled and a tap on it does nothing until the selection is emptied. The ⋯ keys hide.
+- Select all on an empty selection takes the group the reader looks at (the first selectable row in view); on the projects list, the projects. Entered from the keyboard, focus lands on the way out (✕).
 - Every target meets the coarse-pointer floor (44 px).
 
 ### Actions
