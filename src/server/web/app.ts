@@ -60,6 +60,7 @@ import { createRestartService, registerRestartRoutes } from "./updates/restartRo
 import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/selfUpdateRoutes.js";
 import { createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
 import { clearUpdateRun, readUpdateRun, startUpdateRun } from "./updates/updateRun.js";
+import { createPackagesUpdater, packagesUpdateFiles, type PackagesUpdater } from "./updates/packagesUpdate.js";
 import type { PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
 import { currentNativeServiceBackendKind } from "./updates/detachedCommand.js";
 import { registerMachineProxyRoutes } from "./machines/machineProxyRoutes.js";
@@ -266,6 +267,10 @@ function invalidatePiWebStatusOnWrite(config: PiWebConfigService, statusCache: P
   };
 }
 
+/** How often the background extension update looks; the ceiling is once a day per batch. */
+const PACKAGES_UPDATE_CHECK_MS = 60 * 60 * 1000;
+const PACKAGES_FIRST_CHECK_MS = 90 * 1000;
+
 const FIRST_PACKAGE_CHECK_DELAY_MS = 60_000;
 
 function readPiPackageUpdates(check: PiPackageUpdateCheck, agentDir: string | undefined, force: boolean): Promise<PiPackageUpdates> {
@@ -428,7 +433,16 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
         /** A run that ended well has nothing left to say; a failed one stays until a newer release or a retry. */
         /** Only the record this read saw: a newer run may have started meanwhile. */
         if (updateRun?.exitCode === 0 && (await readUpdateRun())?.startedAt === updateRun.startedAt) await clearUpdateRun();
-        return status;
+        /** The last extension-update word stays until another one replaces it: this is how a reader hears about it. */
+        return packagesNotice === undefined ? status : {
+          ...status,
+          messages: [...status.messages, {
+            id: "packages-update",
+            severity: packagesNotice.level === "warning" ? "warning" : "info",
+            title: "Pi package update",
+            body: packagesNotice.words,
+          }],
+        };
       });
     },
     { onError: (error) => { app.log.warn({ err: error }, "failed to refresh PI WEB status cache"); } },
@@ -441,7 +455,42 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     piWebStatusCache.get().catch((error: unknown) => { app.log.warn({ err: error }, "The first pi package update check could not start"); });
   }, FIRST_PACKAGE_CHECK_DELAY_MS);
   firstPackageCheck.unref();
-  app.addHook("onClose", (_instance, done) => { clearTimeout(firstPackageCheck); done(); });
+  app.addHook("onClose", (_instance, done) => { clearTimeout(firstPackageCheck); packagesUpdater?.stop(); done(); });
+
+  /**
+   * Extension updates in the background (owner, 2026-11-30): its own switch, its own daily record,
+   * a snapshot and three tries before the reader is told. Nothing is restarted: an extension update
+   * reaches the next session, which is why it cannot break the one running.
+   */
+  let packagesUpdater: PackagesUpdater | undefined;
+  /** The last word a background extension update had, for the status message. */
+  let packagesNotice: { words: string; level: "info" | "warning" } | undefined;
+  if (deps.autoUpdate === true) {
+    packagesUpdater = createPackagesUpdater({
+      enabled: () => { try { return loadPiWebConfig().config.autoUpdatePackages === true; } catch { return false; } },
+      installed: async () => new Map((await piWebStatusCache.get()).piPackages?.packages.map((update) => [update.source, update.installed]) ?? []),
+      newer: async () => (await piWebStatusCache.get()).piPackages?.packages.filter((update) => update.state === "newer" && update.available !== undefined).map((update) => `${update.source}@${update.available ?? ""}`) ?? [],
+      agentDir: await agentProfileProvider.getActiveAgentProfile().then((active) => active.status === "available" ? active.profile.dir : piWebDataDir()).catch(() => piWebDataDir()),
+      files: packagesUpdateFiles(piWebDataDir()),
+      update: async () => { await piPackages.update(); },
+      reinstall: async () => { await piPackages.update(); },
+      unmetered: () => unmeteredNetwork(currentNativeServiceBackendKind()),
+      notify: (words, level) => {
+        app.log[level === "warning" ? "warn" : "info"]({ words }, "background pi package update");
+        packagesNotice = { words, level };
+        /** The read that decided this update may have cached a status without the word. */
+        piWebStatusCache.invalidate();
+      },
+      log: app.log,
+    });
+    /** Not at the first tick of the hour: a restart should check soon, once the machine has settled. */
+    const first = setTimeout(() => { void packagesUpdater?.check(); }, PACKAGES_FIRST_CHECK_MS);
+    const every = setInterval(() => { void packagesUpdater?.check(); }, PACKAGES_UPDATE_CHECK_MS);
+    first.unref();
+    every.unref();
+    app.addHook("onClose", (_instance, done) => { clearTimeout(first); done(); });
+    app.addHook("onClose", (_instance, done) => { clearInterval(every); done(); });
+  }
 
 
   app.get("/pi-web-plugins/manifest.json", async (_request, reply) => withProfileDependency(reply, () => piWebPlugins.manifest()));

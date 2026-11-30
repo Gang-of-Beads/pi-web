@@ -27,6 +27,7 @@ export const SELECTED_MACHINE_CONFIG_KEYS = [
   "agent",
   "updateCommand",
   "autoUpdate",
+  "autoUpdatePackages",
 ] as const satisfies readonly (keyof PiWebConfigValues)[];
 
 const SELECTED_MACHINE_CONFIG_KEY_SET = new Set<string>(SELECTED_MACHINE_CONFIG_KEYS);
@@ -184,6 +185,7 @@ function pickSelectedMachineConfig(config: PiWebConfigValues): PiWebConfig {
     ...(config.agent !== undefined ? { agent: config.agent } : {}),
     ...(config.updateCommand !== undefined ? { updateCommand: config.updateCommand } : {}),
     ...(config.autoUpdate !== undefined ? { autoUpdate: config.autoUpdate } : {}),
+    ...(config.autoUpdatePackages !== undefined ? { autoUpdatePackages: config.autoUpdatePackages } : {}),
   };
 }
 

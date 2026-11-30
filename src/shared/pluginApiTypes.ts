@@ -307,6 +307,8 @@ export interface PiWebComponentStatus {
   installedVersion?: string;
   /** Version of the Pi coding agent library loaded by this component's process; omitted when the component does not report it. */
   piVersion?: string;
+  /** The machine's platform, `termux` for a phone; a machine's own network is what a download here spends. */
+  platform?: "linux" | "darwin" | "win32" | "termux";
   stale: boolean;
   available: boolean;
   installation?: PiWebInstallationInfo;

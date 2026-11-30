@@ -350,6 +350,13 @@ export class SettingsGeneralPanel extends LitElement {
               <small>A new release is installed in the background: no question, no pop-up. PI WEB leaves the session daemon and its sessions running; it keeps the old version until you restart it. It needs an npm install or the update command below, which is run with <code>PI_WEB_AUTO_UPDATE=1</code> and decides for itself what it restarts. A PI WEB that runs on a phone (Termux) waits for Wi-Fi.</small>
             </span>
           </label>
+          <label class="auto-update">
+            <input type="checkbox" .checked=${config.config.autoUpdatePackages === true} ?disabled=${this.machineLoading || this.saving} @change=${(event: Event) => { void this.saveMachineAutoUpdate(event, "autoUpdatePackages"); }} />
+            <span>
+              <strong>Update pi packages in the background</strong>
+              <small>Extensions are installed in the background when a newer version is known, and the previous versions are put back if an update fails (three tries, then you are told). Separate from PI WEB above: an extension runs in every session of this account. A new version applies from the next session.</small>
+            </span>
+          </label>
           <form class="config-form" @submit=${(event: Event) => { void this.saveMachineUpdateCommand(event); }}>
             <label class="field">
               <span class="field-heading"><span>Update command</span></span>
@@ -375,13 +382,13 @@ export class SettingsGeneralPanel extends LitElement {
     }
   }
 
-  private async saveMachineAutoUpdate(event: Event): Promise<void> {
+  private async saveMachineAutoUpdate(event: Event, key: "autoUpdate" | "autoUpdatePackages" = "autoUpdate"): Promise<void> {
     const box = event.target;
     if (!(box instanceof HTMLInputElement)) return;
     this.updateCommandError = "";
     this.draftsKeptOverSave = { updateCommand: this.updateCommandDraft, machine: this.machineDraft, logging: this.loggingDraft };
     try {
-      await this.onSaveMachineUpdateCommand?.({ autoUpdate: box.checked });
+      await this.onSaveMachineUpdateCommand?.({ [key]: box.checked });
     } catch (error) {
       this.draftsKeptOverSave = undefined;
       box.checked = !box.checked;

@@ -119,6 +119,7 @@ export function getPiWebRuntimeComponent(component: PiWebServiceComponent, capab
     label: component === "web" ? "Web/UI" : "Session daemon",
     runtimeVersion: runtimePackageInfo?.version ?? DEFAULT_VERSION,
     piVersion: PI_CODING_AGENT_VERSION,
+    platform: platformOf(),
     available: true,
     capabilities: [...capabilities],
     ...(deprecatedAgentInputs.length === 0 ? {} : { deprecatedAgentInputs }),
@@ -181,6 +182,7 @@ export async function getPiWebComponentStatus(component: PiWebServiceComponent, 
     runtimeVersion,
     ...(installedVersion === undefined ? {} : { installedVersion }),
     piVersion: PI_CODING_AGENT_VERSION,
+    platform: platformOf(),
     stale: isInstalledVersionNewer(installedVersion, runtimeVersion),
     available: true,
     installation,
@@ -475,6 +477,11 @@ function unavailableSessiond(error: string): PiWebComponentStatus {
     available: false,
     error,
   };
+}
+
+function platformOf(): "linux" | "darwin" | "win32" | "termux" {
+  if (nativeServiceBackendKind(process.platform, process.env) === "termux") return "termux";
+  return process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux";
 }
 
 async function getLatestReleaseStatus(currentVersion: string, force: boolean): Promise<PiWebReleaseStatus> {

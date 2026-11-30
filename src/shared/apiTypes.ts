@@ -261,6 +261,12 @@ export interface PiWebConfigValues {
    * daemon, until the reader restarts it.
    */
   autoUpdate?: boolean;
+  /**
+   * Update this machine's pi packages (extensions) in the background too, when a newer version is
+   * known. Off unless set, and separate from `autoUpdate`: an extension can break a session, so the
+   * two are switched on apart.
+   */
+  autoUpdatePackages?: boolean;
   /** Tiles per row in the Navigate lists, per layout; see PiWebListTilesConfig. */
   listTiles?: PiWebListTilesConfig;
   /**
@@ -1624,6 +1630,8 @@ export interface PiWebRuntimeComponent {
   runtimeVersion?: string;
   /** Version of the Pi coding agent library loaded by this component's process; omitted when the component does not report it. */
   piVersion?: string;
+  /** The machine's platform, `termux` for a phone: a download here spends that machine's network, not the reader's. */
+  platform?: "linux" | "darwin" | "win32" | "termux";
   available: boolean;
   capabilities: PiWebCapability[];
   /** Present only for a session daemon that supports active-profile reporting. */

@@ -292,19 +292,20 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
         ],
         actions: piWeb,
       },
-      {
+      /** Only a phone has mobile data to spare: on a desktop the choice can never change anything. */
+      ...(status.components.web.platform !== "termux" ? [] : [{
         id: "downloads",
         heading: "Downloads",
         rows: [{
           id: "mobile-data",
           title: "On mobile data",
           value: MOBILE_DATA_LABEL[actions.mobileData],
-          detail: actions.metered ? `This device is on mobile data. ${MOBILE_DATA_WORDS[actions.mobileData]}` : MOBILE_DATA_WORDS[actions.mobileData],
+          detail: actions.metered ? `This phone is on mobile data. ${MOBILE_DATA_WORDS[actions.mobileData]}` : MOBILE_DATA_WORDS[actions.mobileData],
         }],
         actions: actions.setMobileData === undefined ? [] : CHOICE_ORDER
           .filter((choice) => choice !== actions.mobileData)
           .map((choice) => ({ id: `mobile-${choice}`, label: MOBILE_DATA_LABEL[choice], run: () => { actions.setMobileData?.(choice); } })),
-      },
+      }]),
       {
         id: "services",
         heading: "Services",
