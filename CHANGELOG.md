@@ -1,5 +1,12 @@
 # @gang-of-beads/pi-web
 
+## 2.202611.16
+
+### Patch Changes
+
+- The version strip drew "PI WEB is installed, but this server still runs ." with both versions empty whenever the **session daemon** was one build behind, because it read a daemon restart out of the version answer as a web restart. Restarts now come from the machine's state, which carries both versions and knows whether a daemon restart is needed at all; a daemon the web build does not need no longer raises a strip (owner's D2).
+- When a process and the page are both behind, one key now restarts everything and loads the page, beside a second key that only loads the page.
+
 ## 2.202611.15
 
 ### Patch Changes
