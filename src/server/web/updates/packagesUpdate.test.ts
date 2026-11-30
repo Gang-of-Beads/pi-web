@@ -64,7 +64,7 @@ describe("the background pi package update", () => {
       },
     });
     await w.updater.check();
-    expect(JSON.parse(await readFile(join(w.agentDir, "npm", "package.json"), "utf8")).version).toBe("1.0.0");
+    expect((JSON.parse(await readFile(join(w.agentDir, "npm", "package.json"), "utf8")) as { version: string }).version).toBe("1.0.0");
     expect(w.reinstalls).toHaveLength(1);
     expect((await readPackagesUpdate(w.files.record))?.failed).toBeUndefined();
   });
@@ -73,7 +73,6 @@ describe("the background pi package update", () => {
     const w = await world({ update: () => Promise.reject(new Error("npm ERR! 404")) });
     for (let attempt = 0; attempt < PACKAGES_UPDATE_ATTEMPTS; attempt += 1) {
       await writeFile(w.files.record, JSON.stringify({ pairs: ["npm:pi-tool@2.0.0"], at: new Date(NOW - 3 * 24 * 60 * 60 * 1000).toISOString(), attempts: attempt }));
-      await writeFile(join(w.files.record, "..", "packages-update-backup", "package.json").toString(), "unused").catch(() => undefined);
       await w.updater.check();
     }
     const record = await readPackagesUpdate(w.files.record);
