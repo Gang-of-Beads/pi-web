@@ -8,7 +8,8 @@ import type { BoardAnswer } from "../sync/sessionBoard";
 import { switcherInitialFocus, touchPrimaryPointer } from "../keyboardDismissal";
 import { customElement, property, state } from "lit/decorators.js";
 import type { Machine, Project, SessionInfo, Workspace } from "../api";
-import { quickSwitcherFilterSessions, quickSwitcherModel, quickSwitcherSessionSubtitle, quickSwitcherWorkspaces, type QuickSwitcherFilter, type QuickSwitcherGroup } from "../quickSwitcher";
+import { quickSwitcherFilterSessions, quickSwitcherModel, quickSwitcherProjectName, quickSwitcherSessionSubtitle, quickSwitcherWorkspaces, type QuickSwitcherFilter, type QuickSwitcherGroup, type QuickSwitcherModel } from "../quickSwitcher";
+import { heldQuickOpenOrder, movedQuickOpenKey, quickOpenPreselect, quickOpenRowKey, rankQuickOpen, type QuickOpenRow, type QuickOpenScope, type RecentOpen } from "../quickOpen";
 import { LongPressTracker } from "../longPress";
 import { renderSessionRowIndicator, sessionRowIndicator } from "./sessionRowIndicator";
 import type { SessionStateBadgeKind } from "./activityBadge";
@@ -78,6 +79,56 @@ export class QuickSwitcher extends LitElement {
     // A filter chosen on one machine's tab must not judge another machine's
     // rows: a leftover workspace path renders a false "No sessions yet."
     if (changed.has("browseMachineId") && changed.get("browseMachineId") !== undefined) this.filter = {};
+    this.list = this.ranked() ? this.rankedList() : this.groupedList();
+    this.placeCursor();
+  }
+
+  /** Whether the list is the ranked one: every machine, or a query on this one. */
+  private ranked(): boolean {
+    return this.scope === "all" || this.query.trim() !== "";
+  }
+
+  private rankedList(): SwitcherList {
+    const rows = rankQuickOpen(this.scope === "all" ? this.everywhere : this.machineRows(), this.query, this.recent);
+    const signature = `${this.scope}\u0000${this.query.trim().toLowerCase()}`;
+    const keys = heldQuickOpenOrder(this.heldRanked?.signature === signature ? this.heldRanked.keys : undefined, rows.map(quickOpenRowKey));
+    this.heldRanked = { signature, keys };
+    const byKey = new Map(rows.map((row) => [quickOpenRowKey(row), row]));
+    const drawn = keys.flatMap((key) => { const row = byKey.get(key); return row === undefined ? [] : [row]; });
+    return { kind: "ranked", rows: drawn, keys: drawn.map(quickOpenRowKey) };
+  }
+
+  /** This machine's sessions as ranked rows, inside the path's project and folder. */
+  private machineRows(): QuickOpenRow[] {
+    const machineName = this.machines.find((machine) => machine.id === this.rowsMachineId)?.name ?? "";
+    return quickSwitcherFilterSessions(this.sessions, this.filter, this.workspaces).map((session) => {
+      const project = quickSwitcherProjectName(this.workspaces.find((workspace) => workspace.path === session.cwd), this.projects);
+      return { machineId: this.rowsMachineId, machineName, session, ...(project === undefined ? {} : { project }) };
+    });
+  }
+
+  private groupedList(): SwitcherList {
+    this.heldRanked = undefined;
+    const model = this.model();
+    const held = this.rowOrder.order(model.groups.flatMap((group) => group.sessions), Date.now());
+    const open = new Set(model.groups.filter((group) => !this.folds.isFolded(group.id, group.foldedByDefault === true)).flatMap((group) => group.sessions));
+    const keys = held.filter((session) => open.has(session) && sessionRowKind(session) !== "folder-gone").map((session) => this.rowKey(session));
+    return { kind: "groups", model, held, keys };
+  }
+
+  /**
+   * The keyboard starts on the session most likely wanted (owner, 2026-11-30): the one opened before
+   * this one, or the best match. It stays on its row while rows arrive, and is placed again for a new
+   * query or scope, or when its row is gone.
+   */
+  private placeCursor(): void {
+    const signature = `${this.scope}\u0000${this.query.trim().toLowerCase()}`;
+    const keys = this.list.keys;
+    if (this.cursorFor === signature && this.cursorKey !== undefined && keys.includes(this.cursorKey)) return;
+    const next = quickOpenPreselect(keys, this.query, this.recent, this.currentSessionKey);
+    this.cursorMoved = this.cursorMoved || next !== this.cursorKey;
+    this.cursorKey = next;
+    if (next !== undefined) this.cursorFor = signature;
   }
   /** Four-state session badge per session, computed upstream. */
   @property({ attribute: false }) sessionStates: ReadonlyMap<string, SessionStateBadgeKind> = new Map();
@@ -98,6 +149,19 @@ export class QuickSwitcher extends LitElement {
   @property({ attribute: false }) onRenameSession?: (session: SessionInfo, name: string) => void | Promise<void>;
   /** Continues a session whose folder is gone in another folder, as Navigate's row menu does. */
   @property({ attribute: false }) onContinueElsewhere?: (session: SessionInfo) => void;
+  /** Which machines the list searches: the reader's toggle, kept by the app (owner, 2026-11-30). */
+  @property({ attribute: false }) scope: QuickOpenScope = "machine";
+  @property({ attribute: false }) onScopeChange?: (scope: QuickOpenScope) => void;
+  /** Every machine's sessions this browser knows, for the all-machines scope. */
+  @property({ attribute: false }) everywhere: readonly QuickOpenRow[] = [];
+  /** The machines whose sessions have not all answered yet, by name. */
+  @property({ attribute: false }) unanswered: readonly string[] = [];
+  /** The sessions this browser opened, newest first. */
+  @property({ attribute: false }) recent: readonly RecentOpen[] = [];
+  /** The session on screen, as a machine session key; the keyboard does not start on it. */
+  @property({ attribute: false }) currentSessionKey: string | undefined;
+  /** Opens a session of any machine. */
+  @property({ attribute: false }) onOpenRow?: (session: SessionInfo, machineId: string) => void;
 
   @state() private query = "";
   @state() private filter: QuickSwitcherFilter = {};
@@ -106,6 +170,15 @@ export class QuickSwitcher extends LitElement {
   /** Which breadcrumb level has its options open, if any. */
   @state() private openLevel: BreadcrumbLevel | undefined;
   @state() private renamingSessionId: string | undefined;
+  /** The row the keyboard is on, VS Code's active item: Enter opens it. */
+  @state() private cursorKey: string | undefined;
+  /** The query and scope the cursor was placed for; another one places it again. */
+  private cursorFor: string | undefined;
+  /** The ranked list's order while one query stands; see `heldQuickOpenOrder`. */
+  private heldRanked: { readonly signature: string; readonly keys: readonly string[] } | undefined;
+  /** The list as this update draws it, so the keyboard acts on the rows the eye sees. */
+  private list: SwitcherList = { kind: "ranked", keys: [], rows: [] };
+  private cursorMoved = false;
   private renameDraft = "";
   private heldSession: SessionInfo | undefined;
   /** The row a touch or pen press began on: a hold opens that row's menu at it, not at the first row's ⋯ (review of the folder-gone lists, round 3, P3). A mouse holds nothing, as on Navigate: its slow click opens the row (round 4, P3), and its press spends a touch hold's suppression no click spent, which swallowed its click (round 8, P3). A click the browser sends without a press - Space, a screen reader - neither acts on nor spends a hold's suppression, so it still opens the row and leaves the spend to the next real press (round 9, P3). */
@@ -117,7 +190,7 @@ export class QuickSwitcher extends LitElement {
   });
 
   override render() {
-    const model = this.model();
+    const list = this.list;
     const workspaces = quickSwitcherWorkspaces(this.workspaces, this.query);
     const otherWorkspaces = workspaces.filter((workspace) => workspace.id !== this.selectedWorkspace?.id);
 
@@ -141,15 +214,24 @@ export class QuickSwitcher extends LitElement {
             .value=${this.query}
             @input=${(event: Event) => { this.onQueryInput(event); }}
           >
+          ${this.onScopeChange === undefined ? nothing : html`<button
+            type="button"
+            class="scope-key"
+            aria-pressed=${this.scope === "all" ? "true" : "false"}
+            title=${this.scope === "all" ? "Searching every machine; press to search only this one" : "Searching this machine; press to search every machine"}
+            @click=${() => { this.onScopeChange?.(this.scope === "all" ? "machine" : "all"); }}
+          >All machines</button>`}
           <button class="bar-key" title="Close" aria-label="Close" @click=${() => this.onClose?.()}>${renderCrossIcon()}</button>
         </header>
-        ${this.renderBreadcrumb()}
+        ${this.scope === "all" ? nothing : this.renderBreadcrumb()}
         <div class="body">
           ${this.renderCreateRow()}
-          ${this.renderGroups(model.groups)}
-          ${this.renderScopeNotice()}
-          ${this.renderEmptyMeaning(model.matchCount)}
-          ${otherWorkspaces.length === 0 ? null : html`
+          ${list.kind === "ranked" ? this.renderRanked(list.rows) : html`
+            ${this.renderGroups(list.model.groups, list.held)}
+            ${this.renderScopeNotice()}
+            ${this.renderEmptyMeaning(list.model.matchCount)}
+          `}
+          ${this.scope === "all" || otherWorkspaces.length === 0 ? null : html`
             <h3>Workspaces</h3>
             <div class="rows">
               ${otherWorkspaces.map((workspace) => html`
@@ -186,6 +268,10 @@ export class QuickSwitcher extends LitElement {
    * walking the DOM, and choosing one dropped focus to the sheet.
    */
   protected override updated(changed: Map<string, unknown>): void {
+    if (this.cursorMoved) {
+      this.cursorMoved = false;
+      this.renderRoot.querySelector(".row.cursor")?.scrollIntoView({ block: "nearest" });
+    }
     if (!changed.has("openLevel")) return;
     const root = this.shadowRoot;
     if (root === null) return;
@@ -333,9 +419,45 @@ export class QuickSwitcher extends LitElement {
 
 
   /** The sheet's sections over one held order of all their rows; see `heldRowOrder`. */
-  private renderGroups(groups: readonly QuickSwitcherGroup[]) {
-    const held = this.rowOrder.order(groups.flatMap((group) => group.sessions), Date.now());
+  private renderGroups(groups: readonly QuickSwitcherGroup[], held: readonly SessionInfo[]) {
     return groups.map((group) => this.renderGroup(group, held));
+  }
+
+  /** The ranked list: one column in rank order, so the keyboard's down is the eye's down. */
+  private renderRanked(rows: readonly QuickOpenRow[]) {
+    return html`
+      ${rows.length === 0 ? nothing : html`<div class="rows ranked">${rows.map((row) => this.renderRankedRow(row))}</div>`}
+      ${this.renderRankedMeaning(rows.length)}
+    `;
+  }
+
+  /** A row of the machine these props describe keeps its menu and marks; another machine's row only opens. */
+  private renderRankedRow(row: QuickOpenRow) {
+    const place = this.scope === "all" ? row.machineName : undefined;
+    if (row.machineId === this.rowsMachineId) return this.renderSessionRow(row.session, place);
+    const key = quickOpenRowKey(row);
+    const opening = isOpeningKey(this.opening, key);
+    return html`
+      <div class="row-wrap">
+        <button
+          class=${`row session-row${key === this.cursorKey ? " cursor" : ""}${opening ? " opening" : ""}${ROW_KIND_CLASS[sessionRowKind(row.session)]}`}
+          aria-busy=${opening ? "true" : "false"}
+          @click=${() => { this.onOpenRow?.(row.session, row.machineId); }}
+        >
+          <span class="row-title" dir="auto">${sessionLabel(row.session)}</span>
+          <span class="row-subtitle">${renderOpeningWords(this.opening, key) ?? rankedSubtitle(row)}</span>
+          ${opening ? html`<span class="row-state">${renderOpeningSpinner()}</span>` : nothing}
+        </button>
+      </div>
+    `;
+  }
+
+  /** What an empty ranked list means: no match, or machines still being read. */
+  private renderRankedMeaning(count: number) {
+    const reading = this.scope === "all" && this.unanswered.length > 0 ? html`<p class="scope-notice" role="status">Not answered yet: ${this.unanswered.join(", ")}</p>` : nothing;
+    if (count > 0) return reading;
+    const words = this.query.trim() === "" ? "No sessions yet." : `No session matches “${this.query.trim()}”.`;
+    return html`${this.unanswered.length > 0 && this.scope === "all" ? nothing : html`<p class="empty" role="status"><span>${words}</span></p>`}${reading}`;
   }
 
   /** The finger lifted: the order still holds for a moment, then takes the live one. */
@@ -345,7 +467,7 @@ export class QuickSwitcher extends LitElement {
     this.holdRecheck = setTimeout(() => { this.holdRecheck = undefined; this.requestUpdate(); }, holdMs);
   }
 
-  private renderSessionRow(session: SessionInfo) {
+  private renderSessionRow(session: SessionInfo, place?: string) {
     if (this.renamingSessionId === session.id) return this.renderRenameRow(session);
     const selected = this.selectedSession?.id === session.id;
     const unread = this.unreadSessionIds.has(session.id);
@@ -361,7 +483,7 @@ export class QuickSwitcher extends LitElement {
     return html`
       <div class="row-wrap">
         <button
-          class=${`row session-row ${selected ? "selected" : ""} ${unread ? "unread" : ""} ${isOpeningKey(this.opening, this.rowKey(session)) ? "opening" : ""}${ROW_KIND_CLASS[kind]}`}
+          class=${`row session-row ${selected ? "selected" : ""} ${unread ? "unread" : ""} ${isOpeningKey(this.opening, this.rowKey(session)) ? "opening" : ""}${this.rowKey(session) === this.cursorKey ? " cursor" : ""}${ROW_KIND_CLASS[kind]}`}
           aria-current=${selected ? "true" : nothing}
           aria-busy=${isOpeningKey(this.opening, this.rowKey(session)) ? "true" : "false"}
           aria-haspopup=${ROW_TAP[kind] === "menu" ? "menu" : nothing}
@@ -375,7 +497,7 @@ export class QuickSwitcher extends LitElement {
           @pointercancel=${() => { this.longPress.cancel(); }}
         >
           <span class="row-title" dir="auto">${pinned ? html`<span class="pin-mark" title="Pinned" aria-label="Pinned">${renderPinIcon()}</span> ` : nothing}${sessionLabel(session)}</span>
-          <span class="row-subtitle">${renderOpeningWords(this.opening, this.rowKey(session)) ?? quickSwitcherSessionSubtitle(session, this.workspaces, this.projects)}</span>
+          <span class="row-subtitle">${renderOpeningWords(this.opening, this.rowKey(session)) ?? withPlace(place, quickSwitcherSessionSubtitle(session, this.workspaces, this.projects))}</span>
           ${isOpeningKey(this.opening, this.rowKey(session)) ? html`<span class="row-state">${renderOpeningSpinner()}</span>` : interrupted ? html`<span class="row-flag interrupted" title="A restart interrupted this run" aria-label="A restart interrupted this run"></span>` : html`<span class="row-state">${renderSessionRowIndicator(sessionRowIndicator(stateKind, unread))}</span>`}
         </button>
         <button
@@ -479,18 +601,41 @@ export class QuickSwitcher extends LitElement {
     await this.onRenameSession?.(session, name);
   }
 
-  // Escape is owned by the modal surface. Enter on the search field opens the
-  // single remaining match, which is what makes "type two letters, hit go" work
-  // on a phone keyboard without reaching for the list.
+  /**
+   * Escape is owned by the modal surface. Up and down move the keyboard's row, as in VS Code's
+   * quick open, and Enter opens it: "type two letters, hit go" works on a phone keyboard too. A
+   * rename, a menu or the path's options keep their own keys.
+   */
   private handleKeyDown(event: KeyboardEvent): void {
-    if (event.key !== "Enter" || keyBelongsToInputMethod(event) || keyboardEventOriginatesFromNativeActivationControl(event)) return;
-    const first = this.model().groups
-      .filter((group) => !this.folds.isFolded(group.id, group.foldedByDefault === true))
-      .flatMap((group) => group.sessions)
-      .find((session) => sessionRowKind(session) !== "folder-gone");
-    if (first === undefined) return;
+    if (keyBelongsToInputMethod(event) || this.renamingSessionId !== undefined || this.openMenuSessionId !== undefined || this.openLevel !== undefined) return;
+    const step = ARROW_STEP[event.key];
+    if (step !== undefined) {
+      const next = movedQuickOpenKey(this.list.keys, this.cursorKey, step);
+      if (next === undefined) return;
+      event.preventDefault();
+      this.cursorMoved = next !== this.cursorKey;
+      this.cursorKey = next;
+      return;
+    }
+    if (event.key !== "Enter" || keyboardEventOriginatesFromNativeActivationControl(event)) return;
+    const key = this.cursorKey;
+    if (key === undefined) return;
     event.preventDefault();
-    this.openSession(first);
+    this.openKey(key);
+  }
+
+  /** Opens the row the keyboard is on, wherever it lives. */
+  private openKey(key: string): void {
+    const list = this.list;
+    if (list.kind === "groups") {
+      const session = list.held.find((candidate) => this.rowKey(candidate) === key);
+      if (session !== undefined) this.openSession(session);
+      return;
+    }
+    const row = list.rows.find((candidate) => quickOpenRowKey(candidate) === key);
+    if (row === undefined) return;
+    if (row.machineId === this.rowsMachineId) this.openSession(row.session);
+    else this.onOpenRow?.(row.session, row.machineId);
   }
 
   /**
@@ -563,6 +708,11 @@ export class QuickSwitcher extends LitElement {
 
   static override styles = [interactiveSurfaceStyles, sessionStateBadgeStyles, openingMarkStyles, css`${unsafeCSS(disclosureIconStyle)}`, css`${unsafeCSS(uiIconStyle)}
     .session-row.opening { border-color: var(--pi-accent); background: var(--pi-selection-bg); }
+    .row.cursor { outline: var(--pi-focus-ring-width) solid var(--pi-accent); outline-offset: calc(-1 * var(--pi-focus-ring-width)); }
+    .rows.ranked { grid-template-columns: minmax(0, 1fr); }
+    .scope-key { box-sizing: border-box; min-height: var(--pi-control-height-comfort); padding: 0 var(--pi-space-4); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: transparent; color: var(--pi-muted); font: inherit; font-size: var(--pi-text-sm); white-space: nowrap; cursor: pointer; }
+    .scope-key[aria-pressed="true"] { border-color: var(--pi-accent-border); background: var(--pi-selection-bg); color: var(--pi-text-bright); }
+    @media (pointer: coarse) { .scope-key { min-height: var(--pi-control-height-touch, 44px); } }
     :host { position: fixed; inset: 0; z-index: var(--pi-layer-overlay); color: var(--pi-text); font: var(--pi-text-base) var(--pi-font-ui); line-height: inherit; --qs-menu-size: var(--pi-control-height); }
     @media (pointer: coarse) { :host { --qs-menu-size: var(--pi-control-height-touch, 44px); } }
     modal-surface {
@@ -571,7 +721,12 @@ export class QuickSwitcher extends LitElement {
       --modal-surface-width: min(560px, 100vw);
       --modal-surface-max-height: min(88dvh, 760px);
     }
-    header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--pi-space-4); align-items: center; box-sizing: border-box; min-height: var(--pi-panel-header-height); padding: var(--pi-space-2) var(--pi-bar-inset); border-bottom: 1px solid var(--pi-border); }
+    /* Off a touch screen it hangs from the top, as VS Code's quick open does: rows arriving from
+       other machines grow it downwards, and the search box stays where the reader is typing. */
+    @media not (pointer: coarse) {
+      modal-surface { --modal-surface-place-items: start center; --modal-surface-backdrop-padding: 12dvh 0 0; --modal-surface-max-height: min(76dvh, 760px); }
+    }
+    header { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: auto; gap: var(--pi-space-4); align-items: center; box-sizing: border-box; min-height: var(--pi-panel-header-height); padding: var(--pi-space-2) var(--pi-bar-inset); border-bottom: 1px solid var(--pi-border); }
     input { box-sizing: border-box; min-width: 0; height: var(--pi-control-height-comfort); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-lg); background: var(--pi-bg); color: var(--pi-text); padding: 0 var(--pi-space-5); font: var(--pi-control-font-size, var(--pi-text-base)) var(--pi-font-ui); line-height: inherit; }
     input::-webkit-search-cancel-button { display: none; }
     input:focus-visible { outline: var(--pi-focus-ring-width) solid var(--pi-accent); outline-offset: var(--pi-focus-ring-offset-tight); }
@@ -712,6 +867,23 @@ declare global {
 }
 
 /** The class a session row adds for what it is: a row whose folder is gone is drawn muted, as on Navigate. */
+/** The list one update draws: today's sections, or the ranked rows of quick open. */
+type SwitcherList =
+  | { readonly kind: "groups"; readonly keys: readonly string[]; readonly model: QuickSwitcherModel; readonly held: readonly SessionInfo[] }
+  | { readonly kind: "ranked"; readonly keys: readonly string[]; readonly rows: readonly QuickOpenRow[] };
+
+const ARROW_STEP: Readonly<Partial<Record<string, number>>> = { ArrowDown: 1, ArrowUp: -1 };
+
+/** Where a row of another machine lives, then what it holds. */
+function rankedSubtitle(row: QuickOpenRow): string {
+  const messages = `${String(row.session.messageCount)} ${row.session.messageCount === 1 ? "message" : "messages"}`;
+  return [row.machineName, row.project, messages].filter((part) => part !== undefined && part !== "").join(" · ");
+}
+
+function withPlace(place: string | undefined, subtitle: string): string {
+  return place === undefined || place === "" ? subtitle : `${place} · ${subtitle}`;
+}
+
 const ROW_KIND_CLASS: Readonly<Record<SessionRowKind, string>> = { live: "", archived: "", "folder-gone": " folder-missing", "project-gone": " folder-missing" };
 
 /** What a tap on a session row does, by what the row is. */
