@@ -236,6 +236,23 @@ describe("API parsers", () => {
     })).toThrow("Invalid PI WEB Docker mode");
   });
 
+  it("keeps a pi package row's mark that the machine installs it in the background", () => {
+    const row = { source: "npm:@acme/tools", displayName: "@acme/tools", kind: "npm", installed: "1.0.0", available: "2.0.0", state: "newer", serverPluginProcesses: [] };
+    const parsed = parsePiWebStatusResponse({
+      packageName: "@gang-of-beads/pi-web",
+      generatedAt: "now",
+      components: {
+        web: { component: "web", label: "Web/UI", runtimeVersion: "1.0.0", available: true, stale: false },
+        sessiond: { component: "sessiond", label: "Session daemon", runtimeVersion: "1.0.0", available: true, stale: false },
+      },
+      release: { packageName: "@gang-of-beads/pi-web", updateAvailable: false },
+      commands: {},
+      messages: [],
+      piPackages: { listing: "listed", checking: false, packages: [{ ...row, background: true }, { ...row, source: "npm:@acme/other" }] },
+    });
+    expect(parsed.piPackages?.packages.map((entry) => entry.background === true)).toEqual([true, false]);
+  });
+
   it("parses desired and active PI WEB plugin lifecycle responses", () => {
     const recovery = {
       showSafeStart: "pi-web plugins safe-start show",

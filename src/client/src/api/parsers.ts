@@ -2301,6 +2301,7 @@ function parsePiPackageUpdate(value: unknown): PiPackageUpdate {
     state,
     ...optionalField("error", optionalString(record, "error")),
     serverPluginProcesses: Array.isArray(record["serverPluginProcesses"]) ? record["serverPluginProcesses"].filter(isPiPackageServerProcess) : [],
+    ...(record["background"] === true ? { background: true } : {}),
   };
 }
 
