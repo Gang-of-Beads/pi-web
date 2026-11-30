@@ -14,6 +14,7 @@ import {
   packagesUpdateFile,
   packagesUpdateMessages,
   nextRecord,
+  withBackgroundRows,
   readPackagesUpdate,
   type PackagesUpdateRecord,
 } from "./packagesUpdate.js";
@@ -330,5 +331,13 @@ describe("the load check's answer", () => {
     ["output it cannot read", "Segmentation fault", { kind: "unknown", reason: "the load check printed nothing it could read" }],
   ] as const)("%s", (_name, output, verdict) => {
     expect(probeVerdict(output)).toEqual(verdict);
+  });
+});
+
+describe("the rows the background update installs", () => {
+  it("marks the npm packages with a newer version while it is on, and nothing while it is off", () => {
+    const listing = { listing: "listed" as const, checking: false, packages: [row(), row({ source: "git:github.com/acme/tool", kind: "git" }), row({ source: "npm:@acme/pinned", state: "pinned" })] };
+    expect(withBackgroundRows(listing, true).packages.map((entry) => entry.background === true)).toEqual([true, false, false]);
+    expect(withBackgroundRows(listing, false)).toBe(listing);
   });
 });

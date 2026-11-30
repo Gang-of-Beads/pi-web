@@ -65,6 +65,10 @@ background's alike:
   end shows at once. The page reloads itself once per server version per tab.
 - Pop-up: `available` only, re-reads the status once before showing, and no longer offers a version
   the machine already answered. It starts the update through `POST /api/pi-web/update/apply`.
+- What the background installs is not offered (owner, 2026-11-30): PI WEB's own release then reads
+  `background`, never `available`, and a pi package the background package update takes (an npm
+  package of the user's scope with a newer version, while `autoUpdatePackages` is on) comes marked
+  `background` in the status and is left out of the pop-up. The Updates page still lists it, with its key.
 - Updates page: the state in a row with its reason and the command's last lines; keys per state.
 - Settings → Machines: the state in a word; the fleet Update skips a machine that is updating.
 - The page reloads itself for a new build when nothing is in the way: no turn running in any session

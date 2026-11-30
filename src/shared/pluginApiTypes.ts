@@ -418,6 +418,8 @@ export interface PiPackageUpdate {
   error?: string;
   /** The processes that load a PI WEB server plugin the installed package brings; each needs a restart after an update. */
   serverPluginProcesses: PiPackageServerProcess[];
+  /** The machine installs this newer version by itself (its `autoUpdatePackages`): an offer leaves it to it. */
+  background?: boolean;
 }
 
 /**

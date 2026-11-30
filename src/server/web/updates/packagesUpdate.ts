@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { PiPackageServerProcess, PiPackageUpdate, PiWebStatusMessage } from "../../../shared/apiTypes.js";
+import type { PiPackageServerProcess, PiPackageUpdate, PiPackageUpdates, PiWebStatusMessage } from "../../../shared/apiTypes.js";
 import type { ExtensionLoadCheck } from "./extensionLoadProbe.js";
 
 /**
@@ -92,10 +92,24 @@ export interface PackageCandidate {
   readonly restarts: readonly PiPackageServerProcess[];
 }
 
+/** Whether the background update takes a package: an npm package of the user's scope with a newer version. */
+function takenInBackground(entry: PiPackageUpdate): entry is PiPackageUpdate & { readonly installed: string; readonly available: string } {
+  return entry.kind === "npm" && entry.state === "newer" && entry.installed !== undefined && entry.available !== undefined;
+}
+
 export function packageCandidates(packages: readonly PiPackageUpdate[]): PackageCandidate[] {
-  return packages.flatMap((entry) => entry.kind === "npm" && entry.state === "newer" && entry.installed !== undefined && entry.available !== undefined
+  return packages.flatMap((entry) => takenInBackground(entry)
     ? [{ source: entry.source, installed: entry.installed, available: entry.available, restarts: entry.serverPluginProcesses }]
     : []);
+}
+
+/**
+ * The package rows with the ones the background update will install marked, while it is on, so the
+ * update pop-up leaves them to it (owner, 2026-11-30: what the background installs is not offered).
+ */
+export function withBackgroundRows(listed: PiPackageUpdates, inBackground: boolean): PiPackageUpdates {
+  if (!inBackground) return listed;
+  return { ...listed, packages: listed.packages.map((entry) => takenInBackground(entry) ? { ...entry, background: true } : entry) };
 }
 
 export function candidatePair(candidate: PackageCandidate): string {

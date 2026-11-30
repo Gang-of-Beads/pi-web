@@ -63,8 +63,9 @@ export function updatesOffer(input: {
   if (input.memory.remindAfter !== undefined && input.memory.remindAfter > input.now) return { kind: "none", reason: "reminding-later" };
   const piWeb = input.piWeb.kind === "offer" ? { running: input.piWeb.running, latest: input.piWeb.latest } : undefined;
   const answered = new Set(input.memory.answeredPackages);
+  /** A version the machine installs by itself in the background is not offered (owner, 2026-11-30). */
   const packages = input.memory.packagesEnabled
-    ? (input.piPackages?.packages ?? []).filter((update) => update.state === "newer" && update.available !== undefined && !answered.has(packagePair(update)))
+    ? (input.piPackages?.packages ?? []).filter((update) => update.state === "newer" && update.available !== undefined && update.background !== true && !answered.has(packagePair(update)))
     : [];
   if (piWeb === undefined && packages.length === 0) return { kind: "none", reason: "nothing-new" };
   return { kind: "offer", piWeb, packages };
@@ -189,6 +190,7 @@ function piPackageUpdateFrom(value: unknown): PiPackageUpdateFact | undefined {
     state,
     ...(error === undefined ? {} : { error }),
     serverPluginProcesses: SERVER_PROCESSES.filter((name) => Array.isArray(record["serverPluginProcesses"]) && record["serverPluginProcesses"].includes(name)),
+    ...(record["background"] === true ? { background: true } : {}),
   };
 }
 

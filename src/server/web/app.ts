@@ -61,7 +61,7 @@ import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/sel
 import { trackPackageChanges } from "./updates/packageChanges.js";
 import { createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
 import { clearUpdateRun, readUpdateRun, startUpdateRun } from "./updates/updateRun.js";
-import { createPackagesUpdater, packagesUpdateFile, packagesUpdateMessages, readPackagesUpdate } from "./updates/packagesUpdate.js";
+import { createPackagesUpdater, packagesUpdateFile, packagesUpdateMessages, readPackagesUpdate, withBackgroundRows } from "./updates/packagesUpdate.js";
 import { checkExtensionsLoad } from "./updates/extensionLoadProbe.js";
 import type { PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
 import { currentNativeServiceBackendKind } from "./updates/detachedCommand.js";
@@ -285,6 +285,15 @@ const PACKAGES_FIRST_CHECK_MS = 3 * 60 * 1000;
 
 const FIRST_PACKAGE_CHECK_DELAY_MS = 60_000;
 
+/** The background package update's switch, read each time it is asked: Settings turns it on or off without a restart. */
+function autoUpdatePackagesOn(): boolean {
+  try {
+    return loadPiWebConfig().config.autoUpdatePackages === true;
+  } catch {
+    return false;
+  }
+}
+
 function readPiPackageUpdates(check: PiPackageUpdateCheck, agentDir: string | undefined, force: boolean): Promise<PiPackageUpdates> {
   if (agentDir === undefined) return Promise.resolve({ listing: "no-profile", checking: false, packages: [] });
   return check.status(agentDir, { force });
@@ -428,10 +437,11 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     async ({ force }) => {
       const activeAgentProfile = await agentProfileProvider.getActiveAgentProfile();
       const profile = activeAgentProfile.status === "available" ? activeAgentProfile.profile : undefined;
-      const piPackages = await readPiPackageUpdates(piPackageUpdates, profile?.dir, force).catch((error: unknown) => {
+      const listed = await readPiPackageUpdates(piPackageUpdates, profile?.dir, force).catch((error: unknown) => {
         app.log.warn({ err: error }, "Could not read this machine's pi packages for the update check");
         return undefined;
       });
+      const piPackages = listed === undefined ? undefined : withBackgroundRows(listed, deps.autoUpdate === true && autoUpdatePackagesOn());
       const updateRun = await readUpdateRun();
       return getPiWebStatus(sessionDaemon, {
         forceReleaseCheck: force,
@@ -469,7 +479,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   const packagesUpdating = (): boolean => packageChanges.busy() || backgroundPackagesBusy();
   if (deps.autoUpdate === true) {
     const packagesUpdater = createPackagesUpdater({
-      enabled: () => { try { return loadPiWebConfig().config.autoUpdatePackages === true; } catch { return false; } },
+      enabled: autoUpdatePackagesOn,
       /** A PI WEB update under way restarts this process, which would cut an install off in the middle. */
       blocked: async () => (await piWebStatusCache.get()).update?.kind === "updating",
       unmetered: () => unmeteredNetwork(currentNativeServiceBackendKind()),
