@@ -665,7 +665,7 @@ export class AppNavigatePage extends LitElement {
                 ${view.choiceSections === undefined
                   ? repeat(choices, choiceRowKey, (choice) => this.renderChoice(choice))
                   : repeat(view.choiceSections, (section) => section.id, (section) => this.renderChoiceSection(section))}
-                ${this.renderChoicesStatus(choices)}
+                ${this.renderChoicesStatus(choices, this.shownChoices(view))}
               `}
         </div>
         <undo-bar .view=${this.undoBar} .onUndo=${this.onUndo} .onPause=${this.onUndoPause} .onResume=${this.onUndoResume}></undo-bar>
@@ -675,20 +675,27 @@ export class AppNavigatePage extends LitElement {
 
 
   /**
-   * Under the choices: nothing while they load, unless a server said why they cannot; a query that
-   * matches nothing says so (the place the reader stands stays listed), and so does an empty list,
-   * both only once the choices answered: a list still loading has nothing to claim yet.
+   * Under the choices: a query that matches none of the rows on show says so (the place the reader
+   * stands stays listed); an empty list says so once the choices answered; while they load there is
+   * nothing to claim, unless a server said why they cannot. A list with rows on screen has answered,
+   * whatever else is still loading.
    */
-  private renderChoicesStatus(choices: readonly NavigateChoice[]) {
-    if (this.loadingChoices) {
-      return this.projectsProblem === undefined || this.pathProjectId !== undefined ? nothing : html`<p class="empty problem" role="status">${this.projectsProblem}</p>`;
-    }
+  private renderChoicesStatus(choices: readonly NavigateChoice[], shown: readonly NavigateChoice[]) {
     const query = this.query.trim();
-    if (query !== "" && !choices.some((choice) => choiceMatchesQuery(choice, query))) {
+    const answered = !this.loadingChoices || choices.length > 0;
+    if (query !== "" && answered && !shown.some((choice) => choiceMatchesQuery(choice, query))) {
       return html`<p class="empty" role="status">${choices.length === 0 ? `Nothing matches “${query}”.` : `Nothing else matches “${query}”.`}</p>`;
     }
     if (choices.length > 0) return nothing;
+    if (this.loadingChoices) {
+      return this.projectsProblem === undefined || this.pathProjectId !== undefined ? nothing : html`<p class="empty problem" role="status">${this.projectsProblem}</p>`;
+    }
     return html`<p class="empty" role="status">Nothing to choose at this level.</p>`;
+  }
+
+  /** The choices on show: a folded section's are not, so neither Enter nor the status line counts them. */
+  private shownChoices(view: NavigateView): readonly NavigateChoice[] {
+    return view.choiceSections?.filter((section) => !this.sectionFolded(section)).flatMap((section) => section.choices) ?? view.choices;
   }
 
   /** The page's own header while browsing: the path, the kinds, the scope switch, and the list's search and create keys. */
@@ -805,8 +812,7 @@ export class AppNavigatePage extends LitElement {
       return row === undefined ? undefined : () => { this.tapSessionRow(row, null); };
     }
     const query = this.query.trim();
-    const shown = view.choiceSections?.filter((section) => !this.sectionFolded(section)).flatMap((section) => section.choices) ?? view.choices;
-    const matched = shown.filter((choice) => choiceMatchesQuery(choice, query));
+    const matched = this.shownChoices(view).filter((choice) => choiceMatchesQuery(choice, query));
     const choice = matched.length === 1 ? matched[0] : undefined;
     return choice === undefined ? undefined : () => { this.openChoice(choice); };
   }
