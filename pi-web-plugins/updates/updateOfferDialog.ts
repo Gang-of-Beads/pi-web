@@ -2,7 +2,7 @@ import { html, nothing, render } from "lit";
 import type { HtmlTemplateTag, PluginHostUi } from "@gang-of-beads/pi-web/plugin-api";
 import { packageNaming, packageRestartNotes, packageVersions } from "./piPackageRows.js";
 import type { PackageUpdateOutcome, PiPackageUpdater } from "./piPackageUpdater.js";
-import { offerAnswerWrites, REMIND_DELAY_ORDER, REMIND_DELAYS, type OfferAnswerWrites, type PiPackageUpdateFact, type UpdatesOfferAnswer, type UpdatesOfferLines } from "./updatesOffer.js";
+import { offerAnswerWrites, type OfferAnswerWrites, type PiPackageUpdateFact, type UpdatesOfferAnswer, type UpdatesOfferLines } from "./updatesOffer.js";
 
 /**
  * The "Updates on <machine>" pop-up: PI WEB's own update and the pi package updates in one
@@ -11,11 +11,11 @@ import { offerAnswerWrites, REMIND_DELAY_ORDER, REMIND_DELAYS, type OfferAnswerW
  * It used to be a PI WEB offer alone, arriving inside whichever session was open, once per session.
  * It is now one dialog over the shell's modal layer, wherever the reader is, and the machine
  * remembers the answer (its web server, `src/server/web/updates/updateOffer.ts`). Each line has its own Update and the dialog has
- * Update all; how the reader leaves it - the close key, "Remind me in" one of three delays, "Don't
- * remind me about these versions" - is recorded through `OFFER_ANSWER_RECORDS`.
+ * Update all; how the reader leaves it - "Not now" or the close key (asks again tomorrow), "Skip
+ * these versions" - is recorded through `OFFER_ANSWER_RECORDS` (owner, 2026-12-01).
  *
  * The look is the Updates page in small (owner, 2026-10-21, option C): a header with the close
- * key, a "PI WEB" group and a "Pi packages" group of rows, each row ending in its key or, once the
+ * key, a "PI WEB" group and an "Extensions" group of rows, each row ending in its key or, once the
  * key was pressed, its result; the footer acts first and leaves second.
  *
  * The dialog redraws its own content as package updates progress: the host draws a plugin
@@ -54,10 +54,9 @@ const OFFER_STYLES = `
   .pi-update-offer .more { padding: var(--pi-space-4) var(--pi-space-5); color: var(--pi-dim); font-size: var(--pi-text-xs); }
   .pi-update-offer .notes { display: grid; gap: var(--pi-space-2); padding: var(--pi-space-4) var(--pi-space-5); background: var(--pi-surface-canvas); color: var(--pi-muted); font-size: var(--pi-text-xs); }
   .pi-update-offer > footer { display: grid; gap: var(--pi-space-4); padding: var(--pi-space-5) var(--pi-space-6) var(--pi-space-6); border-top: 1px solid var(--pi-border); }
-  .pi-update-offer .later { display: grid; grid-template-columns: auto 1fr 1fr 1fr; align-items: center; gap: var(--pi-space-3); }
+  .pi-update-offer .later { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: var(--pi-space-3); }
   .pi-update-offer .automatic { display: flex; align-items: center; gap: var(--pi-space-4); min-height: var(--pi-control-height); color: var(--pi-muted); font-size: var(--pi-text-sm); }
   .pi-update-offer > footer > .why { color: var(--pi-danger); font-size: var(--pi-text-xs); }
-  .pi-update-offer .later > span { margin-inline-end: var(--pi-space-2); color: var(--pi-muted); font-size: var(--pi-text-xs); }
   .pi-update-notice { display: grid; gap: var(--pi-space-5); padding: var(--pi-space-6); color: var(--pi-text); }
   .pi-update-notice p { margin: 0; color: var(--pi-muted); }
   .pi-update-notice p.error { color: var(--pi-danger); overflow-wrap: anywhere; }
@@ -92,9 +91,10 @@ function shownPackageLines(packages: readonly PiPackageUpdateFact[], updater: Pi
   });
 }
 
-/** What the PI WEB line offers: its Update (confirm, then the page runs it in a terminal), or the Updates page. */
+/** What the PI WEB line offers: its Update (confirm, then the machine runs it), its command to copy where it is installed by hand, or the Updates page. */
 export type PiWebLineAction =
   | { readonly kind: "update"; readonly run: (closeDialog: () => void) => Promise<void> }
+  | { readonly kind: "copy"; readonly command: string; readonly run: () => void }
   | { readonly kind: "open-updates"; readonly run: (closeDialog: () => void) => void };
 
 export interface UpdatesOfferDialogPorts {
@@ -109,19 +109,24 @@ export interface UpdatesOfferDialogPorts {
   readonly record: (writes: OfferAnswerWrites) => Promise<void>;
   readonly notify: (message: string, kind: "info" | "error") => void;
   readonly now: () => number;
-  /** Turns the machine's automatic update on or off; absent where it is not offered (already on, or no unattended update there). */
-  readonly setAutoUpdate?: ((enabled: boolean) => Promise<unknown>) | undefined;
+  /**
+   * Turns the listed subjects to Auto ("Install new versions automatically"); absent where nothing
+   * listed can be installed automatically, and the checkbox is then left out.
+   */
+  readonly installAutomatically?: (() => Promise<unknown>) | undefined;
 }
 
 const PI_WEB_LINE_SAYS = "Runs on the machine and restarts its web process; the Updates page follows it to the end.";
 
 /**
- * What the PI WEB line says about the services: with an Update key, that the update restarts them
- * (the update is this PI WEB's own, so it restarts what runs it); without one, where the services
- * offer no restart, the Updates page's note; else nothing, since the key only opens the page.
+ * What the PI WEB line says under its version: with an Update key, that the update restarts the web
+ * process; installed by hand, the command to run on the machine; else, where the services offer no
+ * restart, the Updates page's note.
  */
 function piWebLineSays(restartNote: string | undefined, action: PiWebLineAction | undefined): string | undefined {
-  return action?.kind === "update" ? PI_WEB_LINE_SAYS : restartNote;
+  if (action?.kind === "update") return PI_WEB_LINE_SAYS;
+  if (action?.kind === "copy") return `Run on the machine: ${action.command}`;
+  return restartNote;
 }
 
 /** The close mark for a host older than `renderCloseIcon`. */
@@ -155,7 +160,7 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
     presentation: "alert",
     onClose: () => {
       unsubscribe();
-      answer({ kind: "close" });
+      answer("close");
     },
     content: html`<style>${OFFER_STYLES}</style>${container}`,
   });
@@ -188,6 +193,7 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
   const piWebKey = () => {
     const action = piWebAction;
     if (action?.kind === "update") return html`<span class="end"><button type="button" ?disabled=${updater?.busy() ?? false} @click=${() => { void action.run(close); }}>Update</button></span>`;
+    if (action?.kind === "copy") return html`<span class="end"><button type="button" @click=${() => { action.run(); }}>Copy</button></span>`;
     if (action?.kind === "open-updates") return html`<span class="end"><button type="button" ?disabled=${updater?.busy() ?? false} @click=${() => { action.run(close); }}>Open Updates</button></span>`;
     return null;
   };
@@ -199,7 +205,7 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
     return html`<section class="offer-section">
       <h3>PI WEB</h3>
       <ul><li class="line">
-        <span class="title">PI WEB ${piWeb.latest}</span>
+        <span class="title">${piWeb.latest}</span>
         ${piWeb.running === undefined ? nothing : html`<span class="detail">running ${piWeb.running}</span>`}
         ${piWebKey()}
         ${says === undefined ? null : html`<span class="say">${says}</span>`}
@@ -213,7 +219,7 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
     const hidden = lines.packages.length - shown.length;
     const notes = packageRestartNotes(lines.packages, updater);
     return html`<section class="offer-section">
-      <h3>Pi packages <span class="count">· ${String(lines.packages.length)}</span></h3>
+      <h3>Extensions <span class="count">· ${String(lines.packages.length)}</span></h3>
       <ul>
         ${shown.map(packageLine)}
         ${hidden > 0 ? html`<li class="more">+${String(hidden)} more on the Updates page</li>` : null}
@@ -244,18 +250,14 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
     await piWebAction.run(close);
   };
 
-  /** The reader's tick stands while it saves; a save that failed unticks it and says so. */
-  const automatic: { saved: boolean; wanted: boolean | undefined; failed: boolean } = { saved: false, wanted: undefined, failed: false };
-  const setAutomatic = (enabled: boolean): void => {
-    const save = ports.setAutoUpdate;
-    if (save === undefined || automatic.wanted !== undefined) return;
-    automatic.wanted = enabled;
-    automatic.failed = false;
+  /** The tick turns the listed subjects to Auto once; a save that failed unticks it and says so. Turning a mode back is the Updates page's. */
+  const automatic: { state: "off" | "saving" | "saved" | "failed" } = { state: "off" };
+  const installAutomatically = (): void => {
+    const save = ports.installAutomatically;
+    if (save === undefined || automatic.state === "saving" || automatic.state === "saved") return;
+    automatic.state = "saving";
     draw();
-    save(enabled).then(() => { automatic.saved = enabled; }, () => { automatic.failed = true; }).finally(() => {
-      automatic.wanted = undefined;
-      draw();
-    });
+    save().then(() => { automatic.state = "saved"; }, () => { automatic.state = "failed"; }).finally(draw);
   };
   const draw = (): void => {
     const updatable = (updater === undefined ? 0 : lines.packages.filter((update) => updater.outcome(update)?.kind !== "updated").length) + (piWebAction?.kind === "update" ? 1 : 0);
@@ -267,17 +269,16 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
       <div class="offer-body">${piWebSection()}${packagesSection()}</div>
       <footer>
         ${updatable > 1 ? html`<button type="button" class="filled wide" ?disabled=${updater?.busy() ?? false} @click=${() => { void updateAll(); }}>Update all (${String(updatable)})</button>` : null}
-        <div class="later" role="group" aria-labelledby="pi-update-offer-later">
-          <span id="pi-update-offer-later">Remind me in</span>
-          ${REMIND_DELAY_ORDER.map((delay) => html`<button type="button" class="quiet" @click=${() => { leave({ kind: "remind-later", delay }); }}>${REMIND_DELAYS[delay].label}</button>`)}
+        <div class="later">
+          <button type="button" class="quiet" title="Asks again tomorrow" @click=${() => { leave("not-now"); }}>Not now</button>
+          <button type="button" class="quiet" title="A newer version is offered again" @click=${() => { leave("skip"); }}>Skip these versions</button>
         </div>
-        <button type="button" class="quiet wide" @click=${() => { leave({ kind: "dont-remind" }); }}>Don't remind me about these versions</button>
-        ${ports.setAutoUpdate === undefined || lines.piWeb === undefined ? null : html`
+        ${ports.installAutomatically === undefined ? null : html`
           <label class="automatic">
-            <input type="checkbox" .checked=${automatic.wanted ?? automatic.saved} ?disabled=${automatic.wanted !== undefined} @change=${(event: Event) => { if (event.target instanceof HTMLInputElement) setAutomatic(event.target.checked); }} />
-            <span>Update PI WEB in the background from now on, without asking</span>
+            <input type="checkbox" .checked=${automatic.state === "saving" || automatic.state === "saved"} ?disabled=${automatic.state === "saving" || automatic.state === "saved"} @change=${(event: Event) => { if (event.target instanceof HTMLInputElement && event.target.checked) installAutomatically(); }} />
+            <span>Install new versions automatically</span>
           </label>
-          ${automatic.failed ? html`<div class="why" role="alert">Could not save this; it is still ${automatic.saved ? "on" : "off"}.</div>` : null}`}
+          ${automatic.state === "failed" ? html`<div class="why" role="alert">Could not save this; new versions are still asked about.</div>` : null}`}
       </footer>
     `, container);
   };

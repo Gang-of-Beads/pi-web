@@ -32,3 +32,16 @@ export declare const installationRestartRefusal: Readonly<Record<InstallationRes
  * `installationRestartState`.
  */
 export declare const SERVICE_RESTART_NOTES: Readonly<Record<PiWebServiceRestartState, string | undefined>>;
+/**
+ * "Updates waits", "Updates and Goals wait": the plugins that wait for a restart, as the strip and
+ * the Updates page's message both say it (owner, 2026-12-01: name the plugin that waits).
+ */
+export declare function pluginsWait(names: readonly string[]): string;
+/**
+ * How a sentence asking for a restart of the session daemon ends, by what that restart stops
+ * (owner, 2026-12-01): ": nothing is running right now.", ", which stops 2 running sessions.", or a
+ * plain "." where the daemon did not say what runs.
+ */
+export declare function daemonRestartEnding(running: readonly string[] | undefined): string;
+/** What a restart of the session daemon stops, in a sentence of its own that names the sessions; said before the restart is confirmed. */
+export declare function daemonRestartStops(running: readonly string[] | undefined): string;

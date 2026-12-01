@@ -1744,6 +1744,23 @@ export class PiSessionService implements SessionRouteService {
     return this.active.size;
   }
 
+  /**
+   * The sessions a restart of this daemon would cut off, by the name a reader knows them by: the
+   * Updates page and the strip name them before asking for the restart (owner, 2026-12-01).
+   */
+  runningSessionNames(): string[] {
+    return [...new Set(this.active.values())]
+      .map((active) => active.runtime.session)
+      .filter((session) => this.hasRunWork(session))
+      .map((session) => {
+        try {
+          return folderSessionLabel(session);
+        } catch {
+          return session.sessionId;
+        }
+      });
+  }
+
   notificationCatalog(): SessionNotificationCatalogSnapshot {
     return this.notificationStore.catalogSnapshot();
   }

@@ -28,6 +28,7 @@ export const SELECTED_MACHINE_CONFIG_KEYS = [
   "updateCommand",
   "autoUpdate",
   "autoUpdatePackages",
+  "updates",
 ] as const satisfies readonly (keyof PiWebConfigValues)[];
 
 const SELECTED_MACHINE_CONFIG_KEY_SET = new Set<string>(SELECTED_MACHINE_CONFIG_KEYS);
@@ -134,8 +135,10 @@ export function parseSelectedMachineConfigRequest(value: unknown, agentPathHost:
   }
 }
 
+/** A patch's `updates` sets only the subjects it names: a page saving one mode never rewrites the other from an older read. */
 export function mergeSelectedMachineConfig(current: PiWebConfigValues, patch: PiWebConfigValues): PiWebConfig {
-  return { ...current, ...pickSelectedMachineConfig(patch) };
+  const picked = pickSelectedMachineConfig(patch);
+  return { ...current, ...picked, ...(picked.updates === undefined ? {} : { updates: { ...current.updates, ...picked.updates } }) };
 }
 
 export function selectedMachineConfigResponse(response: PiWebConfigResponse): PiWebConfigResponse {
@@ -186,6 +189,7 @@ function pickSelectedMachineConfig(config: PiWebConfigValues): PiWebConfig {
     ...(config.updateCommand !== undefined ? { updateCommand: config.updateCommand } : {}),
     ...(config.autoUpdate !== undefined ? { autoUpdate: config.autoUpdate } : {}),
     ...(config.autoUpdatePackages !== undefined ? { autoUpdatePackages: config.autoUpdatePackages } : {}),
+    ...(config.updates !== undefined ? { updates: config.updates } : {}),
   };
 }
 

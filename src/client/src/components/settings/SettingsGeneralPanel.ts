@@ -64,7 +64,6 @@ export class SettingsGeneralPanel extends LitElement {
   @property({ attribute: false }) onRevealed?: () => void;
   @state() private updateCommandDraft = "";
   @state() private updateCommandError = "";
-  private draftsKeptOverSave: { updateCommand: string; machine: SettingsGeneralPanel["machineDraft"]; logging: SettingsGeneralPanel["loggingDraft"] } | undefined;
   @state() private gatewayDraft: GatewayServerConfigDraft = emptyGatewayServerConfigDraft();
   @state() private machineDraft: MachineAccessConfigDraft = emptyMachineAccessConfigDraft();
   @state() private loggingDraft: MachineLoggingDraft = machineLoggingDraftFromConfig({});
@@ -84,16 +83,7 @@ export class SettingsGeneralPanel extends LitElement {
       this.loggingDraft = machineLoggingDraftFromConfig(this.machineConfigResponse.effectiveConfig);
       this.machineLocalError = "";
       this.loggingError = "";
-      /** The checkbox saves at once; what was being typed into the fields beside it stays. */
-      const kept = this.draftsKeptOverSave;
-      this.draftsKeptOverSave = undefined;
-      if (kept === undefined) {
-        this.updateCommandDraft = this.machineConfigResponse.config.updateCommand ?? "";
-      } else {
-        this.updateCommandDraft = kept.updateCommand;
-        this.machineDraft = kept.machine;
-        this.loggingDraft = kept.logging;
-      }
+      this.updateCommandDraft = this.machineConfigResponse.config.updateCommand ?? "";
       this.updateCommandError = "";
     }
   }
@@ -339,24 +329,10 @@ export class SettingsGeneralPanel extends LitElement {
       <section class="settings-card" aria-label="Selected machine updates">
         <div class="card-heading">
           <h3>Updates</h3>
-          <p>What the Updates page's Update button, and the fleet Update in Settings → Machines, run on ${this.targetLabel}. It runs on the machine, detached, and the Updates page follows it: under way, then its result and last lines.</p>
+          <p>What the Updates page's Update button, and the fleet Update in Settings → Machines, run on ${this.targetLabel}. It runs on the machine, detached, and the Updates page follows it: under way, then its result and last lines. Whether new versions are offered or installed by themselves is set on the Updates page.</p>
         </div>
         ${this.updateCommandError === "" ? null : html`<div class="message error-message">${this.updateCommandError}</div>`}
         ${config === undefined ? html`<div class="loading-card">${this.machineLoading ? "Loading selected-machine update settings…" : "Selected-machine update settings are unavailable. Reload before saving."}</div>` : html`
-          <label class="auto-update">
-            <input type="checkbox" .checked=${config.config.autoUpdate === true} ?disabled=${this.machineLoading || this.saving} @change=${(event: Event) => { void this.saveMachineAutoUpdate(event); }} />
-            <span>
-              <strong>Update PI WEB in the background</strong>
-              <small>A new release is installed in the background: no question, no pop-up. PI WEB leaves the session daemon and its sessions running; it keeps the old version until you restart it. It needs an npm install or the update command below, which is run with <code>PI_WEB_AUTO_UPDATE=1</code> and decides for itself what it restarts. A PI WEB that runs on a phone (Termux) waits for Wi-Fi.</small>
-            </span>
-          </label>
-          <label class="auto-update">
-            <input type="checkbox" .checked=${config.config.autoUpdatePackages === true} ?disabled=${this.machineLoading || this.saving} @change=${(event: Event) => { void this.saveMachineAutoUpdate(event, "autoUpdatePackages"); }} />
-            <span>
-              <strong>Update pi packages in the background</strong>
-              <small>npm extensions with a newer version are installed through pi without asking; git ones stay with the Updates page. A failed try puts the previous version back; three failed tries in a day are reported on the Updates page. Separate from PI WEB above, because an extension runs in every session of this account. New sessions load the new version; running ones keep theirs.</small>
-            </span>
-          </label>
           <form class="config-form" @submit=${(event: Event) => { void this.saveMachineUpdateCommand(event); }}>
             <label class="field">
               <span class="field-heading"><span>Update command</span></span>
@@ -378,20 +354,6 @@ export class SettingsGeneralPanel extends LitElement {
     try {
       await this.onSaveMachineUpdateCommand?.(updateCommandPatchFromDraft(this.updateCommandDraft));
     } catch (error) {
-      this.updateCommandError = describeError(error);
-    }
-  }
-
-  private async saveMachineAutoUpdate(event: Event, key: "autoUpdate" | "autoUpdatePackages" = "autoUpdate"): Promise<void> {
-    const box = event.target;
-    if (!(box instanceof HTMLInputElement)) return;
-    this.updateCommandError = "";
-    this.draftsKeptOverSave = { updateCommand: this.updateCommandDraft, machine: this.machineDraft, logging: this.loggingDraft };
-    try {
-      await this.onSaveMachineUpdateCommand?.({ [key]: box.checked });
-    } catch (error) {
-      this.draftsKeptOverSave = undefined;
-      box.checked = !box.checked;
       this.updateCommandError = describeError(error);
     }
   }
@@ -503,11 +465,6 @@ export class SettingsGeneralPanel extends LitElement {
     p { margin: 0; color: var(--pi-muted); line-height: 1.45; }
     button, input, select, textarea { font: inherit; }
     .command-field { font-family: var(--pi-font-mono); }
-    .auto-update { display: flex; align-items: flex-start; gap: var(--pi-space-4); margin-bottom: var(--pi-space-6); min-width: 0; cursor: pointer; }
-    .auto-update input { flex: 0 0 auto; padding: 0; border: 0; background: none; margin: var(--pi-space-1) 0 0; width: var(--pi-checkbox-size); height: var(--pi-checkbox-size); accent-color: var(--pi-accent); }
-    .auto-update span { display: grid; gap: var(--pi-space-1); min-width: 0; }
-    .auto-update strong { font-weight: var(--pi-weight-semibold); }
-    .auto-update small { color: var(--pi-muted); }
     button { border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-surface); color: var(--pi-text); padding: var(--pi-space-4) var(--pi-space-5); cursor: pointer; }
     button:disabled { opacity: var(--pi-disabled-opacity); cursor: not-allowed; }
     .settings-sections { display: grid; gap: var(--pi-space-7); }

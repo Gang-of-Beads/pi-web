@@ -1,4 +1,4 @@
-import type { PiWebDockerMode, PiWebInstallationInfo, PiWebStatusMessage, PiWebStatusResponse, PluginRuntimeState } from "@gang-of-beads/pi-web/plugin-api";
+import type { PiWebDockerMode, PiWebInstallationInfo, PiWebStatusMessage, PiWebStatusResponse, PiWebUpdateModes, PluginRuntimeState } from "@gang-of-beads/pi-web/plugin-api";
 
 export interface UpdatesRuntimeHint {
   dockerMode?: PiWebDockerMode;
@@ -14,6 +14,28 @@ export function statusFor(state: PluginRuntimeState | undefined): PiWebStatusRes
 
 export function messageCount(state: PluginRuntimeState | undefined): number {
   return messagesFor(state).length;
+}
+
+const ASK_FIRST: PiWebUpdateModes = { piWeb: "ask", extensions: "ask" };
+
+/**
+ * The number on Updates in Go to: what should remind the reader (owner, 2026-12-01). A failure, a
+ * daemon that does not answer and a restart that is due always count; a new version counts only
+ * where its subject's mode asks, so Quiet keeps it away and Auto leaves out what it installs by
+ * itself. A PI WEB older than the update state still counts its messages.
+ */
+export function badgeCount(state: PluginRuntimeState | undefined): number {
+  const status = statusFor(state);
+  if (status === undefined) return 0;
+  const update = status.update;
+  if (update === undefined) return status.messages.length;
+  const modes = status.updateModes ?? ASK_FIRST;
+  const said = new Set(status.messages.map((message) => message.id));
+  const failures = [update.kind === "failed", said.has("pi-packages-update-failed"), said.has("sessiond-unavailable")].filter(Boolean).length;
+  const restartDue = update.kind === "restart-web" || (update.kind === "restart-daemon" && update.required) || (status.waitingForDaemonRestart?.length ?? 0) > 0;
+  const piWebNew = modes.piWeb !== "quiet" && (update.kind === "available" || update.kind === "manual");
+  const extensionsNew = modes.extensions !== "quiet" && (status.piPackages?.packages ?? []).some((entry) => entry.state === "newer" && entry.background !== true);
+  return failures + [restartDue, piWebNew, extensionsNew].filter(Boolean).length;
 }
 
 export function isSelfManagedInstallation(installation: PiWebInstallationInfo | undefined): boolean {

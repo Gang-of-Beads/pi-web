@@ -76,6 +76,7 @@ import { MachineAccessStore } from "./machineAccess/machineAccessStore.js";
 import { registerMachineAccess } from "./machineAccess/machineAccessRoutes.js";
 import { ACCESS_TOKEN_HEADER, registerAccessGate, type AccessGateOptions } from "./access/accessGate.js";
 import { splitAccessTokenPath } from "../../shared/accessTokenPath.js";
+import { updateModesOf, type UpdateModes } from "../../shared/updateModes.js";
 import type { Project, WorkspaceEffectiveConfig, WorkspaceProviderResolution } from "../shared/types.js";
 
 export interface AppDependencies {
@@ -290,13 +291,18 @@ const PACKAGES_FIRST_CHECK_MS = 3 * 60 * 1000;
 
 const FIRST_PACKAGE_CHECK_DELAY_MS = 60_000;
 
-/** The background package update's switch, read each time it is asked: Settings turns it on or off without a restart. */
-function autoUpdatePackagesOn(): boolean {
+/** The machine's update modes, its config read each time they are asked: one that cannot be read reads as Ask. */
+function machineUpdateModes(extensionsPopupOff: boolean): UpdateModes {
   try {
-    return loadPiWebConfig().config.autoUpdatePackages === true;
+    return updateModesOf(loadPiWebConfig().config, extensionsPopupOff);
   } catch {
-    return false;
+    return updateModesOf({}, extensionsPopupOff);
   }
+}
+
+/** The background package update's switch: the Updates page sets the mode without a restart. */
+function autoUpdatePackagesOn(): boolean {
+  return machineUpdateModes(false).extensions === "auto";
 }
 
 function readPiPackageUpdates(check: PiPackageUpdateCheck, agentDir: string | undefined, force: boolean): Promise<PiPackageUpdates> {
@@ -437,6 +443,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     configProvider: readCatalogConfig,
     agentDirProvider: () => desiredPluginAgentDir(agentProfileProvider, configService),
   });
+  const updateOffer = deps.updateOffer ?? createUpdateOffer(updateOfferStorage(piWebDataDir()));
   const piPackageUpdates = deps.piPackageUpdates ?? createPiPackageUpdateCheck({ onChecked: () => { piWebStatusCache.invalidate(); } });
   const piWebStatusCache: PiWebStatusCache = deps.piWebStatusCache ?? createPiWebStatusCache(
     async ({ force }) => {
@@ -452,12 +459,15 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
         app.log.warn({ err: error }, "Could not read which plugins wait for a session daemon restart");
         return undefined;
       });
+      const extensionsPopupOff = (await updateOffer.read().catch(() => undefined))?.packagesEnabled === false;
+      const updateModes = machineUpdateModes(extensionsPopupOff);
       return getPiWebStatus(sessionDaemon, {
         forceReleaseCheck: force,
         ...(profile === undefined ? {} : { activeAgentProfile: profile }),
         ...(piPackages === undefined ? {} : { piPackages }),
         ...(updateRun === undefined ? {} : { updateRun }),
         ...(waitingForDaemon === undefined ? {} : { waitingForDaemon }),
+        updateModes,
         unmetered: unmeteredNetwork(currentNativeServiceBackendKind()),
       }).then(async (status) => {
         /** A run that installed its version has nothing left to say; one that ended without it stays, as the failure it is, until a retry. */
@@ -700,14 +710,13 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   };
   registerSelfUpdateRoutes(app, { apply: applyUpdate });
   registerSelfUpdateRoutes(app, { apply: applyUpdate }, "/api/machines/local");
-  const updateOffer = deps.updateOffer ?? createUpdateOffer(updateOfferStorage(piWebDataDir()));
   registerUpdateOfferRoutes(app, updateOffer);
   registerUpdateOfferRoutes(app, updateOffer, "/api/machines/local");
   if (deps.autoUpdate === true) {
     const autoUpdater = createAutoUpdater({
       enabled: () => {
         try {
-          return loadPiWebConfig().config.autoUpdate === true;
+          return machineUpdateModes(false).piWeb === "auto";
         } catch {
           return false;
         }

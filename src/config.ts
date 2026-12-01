@@ -1,3 +1,4 @@
+import { isUpdateMode, type PiWebUpdatesConfig, type UpdateMode } from "./shared/updateModes.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
@@ -231,7 +232,7 @@ export function resolveEffectivePiWebConfig(loaded: LoadedPiWebConfig, options: 
  */
 const SAVED_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "host", "port", "allowedHosts", "shortcuts", "plugins", "pathAccess", "uploads", "maxUploadBytes",
-  "logging", "listTiles", "askUser", "respectProjectTrust", "environmentFacts", "piBuiltInExtensions", "agent", "updateCommand", "autoUpdate", "autoUpdatePackages",
+  "logging", "listTiles", "askUser", "respectProjectTrust", "environmentFacts", "piBuiltInExtensions", "agent", "updateCommand", "autoUpdate", "autoUpdatePackages", "updates",
 ]);
 
 export function savePiWebConfig(config: PiWebConfig, options: LoadOptions = {}, serverSettingsUpdates?: PiWebServerSettingsUpdates): LoadedPiWebConfig {
@@ -345,6 +346,7 @@ function piWebConfigRecord(config: PiWebConfig): Record<string, unknown> {
     ...(config.updateCommand !== undefined ? { updateCommand: config.updateCommand } : {}),
     ...(config.autoUpdate !== undefined ? { autoUpdate: config.autoUpdate } : {}),
     ...(config.autoUpdatePackages !== undefined ? { autoUpdatePackages: config.autoUpdatePackages } : {}),
+    ...(config.updates !== undefined ? { updates: config.updates } : {}),
   };
 }
 
@@ -372,6 +374,7 @@ export function parsePiWebConfig(value: Record<string, unknown>, path: string, a
     ...(value["updateCommand"] !== undefined ? { updateCommand: parseUpdateCommand(value["updateCommand"], path) } : {}),
     ...(value["autoUpdate"] !== undefined ? { autoUpdate: parseSwitch(value["autoUpdate"], "autoUpdate", path) } : {}),
     ...(value["autoUpdatePackages"] !== undefined ? { autoUpdatePackages: parseSwitch(value["autoUpdatePackages"], "autoUpdatePackages", path) } : {}),
+    ...(value["updates"] !== undefined ? { updates: parseUpdatesConfig(value["updates"], path) } : {}),
   };
 }
 
@@ -416,6 +419,22 @@ function parseTlsPath(value: unknown, key: string, path: string): string {
   if (typeof value !== "string" || value === "") throw new PiWebConfigError(`PI WEB config ${key} must be a non-empty file path: ${path}`);
   if (!isAbsolute(value) && !isHomePath(value, "current")) throw new PiWebConfigError(`PI WEB config ${key} must be an absolute or ~/ path: ${path}`);
   return value;
+}
+
+/** `{ piWeb?, extensions? }`, each "quiet", "ask" or "auto"; an unknown subject is refused rather than dropped. */
+function parseUpdatesConfig(value: unknown, path: string): PiWebUpdatesConfig {
+  if (!isRecord(value)) throw new PiWebConfigError(`PI WEB config updates must be an object: ${path}`);
+  const unknownKey = Object.keys(value).find((key) => key !== "piWeb" && key !== "extensions");
+  if (unknownKey !== undefined) throw new PiWebConfigError(`PI WEB config updates.${unknownKey} is not a subject; use piWeb or extensions: ${path}`);
+  const mode = (key: "piWeb" | "extensions"): UpdateMode | undefined => {
+    const given = value[key];
+    if (given === undefined) return undefined;
+    if (!isUpdateMode(given)) throw new PiWebConfigError(`PI WEB config updates.${key} must be "quiet", "ask" or "auto": ${path}`);
+    return given;
+  };
+  const piWeb = mode("piWeb");
+  const extensions = mode("extensions");
+  return { ...(piWeb === undefined ? {} : { piWeb }), ...(extensions === undefined ? {} : { extensions }) };
 }
 
 function parseSwitch(value: unknown, key: string, path: string): boolean {

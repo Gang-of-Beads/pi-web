@@ -1,15 +1,15 @@
-import type { PiWebStatusResponse } from "@gang-of-beads/pi-web/plugin-api";
-import type { PiWebUpdateVerdict } from "./piWebUpdateOffer.js";
+import type { PiWebStatusResponse, PiWebUpdateMode, PiWebUpdateModes } from "@gang-of-beads/pi-web/plugin-api";
+import type { PiWebOfferBy, PiWebUpdateVerdict } from "./piWebUpdateOffer.js";
 
 /**
  * Whether a machine's "Updates on <machine>" pop-up opens, what it lists, and what each answer
  * records (owner, 2026-10-21).
  *
- * One dialog carries PI WEB's own update and the pi package updates. The machine's web process
- * remembers which PI WEB versions and which `source@version` pairs were answered, whether the
- * package lines are offered at all (the page's switch, on unless turned off), and until when the
- * reader asked to be reminded later (`src/server/web/updates/updateOffer.ts`). A newer version is
- * a new pair, so it is offered again.
+ * One dialog carries PI WEB's own update and the extension updates, each as its mode asks (owner,
+ * 2026-12-01). The machine's web process remembers which PI WEB versions and which `source@version`
+ * pairs were answered, its old switch for the package lines, and until when the reader asked to be
+ * reminded later (`src/server/web/updates/updateOffer.ts`). A newer version is a new pair, so it is
+ * offered again.
  */
 
 export type PiPackageUpdateFact = NonNullable<PiWebStatusResponse["piPackages"]>["packages"][number];
@@ -38,7 +38,7 @@ export function updatesOfferMemoryFrom(answer: unknown): UpdatesOfferMemory {
 export const packagePair = (update: PiPackageUpdateFact): string => `${update.source}@${update.available ?? ""}`;
 
 export interface UpdatesOfferLines {
-  readonly piWeb: { readonly running: string | undefined; readonly latest: string } | undefined;
+  readonly piWeb: { readonly running: string | undefined; readonly latest: string; readonly by: PiWebOfferBy } | undefined;
   readonly packages: readonly PiPackageUpdateFact[];
 }
 
@@ -46,75 +46,52 @@ export type UpdatesOfferVerdict =
   | { readonly kind: "none"; readonly reason: "reminding-later" | "nothing-new" }
   | ({ readonly kind: "offer" } & UpdatesOfferLines);
 
+/**
+ * The extensions' mode where the machine says it, else its old pop-up switch: off is Quiet. Auto
+ * lists what it cannot install itself, which the status marks by leaving out `background`.
+ */
+export function extensionsModeOf(modes: PiWebUpdateModes | undefined, memory: UpdatesOfferMemory): PiWebUpdateMode {
+  return modes?.extensions ?? (memory.packagesEnabled ? "ask" : "quiet");
+}
+
 export function updatesOffer(input: {
   readonly piWeb: PiWebUpdateVerdict;
   readonly piPackages: PiWebStatusResponse["piPackages"];
   readonly memory: UpdatesOfferMemory;
+  readonly extensionsMode: PiWebUpdateMode;
   readonly now: number;
 }): UpdatesOfferVerdict {
   if (input.memory.remindAfter !== undefined && input.memory.remindAfter > input.now) return { kind: "none", reason: "reminding-later" };
-  const piWeb = input.piWeb.kind === "offer" ? { running: input.piWeb.running, latest: input.piWeb.latest } : undefined;
+  const piWeb = input.piWeb.kind === "offer" ? { running: input.piWeb.running, latest: input.piWeb.latest, by: input.piWeb.by } : undefined;
   const answered = new Set(input.memory.answeredPackages);
   /** A version the machine installs by itself in the background is not offered (owner, 2026-11-30). */
-  const packages = input.memory.packagesEnabled
-    ? (input.piPackages?.packages ?? []).filter((update) => update.state === "newer" && update.available !== undefined && update.background !== true && !answered.has(packagePair(update)))
-    : [];
+  const packages = input.extensionsMode === "quiet"
+    ? []
+    : (input.piPackages?.packages ?? []).filter((update) => update.state === "newer" && update.available !== undefined && update.background !== true && !answered.has(packagePair(update)));
   if (piWeb === undefined && packages.length === 0) return { kind: "none", reason: "nothing-new" };
   return { kind: "offer", piWeb, packages };
 }
 
-export type RemindDelay = "hour" | "day" | "week";
+const REMIND_AFTER_MS = 24 * 60 * 60 * 1000;
 
-export const REMIND_DELAYS: Readonly<Record<RemindDelay, { readonly label: string; readonly ms: number }>> = {
-  hour: { label: "1 hour", ms: 60 * 60 * 1000 },
-  day: { label: "1 day", ms: 24 * 60 * 60 * 1000 },
-  week: { label: "1 week", ms: 7 * 24 * 60 * 60 * 1000 },
-};
+/** How the reader left the dialog (owner, 2026-12-01): closed it, "Not now", or "Skip these versions". */
+export type UpdatesOfferAnswer = "close" | "not-now" | "skip";
 
-export const REMIND_DELAY_ORDER: readonly RemindDelay[] = ["hour", "day", "week"];
+/** What an answer records for every line it offered: a reminder tomorrow, or these versions settled. */
+const OFFER_ANSWER_RECORDS: Readonly<Record<UpdatesOfferAnswer, "remind" | "answer">> = { close: "remind", "not-now": "remind", skip: "answer" };
 
-/** How the reader left the dialog: closed it without a choice, asked to be reminded after the delay they picked, or settled these versions. */
-export type UpdatesOfferAnswer =
-  | { readonly kind: "close" }
-  | { readonly kind: "remind-later"; readonly delay: RemindDelay }
-  | { readonly kind: "dont-remind" };
-
-type OfferAnswerOf<K extends UpdatesOfferAnswer["kind"]> = Extract<UpdatesOfferAnswer, { readonly kind: K }>;
-
-/** What one line records: the dialog returns after a delay, or this version is never offered again. */
-export type OfferLineRecord = { readonly kind: "remind"; readonly delay: RemindDelay } | { readonly kind: "answer" };
-
-export interface OfferAnswerRecords {
-  readonly piWeb: OfferLineRecord;
-  readonly packages: OfferLineRecord;
-}
-
-/**
- * Each answer's record, per line kind. Closing without a choice reminds after one day, for every
- * line (owner, 2026-10-21: it used to answer the PI WEB version); the `close` entry sets that rule
- * for both the PI WEB line and the package lines, so a change to it goes there.
- */
-export const OFFER_ANSWER_RECORDS: { readonly [K in UpdatesOfferAnswer["kind"]]: (answer: OfferAnswerOf<K>) => OfferAnswerRecords } = {
-  close: () => ({ piWeb: { kind: "remind", delay: "day" }, packages: { kind: "remind", delay: "day" } }),
-  "remind-later": (answer) => ({ piWeb: { kind: "remind", delay: answer.delay }, packages: { kind: "remind", delay: answer.delay } }),
-  "dont-remind": () => ({ piWeb: { kind: "answer" }, packages: { kind: "answer" } }),
-};
-
-/** The writes an answer makes for the lines the dialog offered: at most one reminder (the shortest asked), and the versions it settles. */
+/** The writes an answer makes for the lines the dialog offered: a reminder, or the versions it settles. */
 export interface OfferAnswerWrites {
   readonly remindAfter?: number;
   readonly piWebVersion?: string;
   readonly packagePairs: readonly string[];
 }
 
-export function offerAnswerWrites<K extends UpdatesOfferAnswer["kind"]>(lines: UpdatesOfferLines, answer: OfferAnswerOf<K>, now: number): OfferAnswerWrites {
-  const records = OFFER_ANSWER_RECORDS[answer.kind](answer);
-  const offered: readonly (readonly [OfferLineRecord, boolean])[] = [[records.piWeb, lines.piWeb !== undefined], [records.packages, lines.packages.length > 0]];
-  const delays = offered.flatMap(([record, present]) => (present && record.kind === "remind" ? [REMIND_DELAYS[record.delay].ms] : []));
+export function offerAnswerWrites(lines: UpdatesOfferLines, answer: UpdatesOfferAnswer, now: number): OfferAnswerWrites {
+  if (OFFER_ANSWER_RECORDS[answer] === "remind") return { remindAfter: now + REMIND_AFTER_MS, packagePairs: [] };
   return {
-    ...(delays.length === 0 ? {} : { remindAfter: now + Math.min(...delays) }),
-    ...(lines.piWeb !== undefined && records.piWeb.kind === "answer" ? { piWebVersion: lines.piWeb.latest } : {}),
-    packagePairs: records.packages.kind === "answer" ? lines.packages.map(packagePair) : [],
+    ...(lines.piWeb === undefined ? {} : { piWebVersion: lines.piWeb.latest }),
+    packagePairs: lines.packages.map(packagePair),
   };
 }
 

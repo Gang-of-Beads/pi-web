@@ -26,6 +26,8 @@ export interface PiPackageUpdaterPorts {
   readonly machineId: string;
   readonly fetchJson: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>;
   readonly describeError: (error: unknown) => string;
+  /** Asked once before an update or an "Update all" starts (a machine on mobile data); `false` starts nothing. */
+  readonly askFirst?: () => Promise<boolean>;
 }
 
 function piPackageUpdatePath(machineId: string): string {
@@ -39,7 +41,21 @@ export function createPiPackageUpdater(ports: PiPackageUpdaterPorts): PiPackageU
     outcomes.set(packagePair(update), outcome);
     for (const listener of listeners) listener();
   };
-  const update = async (target: PiPackageUpdateFact): Promise<void> => {
+  /** A question being asked holds the updater busy, so a second key cannot start a run beside the first. */
+  let asking = false;
+  const asked = async (): Promise<boolean> => {
+    if (ports.askFirst === undefined) return true;
+    if (asking) return false;
+    asking = true;
+    for (const listener of listeners) listener();
+    try {
+      return await ports.askFirst();
+    } finally {
+      asking = false;
+      for (const listener of listeners) listener();
+    }
+  };
+  const run = async (target: PiPackageUpdateFact): Promise<void> => {
     if (outcomes.get(packagePair(target))?.kind === "updating") return;
     set(target, { kind: "updating" });
     try {
@@ -51,10 +67,13 @@ export function createPiPackageUpdater(ports: PiPackageUpdaterPorts): PiPackageU
   };
   return {
     outcome: (target) => outcomes.get(packagePair(target)),
-    busy: () => [...outcomes.values()].some((outcome) => outcome.kind === "updating"),
-    update,
+    busy: () => asking || [...outcomes.values()].some((outcome) => outcome.kind === "updating"),
+    update: async (target) => {
+      if (await asked()) await run(target);
+    },
     updateAll: async (targets) => {
-      for (const target of targets) await update(target);
+      if (!(await asked())) return;
+      for (const target of targets) await run(target);
     },
     onChange: (listener) => {
       listeners.add(listener);

@@ -35,7 +35,7 @@ The declarations ship in the PI WEB npm package. Depend on it as a development d
 
 | Entrypoint | For | Runtime values it exports |
 |---|---|---|
-| `@gang-of-beads/pi-web/plugin-api` | browser entries | `CORE_STATUS_FLAGS` (the status-flag ids PI WEB publishes: `core:working`, `core:terminal`, `core:unread`), `workspaceFileRefusalOf(error)`, `SERVICE_RESTART_NOTES` (for each `serviceRestart` state of a PI WEB status component, the sentence the Updates page shows beside that service, or `undefined` where it shows none; it words a withheld restart and does not say whether one is offered: `no-service-installed` has no sentence and no restart either) |
+| `@gang-of-beads/pi-web/plugin-api` | browser entries | `CORE_STATUS_FLAGS` (the status-flag ids PI WEB publishes: `core:working`, `core:terminal`, `core:unread`), `workspaceFileRefusalOf(error)`, `SERVICE_RESTART_NOTES` (for each `serviceRestart` state of a PI WEB status component, the sentence the Updates page shows beside that service, or `undefined` where it shows none; it words a withheld restart and does not say whether one is offered: `no-service-installed` has no sentence and no restart either), `pluginsWait(names)`, `daemonRestartEnding(runningSessions)` and `daemonRestartStops(runningSessions)` (the words the strip and the Updates page use for plugins that wait for a session daemon restart and for what that restart stops, from a status's `waitingForDaemonRestart` and `runningSessions`) |
 | `@gang-of-beads/pi-web/server-plugin-api` | server entries | `parsePiWebRuntimeResponse`, `SESSION_TRANSCRIPTS_NOT_READY`, `DEFAULT_REMOTE_REQUEST_TIMEOUT_MS`, `DEFAULT_REMOTE_HEALTH_TIMEOUT_MS`, `RemoteMachineRequestError` |
 
 Import types with `import type`. If you import one of the runtime values, your bundler inlines it; the page has no import map. Deep imports (`@gang-of-beads/pi-web/dist/...`, `.../src/...`) and any other subpath are not part of the contract.
@@ -185,7 +185,8 @@ The module's default export has `apiVersion: 2`, a non-empty `name` and `activat
 | `ui` | [Host UI](#host-ui) helpers. Optional. |
 | `openPage(pageId)` | Show a page by its qualified id, as Go to does (for example `${runtimePluginId}:global.example`). Optional. |
 | `readPiWebStatus()` | **Host-internal, unstable.** The PI WEB status of the machine this copy belongs to. |
-| `savePiWebAutoUpdate(enabled)` | **Host-internal, unstable.** Turns the background update of the machine this copy belongs to on or off. |
+| `savePiWebAutoUpdate(enabled)` | **Host-internal, unstable.** Turns the background update of the machine this copy belongs to on or off (its `autoUpdate` config, which a saved `updates.piWeb` overrides). |
+| `savePiWebUpdateModes(modes)` | **Host-internal, unstable.** Saves how new versions reach the machine this copy belongs to: `{ piWeb, extensions }`, each `"quiet"`, `"ask"` or `"auto"` (its `updates` config). Rejects when the machine could not save them, such as one older than the modes. |
 | `fetchJson(path, init)` | **Host-internal, unstable.** Calls a PI WEB JSON endpoint by its application path. Use `callOperation` for your own server half. |
 
 ### Lifecycle events
@@ -317,7 +318,7 @@ interface PluginAction {
 - `run` receives the [runtime context](#runtime-context).
 - `shortcut` is a default. The reader can rebind or clear it in **Settings → Keyboard**, where their key wins. A shortcut must start with Ctrl/⌘ (`mod`) or Alt; plain keys are refused so typing is never captured. Sequences are allowed, such as `mod+g p`. Avoid keys PI WEB uses (`mod+shift+p` opens the action palette). A keybinding needs an action: there are no standalone plugin key handlers.
 - `shortcutAliases` lists former qualified action ids whose saved shortcut preference should still apply to this action.
-- **Host-internal, unstable:** PI WEB runs the active action with local id `add-project` from its Add project buttons, the one with id `add-machine` from Add machine, and the one with id `restart-pi-web` from the strip that says a newer PI WEB is installed but this server still runs an older one, or that plugins wait for its session daemon (the action's title is the strip's button, offered while the page's own machine is selected); the bundled Workspaces, Machines and Updates plugins contribute them.
+- **Host-internal, unstable:** PI WEB runs the active action with local id `add-project` from its Add project buttons and the one with id `add-machine` from Add machine; the bundled Workspaces and Machines plugins contribute them. The version strip restarts PI WEB itself, restarting only what has to restart.
 
 ### Workspace panels
 
@@ -996,6 +997,8 @@ render: (context) => ui?.renderList === undefined
 - A row with `expansion: { expanded, onToggle, body }` opens; it is drawn by the element `renderExpandableRow` uses, so a list row and a standalone row are one anatomy.
 - The list scrolls as the whole page and draws no scrollbar, like every PI WEB page. Return it as the page's content, not inside a box of its own.
 - A row may end in its own control: `action` is one button (the [button](#building-a-row) fields) for what acts on that row alone, which a screen reader names by its label followed by the row's title, and `toggle: { checked, onChange, disabled?, busy? }` is a checkbox whose label is the whole row, with the title as its name and the detail as its description. The control takes the row's right end, so the row's `status` or `value` moves to the start of its detail line. A row that opens draws neither, and a row with both draws the checkbox.
+
+- A row may instead choose one of a few options: `choice: { options: [{ id, label, disabled? }], selected, busy?, onSelect }` draws the options at the row's right end as joined buttons, the selected one in the accent colour, over native radio inputs named by the row's title, so arrow keys move the choice. Say why an option is `disabled` in the row's detail. `busy: true` holds every option while a choice is saved. A host older than `choice` draws the row's `value` instead, so set `value` to the selected option's label. A row draws its controls in this order: opens, `toggle`, `choice`, `action`.
 
 ```ts
 rows: [

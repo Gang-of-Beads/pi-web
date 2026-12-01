@@ -44,8 +44,7 @@ Process restarts depend on the key:
 - `uploads.defaultFolder`: applies to newly opened Files upload dialogs and new direct drag/drop batches after config/workspace refresh.
 - `logging`: the web/API process and the session daemon re-read it within a minute; no restart.
 - `updateCommand`: the Updates page uses it from its next status check; no restart.
-- `autoUpdate`: read at the next check (hourly, and two minutes after the web process starts); no restart.
-- `autoUpdatePackages`: read at the next check (hourly, and three minutes after the web process starts); no restart.
+- `updates`: the pop-up and the badge follow it at the next status read; the background updates read it at their next check (hourly, and two or three minutes after the web process starts); no restart.
 - `plugins`: a toggle saved in **Settings → PI WEB Plugins** applies at once, without a restart or reload, except for the cases [Turn plugins on and off](plugins.md#turn-plugins-on-and-off) lists (a workspace-provider or machine-registry plugin, a changed `settings` object, `serverSettings` block or `models` list of a plugin with a server half, a new package revision, and hand edits of this file, which wait for the next page load or session-daemon start).
 - `serverPlugins.safeStart`: persistent offline recovery state applied before server-plugin discovery/import on the next sessiond start; use the `pi-web plugins safe-start ...` CLI rather than hand-editing it.
 - Pi package install/remove/update: not a PI WEB config key; after a mutation, type `/reload` in each idle PI WEB session on the target machine to refresh ordinary Pi resources such as extensions, skills, prompt templates, themes, and context/system prompt files. For a PI WEB package with `serverModule`, manually [restart the session daemon](install.md#restart-the-session-daemon), then reload the browser. If a global Pi extension adds or removes a model provider, or changes a provider's connection settings, the same manual sessiond restart is required; `/reload` cannot change either startup snapshot. A known Pi model provider refreshing only its own model list is applied without a restart. See [Pi extension provider baseline](#pi-extension-provider-baseline).
@@ -158,8 +157,7 @@ Rows with JSON key `—` are runtime-only environment variables, not config-file
 | Manual file upload default folder | `uploads.defaultFolder` | — | Global + project | **Overrides**: project value wins for workspaces in that project; otherwise global/default applies | New Upload dialogs and direct drag/drop batches after config/workspace refresh |
 | Log level and retention | `logging.level`, `logging.maxFileMb`, `logging.keepFiles` | — | Global (web/API and session daemon) | Not supported locally | Within a minute, no restart |
 | Update command for the Updates page | `updateCommand` | `PI_WEB_UPDATE_COMMAND` (the saved value wins) | Global | Not supported locally | Next status check, no restart |
-| Update PI WEB in the background | `autoUpdate` | — | Global | Not supported locally | Next hourly check, no restart |
-| Update pi packages (extensions) in the background | `autoUpdatePackages` | — | Global | Not supported locally | Next hourly check, no restart |
+| How new PI WEB releases and extension versions arrive: Quiet, Ask or Auto | `updates.piWeb`, `updates.extensions` | — | Global | Not supported locally | Next status read or hourly check, no restart |
 | Tiles per row in the Navigate lists | `listTiles.phone`, `listTiles.desktop` | — | Global (the gateway's browser UI) | Not supported locally | At once from Settings; browser reload after a hand edit |
 | One theme for every browser | `theme.themeId`, `theme.auto` | — | Global (the gateway's browser UI) | Not supported locally | At once in the browser that changes it; other browsers when they next load the page or come back to the foreground |
 | Upload/body limit | `maxUploadBytes` | `PI_WEB_MAX_UPLOAD_BYTES` | Global | Not supported locally | Restart web/API and session daemon on that machine |
@@ -272,25 +270,38 @@ Both processes check the setting and the file sizes once a minute. The log direc
 
 ### Updates
 
-On a phone, a download on mobile data is the reader's traffic. The Updates page has a **Downloads → On mobile data** row with three choices, kept in that device's browser storage (so it follows the phone, not the machine): **Ask first** (default), **Download automatically**, and **Only on Wi-Fi**. With the default, the Update question says the download uses the data allowance, and with "Only on Wi-Fi" the button itself says it is on mobile data; pressing it still updates. A Wi-Fi or wired connection never asks. Cellular is detected through `navigator.connection`, and a slow effective connection type counts as mobile where the browser does not report one.
+`updates` sets how new versions reach the machine, for PI WEB and for its extensions (pi packages) separately. The Updates page's **New versions** rows save it for the machine on screen.
 
-`autoUpdate` (off unless set to `true`) makes a machine update its own PI WEB in the background: no question and no pop-up. Turn it on from the checkbox in the update pop-up, from **Background updates** on the Updates page, or in **Settings → General → Updates**. The web process checks two minutes after it starts and then once an hour and, when a release is newer than what is installed, runs the update:
+```json
+{
+  "updates": { "piWeb": "ask", "extensions": "auto" }
+}
+```
+
+- `quiet`: the Updates page lists a new version; no pop-up and no number on Updates.
+- `ask` (default): the update pop-up offers each new version once.
+- `auto`: the machine installs a new version in the background. What it cannot install by itself is asked about, as with `ask`.
+
+A machine that saved the older switches keeps what it chose: `autoUpdate: true` reads as `updates.piWeb: "auto"`, `autoUpdatePackages: true` as `updates.extensions: "auto"`, and an extensions pop-up turned off on an older Updates page as `updates.extensions: "quiet"`. A subject set in `updates` wins over them.
+
+On a phone (Termux), a background install waits until the phone is on Wi-Fi, and an **Update** pressed while it is on mobile data asks first, since the download uses its data allowance. What counts is the machine's own network: `wlan0` with a routable address is Wi-Fi.
+
+With `updates.piWeb` set to `auto`, the web process checks two minutes after it starts and then once an hour and, when a release is newer than what is installed, runs the update:
 
 - An npm install (`npm install -g`) updates fully by itself: it installs the new package and restarts the web process.
 - A machine with an update command (below, or the services' `PI_WEB_UPDATE_COMMAND`) runs that command with `PI_WEB_AUTO_UPDATE=1` in its environment. The command decides what it restarts: one that should not end running sessions leaves the session daemon alone when the variable is set.
-- Any other installation has no background update, and the Updates page says so: a git checkout, a nix profile or Pi package install without an update command, Docker, `pi-web run`, Windows, and a PI WEB that does not run under its own installed service.
+- Any other installation cannot update in the background, and the Updates page says why next to **Auto**: a git checkout, a nix profile or Pi package install without an update command, Docker, `pi-web run`, Windows, and a PI WEB that does not run under its own installed service. A new release is asked about there, as with `ask`.
 
-PI WEB itself does not restart the session daemon for a background update, so running sessions go on; the daemon keeps the old version until you restart it from the Updates page. On Termux a phone that is not on Wi-Fi waits. One attempt is made per version per day: a run that fails, or that ends without the new version installed, shows as failed on the Updates page with its last lines, and is tried again a day later. A command that could not even be started is a failed run too, with the reason.
+PI WEB itself does not restart the session daemon for a background update, so running sessions go on; the daemon keeps the old version until you restart it from the Updates page. One attempt is made per version per day: a run that fails, or that ends without the new version installed, shows as failed on the Updates page with its last lines, and is tried again a day later. A command that could not even be started is a failed run too, with the reason.
 
-`autoUpdatePackages` (off unless set to `true`) updates the machine's pi packages (extensions) in the background, apart from PI WEB itself, because an extension runs in every session of the account. Turn it on in **Settings → General → Updates**. The web process looks three minutes after it starts and then once an hour:
+With `updates.extensions` set to `auto`, the machine updates its extensions in the background, apart from PI WEB itself, because an extension runs in every session of the account. The web process looks three minutes after it starts and then once an hour:
 
-- It takes the npm packages of the active agent profile's user scope that have a newer version, and installs each through pi's own package manager, as `pi update` would. Git packages and pinned versions are left to the Updates page's **Update**: a git checkout has no exact way back.
+- It takes the npm packages of the active agent profile's user scope that have a newer version, and installs each through pi's own package manager, as `pi update` would. Git packages and pinned versions are asked about: a git checkout has no exact way back.
 - The update pop-up does not offer the packages this takes; the Updates page still lists them, with their **Update**.
 - A version that installed is loaded once the way a new session loads it, in a separate short-lived process, so nothing it starts runs inside PI WEB. One whose extension does not load counts as a failed try and is put back.
 - Nothing restarts. A new session loads the new version; a running session keeps the one it loaded until `/reload`. A package that brings a PI WEB server plugin changes that plugin only after the process that loads it restarts, and the message says which.
 - A try that fails is counted: a version gets three tries a day, five minutes apart, and the third failure is reported on the Updates page with npm's reason; the version waits for the next day. A try that left another version installed puts the previous one back (three tries again), and says so at once when it cannot.
 - An install that changed nothing (npm can answer from stale registry data just after a release) counts as a failed try.
-- On Termux a phone that is not on Wi-Fi waits, as for `autoUpdate`.
 
 The record of tries, of each package's failure still standing and of the latest install lives in `packages-update.json` in the PI WEB data directory. A pi package change under way (from the Updates page or in the background) makes a PI WEB update wait, since that update restarts the web process; a PI WEB update under way makes the package update wait.
 

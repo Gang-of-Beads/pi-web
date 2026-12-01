@@ -8,7 +8,8 @@ import { parseServerSettingsStatus, publicPluginConfig } from "../../../shared/p
 import { recordedDurationMs } from "../../../shared/toolDuration";
 import { parseSessionStep } from "./sessionStepParser";
 import type { PendingRestart, ServerVersionFacts, StaleProcess } from "../versionSkew";
-import type { PiWebUpdateState } from "../../../shared/pluginApiTypes";
+import type { PiWebUpdateModes, PiWebUpdateState } from "../../../shared/pluginApiTypes";
+import { isUpdateMode } from "../../../shared/updateModes";
 import { parseScreenLines, parseScreenWidth, parseSelectedLine } from "./screenLinesParser";
 import { PI_WEB_PLUGIN_LIFECYCLE_VERSION, PROJECT_TRUST_DEFAULTS, EXTENSION_DIALOG_EDITOR_MAX_LENGTH, EXTENSION_DIALOG_ID_MAX_LENGTH, EXTENSION_DIALOG_INPUT_MAX_LENGTH,
   EXTENSION_DIALOG_SCREEN_MAX_LINES, EXTENSION_DIALOG_PROSE_MAX_LENGTH, EXTENSION_DIALOG_TEXT_MAX_LENGTH, SESSION_NOTIFICATION_LIMIT, SESSION_NOTIFICATION_MESSAGE_BYTES, SESSION_UNREAD_CATALOG_ID_MAX_LENGTH, SESSION_UNREAD_COMPLETED_AT_MAX_LENGTH, SESSION_UNREAD_CWD_MAX_LENGTH, SESSION_UNREAD_LIMIT, SESSION_UNREAD_SESSION_ID_MAX_LENGTH, type ArchiveSessionsResponse, type PendingExtensionDialog, type AuthProviderOption, type AuthProviderStatus, type AuthProvidersResponse, type AuthStatusSource, type AuthType, type CommandOption, type CommandResult, type DeleteWorkspaceFileResponse, type FoldedMarkdown, type FoldedMarkdownSection, type ExtensionDialogAnswer, type ExtensionDialogCloseReason, type ExtensionDialogCloseResponse, type ExtensionDialogKind, type ExtensionDialogOutcome, type ExtensionDialogScreen, type FileContentResponse, type FileSuggestion, type FileTreeEntry, type FileTreeResponse, type GlobalSessionEvent, type Machine, type MachineHealth, type MachineKind, type MachineRuntime, type MachineStatus, type MessagePage, type ModelSelectionResponse, type MoveWorkspaceFileResponse, type OAuthFlowState, type PiWebCapability, type PiWebComponentStatus, type PiWebConfigEnvOverrides, type PiWebConfigResponse, type PiWebConfigValues, type PiWebDeprecatedAgentInput, type PiWebInstallationInfo, type PiWebPluginConfigMap, type PiWebPluginInfo, type PiWebPluginsResponse, type PiWebPluginScope, type PiPackageListing, type PiPackageServerProcess, type PiPackageSourceKind, type PiPackageUpdate, type PiPackageUpdates, type PiPackageUpdateState, type PiWebReleaseStatus, type PiWebRuntimeComponent, type PiWebRuntimeResponse, type PiWebServiceComponent, type PiWebServiceRestartState, type PiWebShortcutConfig, type PiWebStatusMessage, type PiWebStatusResponse, type PiWebStatusSeverity, type Project, type QueuedSessionMessage, type SavedPromptAttachment, type SessionBulkArchiveResponse, type SessionBulkDeleteArchivedResponse, type SessionBulkFailure, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupProjectSummary, type SessionCleanupThresholds, type SessionCleanupTotals, type SessionInfo, type SessionModel, type WorkspaceTrustResponse, type SessionModelCatalogResponse, type SessionModelCatalogEntry, type SessionNotification, type SessionNotificationClearReason, type SessionNotificationDismissThrough, type SessionNotificationInboxDelta, type SessionNotificationInboxEvent, type SessionNotificationDismissResponse, type SessionNotificationInboxSnapshot, type SessionNotificationSeverity, type SessionNotificationSummary, type PluginSurfacePresence, type SessionStatus, type SessionStatusCatalogSnapshot, type InterruptedRunInfo, type InterruptedRunSnapshot, type SessionStreamSnapshot, type SessionStreamSync, type SessionTranscriptTail, type SessionUiEvent, type SessionUnreadAcknowledgeResponse, type SessionUnreadCatalogSnapshot, type SessionUnreadEvent, type SessionUnreadSummary, type SlashCommand, type TerminalCommandRun, type TerminalCommandRunStatus, type TerminalInfo, type TerminalUiEvent, type WorkspaceChangedUiEvent, type PinsChangedUiEvent, type PluginsChangedUiEvent, type ThinkingLevelsResponse, type WriteWorkspaceFileResponse, type Workspace, type WorkspaceEffectiveConfig } from "../../../shared/apiTypes";
@@ -1912,6 +1913,7 @@ function parsePiWebConfigValues(value: unknown, reading: PluginConfigReading): P
     ...optionalField("updateCommand", optionalString(record, "updateCommand")),
     ...optionalField("autoUpdate", optionalBoolean(record, "autoUpdate")),
     ...optionalField("autoUpdatePackages", optionalBoolean(record, "autoUpdatePackages")),
+    ...optionalField("updates", savedUpdateModes(record["updates"])),
   };
 }
 
@@ -2236,12 +2238,38 @@ export function parsePiWebStatusResponse(value: unknown): PiWebStatusResponse {
     ...optionalField("autoUpdate", lenientAutoUpdateStatus(record["autoUpdate"])),
     ...optionalField("update", lenientUpdateState(record["update"])),
     ...optionalField("waitingForDaemonRestart", lenientNames(record["waitingForDaemonRestart"])),
+    ...optionalField("runningSessions", runningSessionNames(record["runningSessions"])),
+    ...optionalField("updateModes", lenientUpdateModes(record["updateModes"])),
+    ...(record["onMobileData"] === true ? { onMobileData: true as const } : {}),
     messages: arrayOf(parsePiWebStatusMessage)(record["messages"]),
     ...optionalField("piPackages", lenientPiPackageUpdates(record["piPackages"])),
   };
 }
 
-/** The plugin names that wait for a restart; a list of anything else, or none, says nothing waits. */
+/**
+ * The saved `updates` of a config, a subject at a time: a whole-config save sends back what it read,
+ * so a mode left out here would be erased by the next Settings save.
+ */
+function savedUpdateModes(value: unknown): Partial<PiWebUpdateModes> | undefined {
+  if (!isRecord(value)) return undefined;
+  const piWeb = value["piWeb"];
+  const extensions = value["extensions"];
+  return { ...(isUpdateMode(piWeb) ? { piWeb } : {}), ...(isUpdateMode(extensions) ? { extensions } : {}) };
+}
+
+/** Both modes or none: a block a newer machine shaped differently reads as not reported, never as Ask. */
+function lenientUpdateModes(value: unknown): PiWebUpdateModes | undefined {
+  if (!isRecord(value)) return undefined;
+  const piWeb = value["piWeb"];
+  const extensions = value["extensions"];
+  return isUpdateMode(piWeb) && isUpdateMode(extensions) ? { piWeb, extensions } : undefined;
+}
+
+/** Unlike `lenientNames`, an empty list is kept: it says nothing runs, where absence says nothing. */
+function runningSessionNames(value: unknown): readonly string[] | undefined {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : undefined;
+}
+
 function lenientNames(value: unknown): readonly string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const names = value.filter((entry): entry is string => typeof entry === "string" && entry !== "");
