@@ -502,8 +502,9 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       /** A PI WEB update under way restarts this process, which would cut an install off in the middle. */
       blocked: async () => (await piWebStatusCache.get()).update?.kind === "updating",
       unmetered: () => unmeteredNetwork(currentNativeServiceBackendKind()),
+      /** Read fresh: a checkout the reader changed a moment ago must read as changed before anything resets it. */
       packages: async () => {
-        const listed = (await piWebStatusCache.get()).piPackages;
+        const listed = (await piWebStatusCache.refresh()).piPackages;
         return listed?.listing === "listed" ? listed.packages : undefined;
       },
       update: async (source) => { await piPackages.update(source); },

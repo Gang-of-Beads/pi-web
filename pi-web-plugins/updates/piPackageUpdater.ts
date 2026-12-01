@@ -28,6 +28,11 @@ export interface PiPackageUpdaterPorts {
   readonly describeError: (error: unknown) => string;
   /** Asked once before an update or an "Update all" starts (a machine on mobile data); `false` starts nothing. */
   readonly askFirst?: () => Promise<boolean>;
+  /**
+   * Asked before updating git checkouts with changes of their own, which the update resets (owner,
+   * 2026-12-01); `false` updates only the others.
+   */
+  readonly askLocalChanges?: (targets: readonly PiPackageUpdateFact[]) => Promise<boolean>;
 }
 
 function piPackageUpdatePath(machineId: string): string {
@@ -43,17 +48,26 @@ export function createPiPackageUpdater(ports: PiPackageUpdaterPorts): PiPackageU
   };
   /** A question being asked holds the updater busy, so a second key cannot start a run beside the first. */
   let asking = false;
-  const asked = async (): Promise<boolean> => {
-    if (ports.askFirst === undefined) return true;
+  const ask = async (question: () => Promise<boolean>): Promise<boolean> => {
     if (asking) return false;
     asking = true;
     for (const listener of listeners) listener();
     try {
-      return await ports.askFirst();
+      return await question();
     } finally {
       asking = false;
       for (const listener of listeners) listener();
     }
+  };
+  /** The targets the reader lets run: none when a question is already open or mobile data is refused; a checkout with changes only after its own yes. */
+  const approved = async (targets: readonly PiPackageUpdateFact[]): Promise<readonly PiPackageUpdateFact[]> => {
+    if (asking) return [];
+    const askFirst = ports.askFirst;
+    if (askFirst !== undefined && !(await ask(askFirst))) return [];
+    const changed = targets.filter((target) => target.localChanges === true);
+    const askLocal = ports.askLocalChanges;
+    if (changed.length === 0 || askLocal === undefined) return targets;
+    return (await ask(() => askLocal(changed))) ? targets : targets.filter((target) => target.localChanges !== true);
   };
   const run = async (target: PiPackageUpdateFact): Promise<void> => {
     if (outcomes.get(packagePair(target))?.kind === "updating") return;
@@ -69,11 +83,10 @@ export function createPiPackageUpdater(ports: PiPackageUpdaterPorts): PiPackageU
     outcome: (target) => outcomes.get(packagePair(target)),
     busy: () => asking || [...outcomes.values()].some((outcome) => outcome.kind === "updating"),
     update: async (target) => {
-      if (await asked()) await run(target);
+      for (const allowed of await approved([target])) await run(allowed);
     },
     updateAll: async (targets) => {
-      if (!(await asked())) return;
-      for (const target of targets) await run(target);
+      for (const allowed of await approved(targets)) await run(allowed);
     },
     onChange: (listener) => {
       listeners.add(listener);

@@ -59,6 +59,10 @@ export interface PiPackageVersionReaders {
   serverPluginProcesses(installedPath: string): Promise<PiPackageServerProcess[]>;
   /** The newest version the source allows; rejects with the tool's own words. */
   newestVersion(target: NewestVersionTarget, agentDir: string): Promise<string>;
+  /** Whether a git checkout has changes an update would lose; one that cannot be read counts as having them. */
+  gitLocalChanges?(installedPath: string): Promise<boolean>;
+  /** Whether a git checkout already contains a commit: one the remote has not caught up with is not behind it. */
+  gitHasCommit?(installedPath: string, commit: string): Promise<boolean>;
 }
 
 export interface PiPackageUpdateCheckOptions {
@@ -315,12 +319,24 @@ async function newestAnswer(readers: PiPackageVersionReaders, target: NewestVers
   }
 }
 
+/** A checkout whose state cannot be read counts as changed: the background never resets what it could not look at. */
+async function gitLocalChanges(readers: PiPackageVersionReaders, installedPath: string): Promise<boolean> {
+  if (readers.gitLocalChanges === undefined) return false;
+  return readers.gitLocalChanges(installedPath).catch(() => true);
+}
+
+/**
+ * A configured package's row. A git checkout that already contains the commit the remote answered
+ * (one pushed since the last check, or moved by `pi update`) is current, never "newer": updating it
+ * would install nothing and count failed tries.
+ */
 async function packageRow(readers: PiPackageVersionReaders, entry: ConfiguredPiPackage, answer: NewestAnswer | undefined): Promise<PiPackageUpdate> {
   const facts = piPackageSourceFacts(entry.source);
   const installedPath = entry.installedPath;
   const installed = facts.kind === "local" || installedPath === undefined ? undefined : await readers.installedVersion(facts.kind, installedPath);
-  const state = piPackageUpdateState({ kind: facts.kind, pinned: facts.pinned, installed, answer });
   const available = answer !== undefined && "version" in answer ? answer.version : undefined;
+  const compared = piPackageUpdateState({ kind: facts.kind, pinned: facts.pinned, installed, answer });
+  const state = compared === "newer" && facts.kind === "git" && installedPath !== undefined && available !== undefined && await readers.gitHasCommit?.(installedPath, available) === true ? "current" : compared;
   return {
     source: entry.source,
     displayName: facts.displayName,
@@ -330,6 +346,8 @@ async function packageRow(readers: PiPackageVersionReaders, entry: ConfiguredPiP
     state,
     ...(state === "failed" && answer !== undefined && "error" in answer ? { error: answer.error } : {}),
     serverPluginProcesses: installed === undefined || installedPath === undefined ? [] : await readers.serverPluginProcesses(installedPath),
+    ...(facts.kind === "git" && installed !== undefined ? { revision: installed } : {}),
+    ...(facts.kind === "git" && state === "newer" && installedPath !== undefined && await gitLocalChanges(readers, installedPath) ? { localChanges: true as const } : {}),
   };
 }
 
@@ -401,6 +419,28 @@ function pluginRuns(value: unknown): PiWebPluginRuns | undefined {
   return value === "daemon" || value === "web" || value === "both" ? value : undefined;
 }
 
+/**
+ * What pi's own install and an extension's running leave in a checkout, which pi's update cleans
+ * away and recreates: the package manager's lock file and dependencies, Python's bytecode caches.
+ */
+const INSTALL_LEFTOVERS: readonly RegExp[] = [/^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/u, /^node_modules\/$/u, /(^|\/)__pycache__\/$/u];
+
+/**
+ * Whether `git status --porcelain --ignored=matching` names a file of the reader's own: any change,
+ * untracked or ignored path but the install's leftovers. pi's update runs `git clean -fdx`, which
+ * removes ignored files too (an `.env`, a local build), so those count. On the owner's machines
+ * (2026-12-02) every checkout pi installed showed an untracked or modified package-lock.json, and
+ * some an ignored node_modules or __pycache__, none of them local changes. A line is the status
+ * letters, then the path; the output may arrive trimmed, so the first line can lose its blank.
+ */
+export function ownChanges(porcelain: string): boolean {
+  return porcelain.split("\n").some((line) => {
+    if (line.trim() === "") return false;
+    const path = line.trimStart().replace(/^\S+\s+/u, "").trim();
+    return !INSTALL_LEFTOVERS.some((leftover) => leftover.test(path));
+  });
+}
+
 export const defaultPiPackageVersionReaders: PiPackageVersionReaders = {
   settingsStamp: async (agentDir) => {
     try {
@@ -433,4 +473,33 @@ export const defaultPiPackageVersionReaders: PiPackageVersionReaders = {
     return PROCESS_ORDER.filter((name) => processes.has(name));
   },
   newestVersion: async (target, agentDir) => (target.kind === "npm" ? await newestNpmVersion(target.spec, agentDir) : await remoteGitHead(target.installedPath)),
+  gitLocalChanges: async (installedPath) => {
+    try {
+      const changed = ownChanges(await gitOutput(installedPath, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignored=matching"], false));
+      return changed || await notOnOrigin(installedPath);
+    } catch {
+      return true;
+    }
+  },
+  gitHasCommit: async (installedPath, commit) => {
+    try {
+      await gitOutput(installedPath, ["merge-base", "--is-ancestor", commit, "HEAD"], false);
+      return true;
+    } catch {
+      return false;
+    }
+  },
 };
+
+/**
+ * Whether the checkout's commit is somewhere pi's update would not keep: commits ahead of an
+ * `origin/` upstream, an upstream on another remote (pi's update moves it onto origin's), or a
+ * detached HEAD no origin branch contains. A detached HEAD an origin branch contains is clean.
+ */
+async function notOnOrigin(installedPath: string): Promise<boolean> {
+  const branch = await gitOutput(installedPath, ["rev-parse", "--abbrev-ref", "HEAD"], false);
+  if (branch === "HEAD") return (await gitOutput(installedPath, ["branch", "-r", "--contains", "HEAD"], false)).split("\n").every((line) => !line.trim().startsWith("origin/"));
+  const upstream = await gitOutput(installedPath, ["rev-parse", "--abbrev-ref", "@{upstream}"], false);
+  if (!upstream.startsWith("origin/")) return true;
+  return await gitOutput(installedPath, ["rev-list", "--count", "@{upstream}..HEAD"], false) !== "0";
+}

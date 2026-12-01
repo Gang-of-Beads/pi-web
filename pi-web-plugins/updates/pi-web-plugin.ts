@@ -2,7 +2,8 @@ import type { TemplateResult } from "lit";
 import { piWebOfferFacts, piWebUpdateOffer } from "./piWebUpdateOffer.js";
 import { createPiPackageUpdater, type PiPackageUpdater } from "./piPackageUpdater.js";
 import { showPiWebUpdateNotice, showUpdatesOffer, type PiWebLineAction } from "./updateOfferDialog.js";
-import { extensionsModeOf, piPackagesFrom, updatesOffer, updatesOfferMemoryFrom, type UpdatesOfferMemory, type UpdatesOfferLines } from "./updatesOffer.js";
+import { extensionsModeOf, piPackagesFrom, updatesOffer, updatesOfferMemoryFrom, type PiPackageUpdateFact, type UpdatesOfferMemory, type UpdatesOfferLines } from "./updatesOffer.js";
+import { packageNaming } from "./piPackageRows.js";
 import { daemonRestartStops, type GlobalPanelContext, type HtmlTemplateTag, type PiWebPlugin, type PiWebUpdateModes, type PluginActivationContext, type PluginHostUi } from "@gang-of-beads/pi-web/plugin-api";
 import { badgeCount, fallbackDockerStatus, shouldShowUpdatesPanel, statusFor, type UpdatesRuntimeHint } from "./updatesLogic.js";
 import { freshRunningSessions, servicesRestartNote, updatesPageModel, type ClockTime, type InfoLine, type RestartProcess, type UpdatesPageActions } from "./updatesPage.js";
@@ -57,6 +58,14 @@ const PI_WEB_UPDATE_WARNING = "The update restarts PI WEB when it finishes; sess
 /** Said before a download on a machine that is a phone on mobile data (owner, 2026-12-01: the machine's network, not the browser's). */
 const MOBILE_DATA_WARNING = "This machine is on mobile data, so the download uses its data allowance.";
 
+/** What updating a git checkout with changes of its own does to them (pi's update resets the checkout). */
+const LOCAL_CHANGES_WARNING = "The update resets the checkout to the new commit: its uncommitted changes, untracked and ignored files, and commits that are not on its remote are lost.";
+
+function localChangesTitle(targets: readonly PiPackageUpdateFact[]): string {
+  const only = targets.length === 1 ? targets[0] : undefined;
+  return only === undefined ? `Update ${String(targets.length)} checkouts and lose their local changes?` : `Update ${packageNaming(only).name} and lose its local changes?`;
+}
+
 /** One activation's state: one machine, since the plugin is machine-specific. */
 interface UpdatesPluginState {
   readonly checking: Set<string>;
@@ -99,6 +108,8 @@ function updaterFor(state: UpdatesPluginState, context: PluginActivationContext,
     fetchJson,
     describeError: packageFailureWords(ui.describeError),
     askFirst: async () => !onMobileData(state, machineId) || confirm === undefined || await confirm({ title: "Update on mobile data?", message: MOBILE_DATA_WARNING, confirmLabel: "Update" }),
+    /** A host that cannot ask never resets a checkout with changes: the key then does nothing, the safer failure. */
+    askLocalChanges: (targets: readonly PiPackageUpdateFact[]) => confirm === undefined ? Promise.resolve(false) : confirm({ title: localChangesTitle(targets), message: LOCAL_CHANGES_WARNING, confirmLabel: "Update", tone: "danger" }),
   });
   created.onChange(() => { state.rerenderPage?.(); });
   state.updaters.set(machineId, created);
@@ -488,14 +499,14 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
 
 /**
  * "Install new versions automatically" turns the listed subjects to Auto: PI WEB where its line is
- * an Update and the machine can install it by itself, the extensions where an npm one is listed
- * (the background takes npm only). Left out when none can, or the machine cannot save modes.
+ * an Update and the machine can install it by itself, the extensions where one the background
+ * takes is listed (npm, or a git checkout without changes of its own). Left out when none can, or the machine cannot save modes.
  */
 function automaticFor(lines: UpdatesOfferLines, status: unknown, modes: PiWebUpdateModes | undefined, canSave: boolean, save: (modes: PiWebUpdateModes, changed: Partial<PiWebUpdateModes>) => Promise<void>): (() => Promise<void>) | undefined {
   if (!canSave || modes === undefined) return undefined;
   const command = fieldOf(fieldOf(status, "commands"), "autoUpdate");
   const piWeb = lines.piWeb?.by.kind === "update" && typeof command === "string" && command !== "" && modes.piWeb !== "auto";
-  const extensions = lines.packages.some((update) => update.kind === "npm") && modes.extensions !== "auto";
+  const extensions = lines.packages.some((update) => update.kind === "npm" || (update.kind === "git" && update.localChanges !== true)) && modes.extensions !== "auto";
   if (!piWeb && !extensions) return undefined;
   return () => save({ piWeb: piWeb ? "auto" : modes.piWeb, extensions: extensions ? "auto" : modes.extensions }, { ...(piWeb ? { piWeb: "auto" } : {}), ...(extensions ? { extensions: "auto" } : {}) });
 }

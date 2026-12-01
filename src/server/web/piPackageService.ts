@@ -1,6 +1,16 @@
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { PiPackageInfo, PiPackageMutationAction, PiPackageMutationResponse, PiPackageScope, PiPackagesResponse } from "../../shared/apiTypes.js";
 import { requireActiveAgentProfile, type ActiveAgentProfileProvider } from "./activeAgentProfileProvider.js";
+import { piPackageSourceFacts } from "./piPackageUpdateCheck.js";
+
+/**
+ * A source at one exact version: an npm package at a version, or a git checkout at a full commit,
+ * which pi fetches into the same checkout (its install path does not depend on the ref).
+ */
+export function sourceAt(source: string, version: string): string | undefined {
+  if (/^[0-9a-f]{40}$/u.test(version) && piPackageSourceFacts(source).kind === "git" && !piPackageSourceFacts(source).pinned) return `${source.trim()}@${version}`;
+  return npmSourceAt(source, version);
+}
 
 /** `npm:name` (with or without a version or range) at one exact version, as pi installs it; undefined for any other kind of source. */
 export function npmSourceAt(source: string, version: string): string | undefined {
@@ -117,8 +127,8 @@ export class DefaultPiPackageService implements PiPackageService {
 
   installAt(source: string, version: string): Promise<PiPackageMutationResponse> {
     return this.enqueueMutation(async () => {
-      const exact = npmSourceAt(source, version);
-      if (exact === undefined) throw new Error(`Only an npm package can be put at one version: ${source}`);
+      const exact = sourceAt(source, version);
+      if (exact === undefined) throw new Error(`Only an npm package or a git checkout can be put at one version: ${source}`);
       await this.manager.install(exact);
       return this.mutationResponse("install", { source: exact });
     });

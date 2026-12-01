@@ -298,6 +298,13 @@ describe("the Extensions group", () => {
     ]);
   });
 
+  it("says a git checkout has local changes, and asks before its Update", () => {
+    const mine = pkg("mine", "newer", { source: "git:github.com/me/mine", displayName: "github.com/me/mine", kind: "git", installed: "4bbd446", available: "e4f5a6b", localChanges: true });
+    const { page } = model(status({ piPackages: listed([mine]) }), { piPackages: { updater: { outcome: () => undefined, busy: () => false, update: () => Promise.resolve(), updateAll: () => Promise.resolve(), onChange: () => () => undefined }, rowControls: true, rest: { open: false, toggle: () => undefined } } });
+    const found = row(page, "pi-packages", "package:git:github.com/me/mine");
+    expect([found?.title, found?.status?.label, found?.detail, found?.action?.label]).toEqual(["mine", "4bbd446 → e4f5a6b", "github.com/me · has local changes", "Update…"]);
+  });
+
   it("counts every extension in the row when none is new", () => {
     const { page } = model(status({ piPackages: listed([pkg("a", "current"), pkg("b", "current")]) }));
     const settled = row(page, "pi-packages", "settled");

@@ -10,8 +10,9 @@ import type { ExtensionLoadCheck } from "./extensionLoadProbe.js";
  *
  * It is separate from PI WEB's own background update because an extension runs inside every session
  * of the account. What it updates is what it can put back exactly: npm packages of the user's scope,
- * whose previous version pi installs again without touching the settings. A git checkout has no such
- * way back, so it stays with the Updates page's Update.
+ * whose previous version pi installs again without touching the settings, and git checkouts (owner,
+ * 2026-12-01), whose previous commit pi fetches back into the same checkout. A checkout with changes
+ * of its own is never taken: pi's update resets it. Each one is read again just before its turn.
  *
  * A version that installs is loaded once the way a new session would load it (`extensionLoadProbe.ts`):
  * one that does not come up is a failed try like an install that failed.
@@ -83,24 +84,53 @@ export function packageTryVerdict(tries: PackageTries | undefined, now: number):
   return now - Date.parse(today.last) >= PACKAGES_RETRY_MS ? "try" : "wait";
 }
 
-/** A package the background update would install: an npm package of the user's scope with a newer version. */
+/** A package the background update would install: a package of the user's scope with a newer version. */
 export interface PackageCandidate {
   readonly source: string;
+  readonly kind: "npm" | "git";
+  /** What is installed, exactly: an npm version, or a git checkout's full commit, which a failed try puts back. */
   readonly installed: string;
   readonly available: string;
   /** The PI WEB processes that load a server plugin the package brings: they keep the old one until restarted. */
   readonly restarts: readonly PiPackageServerProcess[];
 }
 
-/** Whether the background update takes a package: an npm package of the user's scope with a newer version. */
-function takenInBackground(entry: PiPackageUpdate): entry is PiPackageUpdate & { readonly installed: string; readonly available: string } {
-  return entry.kind === "npm" && entry.state === "newer" && entry.installed !== undefined && entry.available !== undefined;
+/** Whether a row has this version installed: a git checkout by its full or its short commit. */
+function isInstalled(entry: PiPackageUpdate, version: string | undefined): boolean {
+  return version !== undefined && (entry.installed === version || exactInstalled(entry) === version);
+}
+
+/** Why an update that left the same version in place says so, by where the new one comes from. */
+const NOTHING_NEW: Readonly<Record<"npm" | "git", string>> = {
+  npm: "the update installed nothing new; the registry may not have the release yet",
+  git: "the update installed nothing new; the remote may not have the commit yet",
+};
+
+/** A version as the reader reads it: a full commit by its short form. */
+const shownVersion = (version: string): string => (/^[0-9a-f]{40}$/u.test(version) ? version.slice(0, 7) : version);
+
+/** What a row says is installed, exactly: a git checkout's full commit, else the version. */
+export function exactInstalled(entry: PiPackageUpdate): string | undefined {
+  return entry.kind === "git" ? entry.revision : entry.installed;
+}
+
+/**
+ * Whether the background update takes a package: an npm package, or a git checkout (owner,
+ * 2026-12-01: the version is the commit), of the user's scope with a newer version. A checkout with
+ * changes of its own is left to the reader: pi's update resets it. A pinned one is never newer.
+ */
+function takenInBackground(entry: PiPackageUpdate): boolean {
+  if (entry.state !== "newer" || exactInstalled(entry) === undefined || entry.available === undefined) return false;
+  return entry.kind === "npm" || (entry.kind === "git" && entry.localChanges !== true);
 }
 
 export function packageCandidates(packages: readonly PiPackageUpdate[]): PackageCandidate[] {
-  return packages.flatMap((entry) => takenInBackground(entry)
-    ? [{ source: entry.source, installed: entry.installed, available: entry.available, restarts: entry.serverPluginProcesses }]
-    : []);
+  return packages.flatMap((entry) => {
+    const installed = exactInstalled(entry);
+    return takenInBackground(entry) && installed !== undefined && entry.available !== undefined
+      ? [{ source: entry.source, kind: entry.kind === "git" ? "git" as const : "npm" as const, installed, available: entry.available, restarts: entry.serverPluginProcesses }]
+      : [];
+  });
 }
 
 /**
@@ -121,7 +151,7 @@ export function candidatePair(candidate: PackageCandidate): string {
  * install for a day. Packages that could not be listed cannot retire anything, so each is told.
  */
 export function packagesUpdateMessages(record: PackagesUpdateRecord, packages: readonly PiPackageUpdate[] | undefined, now: number): PiWebStatusMessage[] {
-  const stillInstalled = (source: string, version: string | undefined): boolean => packages === undefined || packages.some((entry) => entry.source === source && entry.installed === version);
+  const stillInstalled = (source: string, version: string | undefined): boolean => packages === undefined || packages.some((entry) => entry.source === source && isInstalled(entry, version));
   const standing = Object.entries(record.failures).filter(([source, failure]) => stillInstalled(source, failure.installed));
   const installed = record.installed;
   const age = installed === undefined ? Number.NaN : now - Date.parse(installed.at);
@@ -243,7 +273,10 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
 
-  const installedVersion = async (source: string): Promise<string | undefined> => (await deps.packages())?.find((entry) => entry.source === source)?.installed;
+  const installedVersion = async (source: string): Promise<string | undefined> => {
+    const entry = (await deps.packages())?.find((candidate) => candidate.source === source);
+    return entry === undefined ? undefined : exactInstalled(entry);
+  };
 
   /** Puts the previous version back, three times at most; the words why it could not, or nothing. */
   const putBack = async (candidate: PackageCandidate): Promise<string | undefined> => {
@@ -252,12 +285,21 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
       try {
         await deps.installAt(candidate.source, candidate.installed);
         if (await installedVersion(candidate.source) === candidate.installed) return undefined;
-        reason = `${candidate.installed} did not come back`;
+        reason = `${shownVersion(candidate.installed)} did not come back`;
       } catch (error: unknown) {
         reason = errorWords(error);
       }
     }
     return reason;
+  };
+
+  /**
+   * A checkout is read again just before its turn, since the run before it can take minutes: one the
+   * reader changed meanwhile, or that moved, is left for the next run, its try not spent.
+   */
+  const stillAsListed = async (candidate: PackageCandidate): Promise<boolean> => {
+    const entry = (await deps.packages())?.find((listed) => listed.source === candidate.source);
+    return entry !== undefined && entry.localChanges !== true && exactInstalled(entry) === candidate.installed;
   };
 
   const tryOne = async (candidate: PackageCandidate): Promise<TryOutcome> => {
@@ -275,7 +317,7 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
       if (check.kind !== "fails") return { candidate, installed: true };
       reason = check.reason;
     }
-    const why = reason ?? (after === candidate.installed ? "npm installed nothing new; the registry may not have the release yet" : "the package is not installed after the update");
+    const why = reason ?? (after === candidate.installed ? NOTHING_NEW[candidate.kind] : "the package is not installed after the update");
     if (after === candidate.installed) return { candidate, installed: false, reason: why, left: candidate.installed };
     const stranded = await putBack(candidate);
     if (stranded === undefined) return { candidate, installed: false, reason: why, left: candidate.installed };
@@ -315,7 +357,10 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
     const counted = nextRecord(record, packages, due.map((candidate) => ({ candidate, installed: false, reason: "the run was cut off before it ended", left: candidate.installed })), at, new Date(at).toISOString());
     await writePackagesUpdate(deps.file, counted);
     const outcomes: TryOutcome[] = [];
-    for (const candidate of due) outcomes.push(await tryOneSafely(candidate));
+    for (const candidate of due) {
+      if (candidate.kind === "git" && !(await stillAsListed(candidate))) continue;
+      outcomes.push(await tryOneSafely(candidate));
+    }
     const next = nextRecord(record, packages, outcomes, at, new Date(now()).toISOString());
     await writePackagesUpdate(deps.file, next);
     deps.changed();
@@ -380,7 +425,7 @@ export function nextRecord(record: PackagesUpdateRecord, packages: readonly PiPa
     };
   }
   /** Failures retired before this run (their version is no longer the installed one) are dropped, so the record does not grow. */
-  const failures: Record<string, PackageFailure> = Object.fromEntries(Object.entries(record.failures).filter(([source, failure]) => packages.some((entry) => entry.source === source && entry.installed === failure.installed)));
+  const failures: Record<string, PackageFailure> = Object.fromEntries(Object.entries(record.failures).filter(([source, failure]) => packages.some((entry) => entry.source === source && isInstalled(entry, failure.installed))));
   for (const outcome of outcomes) {
     const source = outcome.candidate.source;
     if (outcome.installed) {
@@ -400,9 +445,9 @@ export function nextRecord(record: PackagesUpdateRecord, packages: readonly PiPa
  */
 function failureWords(outcome: TryOutcome, triesToday: number, endedAt: string): string | undefined {
   const { source, available, installed } = outcome.candidate;
-  if (outcome.stranded !== undefined) return `${source} ${available} failed (${outcome.reason ?? "unknown"}), and ${installed} could not be put back: ${outcome.stranded}. Update it from the Updates page.`;
+  if (outcome.stranded !== undefined) return `${source} ${available} failed (${outcome.reason ?? "unknown"}), and ${shownVersion(installed)} could not be put back: ${outcome.stranded}. ${outcome.left === undefined ? "What is installed now could not be read." : `${shownVersion(outcome.left)} stays installed.`}`;
   if (triesToday < PACKAGES_UPDATE_TRIES) return undefined;
-  const left = outcome.left === undefined ? "the installed version could not be read" : `${outcome.left} stays installed`;
+  const left = outcome.left === undefined ? "the installed version could not be read" : `${shownVersion(outcome.left)} stays installed`;
   return `${source} ${available} failed ${String(PACKAGES_UPDATE_TRIES)} times on ${endedAt.slice(0, 10)}; ${left}. ${outcome.reason ?? ""}`.trim();
 }
 

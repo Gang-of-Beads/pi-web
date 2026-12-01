@@ -106,18 +106,21 @@ const ROW_KEY: Readonly<Record<RowState, "update" | "updating" | "none">> = {
   current: "none", checking: "none", pinned: "none", local: "none", missing: "none", failed: "none", updated: "none",
 };
 
+/** A git checkout with changes of its own: the update resets it, so it asks first, and the background leaves it alone. */
+export const LOCAL_CHANGES = "has local changes";
+
 function rowAction(state: RowState, update: PiPackageUpdateFact, updater: PiPackageUpdater | undefined): PluginButton | undefined {
   const key = ROW_KEY[state];
   if (updater === undefined || key === "none") return undefined;
   if (key === "updating") return { label: "Updating…", busy: true, run: () => undefined };
-  return { label: "Update", disabled: updater.busy(), run: () => { void updater.update(update); } };
+  return { label: update.localChanges === true ? "Update…" : "Update", disabled: updater.busy(), run: () => { void updater.update(update); } };
 }
 
 function piPackageRow(update: PiPackageUpdateFact, actions: PiPackageGroupActions): PluginListRow {
   const outcome = actions.updater?.outcome(update);
   const state = rowState(update, outcome);
   const naming = packageNaming(update);
-  const body = ROW_BODY[state](update, naming.origin, outcome);
+  const body = ROW_BODY[state](update, update.localChanges === true ? joined(naming.origin, LOCAL_CHANGES) : naming.origin, outcome);
   const row: PluginListRow = { id: `package:${update.source}`, title: naming.name, ...body };
   if (!actions.rowControls) return state === "updating" ? { ...row, status: { label: "updating…", tone: "neutral" } } : row;
   const action = rowAction(state, update, actions.updater);
@@ -147,7 +150,7 @@ function fallbackUpdateActions(pending: readonly PiPackageUpdateFact[], updater:
   const busy = updater.busy();
   const each = pending.map((update): PluginListAction => ({
     id: `update:${update.source}`,
-    label: `Update ${packageNaming(update).name}`,
+    label: `Update ${packageNaming(update).name}${update.localChanges === true ? "…" : ""}`,
     busy: updater.outcome(update)?.kind === "updating",
     disabled: busy,
     run: () => { void updater.update(update); },
