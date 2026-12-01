@@ -10,7 +10,7 @@ import { offerAnswerWrites, REMIND_DELAY_ORDER, REMIND_DELAYS, type OfferAnswerW
  *
  * It used to be a PI WEB offer alone, arriving inside whichever session was open, once per session.
  * It is now one dialog over the shell's modal layer, wherever the reader is, and the machine
- * remembers the answer (the plugin's server half). Each line has its own Update and the dialog has
+ * remembers the answer (its web server, `src/server/web/updates/updateOffer.ts`). Each line has its own Update and the dialog has
  * Update all; how the reader leaves it - the close key, "Remind me in" one of three delays, "Don't
  * remind me about these versions" - is recorded through `OFFER_ANSWER_RECORDS`.
  *

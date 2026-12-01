@@ -11,8 +11,7 @@
         "machineSpecific": true,
         "hostFacts": [
           "dockerMode"
-        ],
-        "serverModule": "server-plugin.js"
+        ]
       }
     ]
   }

@@ -33,6 +33,24 @@ wins. Every surface reads it and nothing decides again.
 one build behind serves the same page, so restarting it (which ends running sessions) is asked for
 only when the web build says it needs the newer one.
 
+A plugin waiting for the daemon asks for it too (owner, 2026-12-01). A plugin whose server half the
+daemon runs an older copy of, or none (after a PI WEB or pi package update, or a plugin that hands
+core a face turned on since it started), has its browser half withheld until the daemon restarts,
+so its pages go missing. The status names those plugins in `waitingForDaemonRestart` (the plugins
+whose `pluginRestartVerdict` is `daemon`), by the name their server half gave, else by their id made
+readable, and only while the daemon answers. The strip asks for the daemon's restart whatever the
+state, after an update under way, a failed one and the web process's own restart have been said: none
+of those restarts the daemon. The Updates page says it in a `plugins-waiting` message of its own. A
+current copy that failed or refused its API is not waiting (the Plugins page reports it), nor is a
+plugin whose web process runs an older copy too, since a daemon restart alone would not bring it back.
+
+A status that says something about to change is answered live rather than from the web process's
+one-minute cache (`livePiWebStatus`): an update under way, a session daemon that does not answer, and
+plugins waiting for it. A restart started from the page forgets the cached status, and once the
+page's realtime socket opens again it reads the plugin manifest and the status again, so a daemon
+restart made from the Updates page or a terminal brings the pages back without a reload. The strip's
+own restart reloads the page only once the daemon answers again with none of those plugins waiting.
+
 ## The run
 
 Every update is one tracked run (`src/server/web/updates/updateRun.ts`), the reader's and the
@@ -64,7 +82,11 @@ background's alike:
   drawn strip's. While a run is under way the page reads the status again every ten seconds, so its
   end shows at once. The page reloads itself once per server version per tab.
 - Pop-up: `available` only, re-reads the status once before showing, and no longer offers a version
-  the machine already answered. It starts the update through `POST /api/pi-web/update/apply`.
+  the machine already answered. It starts the update through `POST /api/pi-web/update/apply`. What
+  the machine remembers of its answers is the web process's (`GET` and `POST /api/pi-web/update/offer`,
+  `src/server/web/updates/updateOffer.ts`), kept in the files the Updates plugin's server half used:
+  that server half ran in the session daemon, and a daemon left on an older build held the whole
+  plugin back, so the Updates page went missing exactly when a restart was due.
 - What the background installs is not offered (owner, 2026-11-30): PI WEB's own release then reads
   `background`, never `available`, and a pi package the background package update takes (an npm
   package of the user's scope with a newer version, while `autoUpdatePackages` is on) comes marked

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stripChoice, stripDismissalKey, updateStateKey, updateStrip } from "./updateStateWords.js";
+import { daemonRestartLanded, daemonStripWords, stripChoice, stripDismissalKey, updateStateKey, updateStrip, waitingDismissalSpent } from "./updateStateWords.js";
 
 describe("what the version strip speaks about", () => {
   it("shows an update under way, a failure, and a web restart", () => {
@@ -53,5 +53,81 @@ describe("what closing the strip hides", () => {
 
   it("hides a reload by the versions it is about", () => {
     expect(stripDismissalKey(stripChoice("reload", failed), "reload:1.0.0:2.0.0", failed)).toBe("reload:1.0.0:2.0.0");
+  });
+});
+
+describe("plugins that wait for the session daemon", () => {
+  const waiting = ["Background runs"];
+  const STATES = [
+    { kind: "updating", version: "2.202612.1", startedAt: "2026-12-01T10:00:00.000Z", by: "reader" },
+    { kind: "failed", version: "2.202612.1", at: "2026-12-01T10:00:00.000Z", reason: "The update command failed (exit 1)." },
+    { kind: "restart-web", installed: "2.202612.1", running: "2.202612.0" },
+    { kind: "restart-daemon", installed: "2.202612.1", running: "2.202612.0", required: false },
+    { kind: "background", version: "2.202612.1" },
+    { kind: "available", version: "2.202612.1" },
+    { kind: "manual", version: "2.202612.1" },
+    { kind: "current" },
+    { kind: "unknown", reason: "not-checked" },
+  ] as const;
+
+  it("make the daemon's restart a strip in every state but an update under way, a failure and a web restart", () => {
+    expect(Object.fromEntries(STATES.map((state) => [state.kind, [updateStrip(state), updateStrip(state, waiting)]]))).toEqual({
+      updating: ["updating", "updating"],
+      failed: ["failed", "failed"],
+      "restart-web": ["restart-web", "restart-web"],
+      "restart-daemon": ["none", "restart-daemon"],
+      background: ["none", "restart-daemon"],
+      available: ["none", "restart-daemon"],
+      manual: ["none", "restart-daemon"],
+      current: ["none", "restart-daemon"],
+      unknown: ["none", "restart-daemon"],
+    });
+    expect([updateStrip(undefined, waiting), stripChoice("reload", { kind: "current" }, waiting)]).toEqual(["restart-daemon", "reload"]);
+  });
+
+  it("key a closed strip by who waits, so a plugin that starts waiting later shows again", () => {
+    const current = { kind: "current" } as const;
+    expect([
+      stripDismissalKey("restart-daemon", undefined, current, ["Background runs"]),
+      stripDismissalKey("restart-daemon", undefined, current, ["Background runs", "Voice"]),
+      stripDismissalKey("restart-daemon", undefined, { kind: "restart-daemon", installed: "2", running: "1", required: true }, []),
+    ]).toEqual(["current:|waiting:Background runs", "current:|waiting:Background runs,Voice", "restart-daemon:2"]);
+  });
+
+  it("say what is installed, who waits, and that a restart ends running sessions", () => {
+    const stillRuns = "this server's session daemon still runs";
+    expect([
+      daemonStripWords({ kind: "current" }, ["Background runs"], stillRuns),
+      daemonStripWords({ kind: "restart-daemon", installed: "2.202612.1", running: "2.202611.14", required: false }, ["Updates", "Goals"], stillRuns),
+      daemonStripWords({ kind: "restart-daemon", installed: "2.202612.1", running: "2.202611.9", required: true }, [], stillRuns),
+      daemonStripWords({ kind: "current" }, ["Updates", "Goals", "Voice"], stillRuns),
+    ]).toEqual([
+      "Background runs waits for a restart of the session daemon. Restarting it ends running sessions.",
+      "PI WEB 2.202612.1 is installed, but this server's session daemon still runs 2.202611.14. Updates and Goals wait for its restart. Restarting it ends running sessions.",
+      "PI WEB 2.202612.1 is installed, but this server's session daemon still runs 2.202611.9. Restarting it ends running sessions.",
+      "Updates, Goals and Voice wait for a restart of the session daemon. Restarting it ends running sessions.",
+    ]);
+  });
+});
+
+describe("after the session daemon restarted for waiting plugins", () => {
+  it("forgets a closed waiting strip once nothing waits, and only a waiting one", () => {
+    expect([
+      waitingDismissalSpent("current:|waiting:Background runs", []),
+      waitingDismissalSpent("current:|waiting:Background runs", ["Background runs"]),
+      waitingDismissalSpent("restart-daemon:2", []),
+      waitingDismissalSpent(undefined, []),
+    ]).toEqual([true, false, false, false]);
+  });
+
+  it("calls the restart landed once the daemon answers and none of the waited plugins still waits", () => {
+    const daemon = (available: boolean, waiting?: readonly string[]) => ({ components: { sessiond: { available } }, ...(waiting === undefined ? {} : { waitingForDaemonRestart: waiting }) });
+    expect([
+      daemonRestartLanded(daemon(true, ["Goal"]), ["Goal"]),
+      daemonRestartLanded(daemon(false), ["Goal"]),
+      daemonRestartLanded(undefined, ["Goal"]),
+      daemonRestartLanded(daemon(true), ["Goal"]),
+      daemonRestartLanded(daemon(true, ["Voice"]), ["Goal"]),
+    ]).toEqual([false, false, false, true, true]);
   });
 });

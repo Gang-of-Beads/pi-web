@@ -308,6 +308,46 @@ describe("PI WEB status", () => {
     }
   });
 
+  it("names the plugins that wait for the session daemon, in the status and in a message of their own", async () => {
+    process.env["PI_WEB_SKIP_VERSION_CHECK"] = "1";
+    disableDockerRuntimeEnv();
+    const home = await tempHome();
+    try {
+      process.env["HOME"] = home;
+      const installedVersion = await installedPackageVersion();
+      const waiting = ["Updates", "Goals"];
+      const said = (status: Awaited<ReturnType<typeof getPiWebStatus>>) => status.messages
+        .filter((message) => message.id === "plugins-waiting" || message.id === "sessiond-stale")
+        .map((message) => [message.id, message.title, message.body]);
+
+      const behind = await getPiWebStatus(daemonWithRuntime(runningSessiondRuntime("1.202605.7")), { waitingForDaemon: waiting });
+      const current = await getPiWebStatus(daemonWithRuntime(runningSessiondRuntime(installedVersion)), { waitingForDaemon: ["Background runs"] });
+      const none = await getPiWebStatus(daemonWithRuntime(runningSessiondRuntime(installedVersion)), { waitingForDaemon: [] });
+      const silent = new SessionDaemonClient();
+      vi.spyOn(silent, "request").mockResolvedValue({ statusCode: 500, headers: { "content-type": "application/json" }, body: "" });
+      const unanswered = await getPiWebStatus(silent, { waitingForDaemon: waiting });
+
+      expect({
+        behind: [behind.waitingForDaemonRestart, said(behind)],
+        current: [current.waitingForDaemonRestart, said(current)],
+        none: [none.waitingForDaemonRestart, said(none)],
+        unanswered: [unanswered.waitingForDaemonRestart, said(unanswered)],
+      }).toEqual({
+        behind: [waiting, [
+          ["sessiond-stale", "Session daemon restart needed", `The session daemon is running 1.202605.7, but ${installedVersion} is installed. Restart the session daemon service or process to use the installed version.`],
+          ["plugins-waiting", "Plugins wait for the session daemon", "Updates and Goals wait for the session daemon to restart; until then their pages are not shown. Restarting the daemon ends running sessions."],
+        ]],
+        current: [["Background runs"], [
+          ["plugins-waiting", "Plugins wait for the session daemon", "Background runs waits for the session daemon to restart; until then its page is not shown. Restarting the daemon ends running sessions."],
+        ]],
+        none: [undefined, []],
+        unanswered: [undefined, []],
+      });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("suppresses Pi package update planning without an active state profile", async () => {
     const hasCommand = vi.fn(() => Promise.resolve(true));
 

@@ -389,6 +389,12 @@ export interface PiWebStatusResponse extends PiWebVersionResponse {
   autoUpdate?: PiWebAutoUpdateStatus;
   /** The one state of this machine's PI WEB update, which every surface reads; absent from a PI WEB older than it. */
   update?: PiWebUpdateState;
+  /**
+   * The plugins, by name, whose new server half waits for a restart of the session daemon: their pages
+   * are withheld until then. Absent when none waits, but also when the web process could not read
+   * its plugins (its log says why) and from a PI WEB older than it, so its absence proves nothing.
+   */
+  waitingForDaemonRestart?: readonly string[];
   messages: PiWebStatusMessage[];
   /** The machine's user-scope pi packages and their newest versions; absent from a PI WEB that does not report them, which says nothing about updates. */
   piPackages?: PiPackageUpdates;

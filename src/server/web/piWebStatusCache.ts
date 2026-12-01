@@ -24,6 +24,16 @@ export interface PiWebStatusCache {
   invalidate(): void;
 }
 
+/**
+ * A status that says something about to change is answered live, not kept for the cache's minute:
+ * an update under way ends, a silent session daemon comes back, and plugins that wait for the
+ * daemon stop waiting once it restarted. Kept, the strip asked again for the restart it had just
+ * asked for (owner, 2026-12-01).
+ */
+export function livePiWebStatus(status: PiWebStatusResponse): boolean {
+  return status.update?.kind === "updating" || !status.components.sessiond.available || (status.waitingForDaemonRestart?.length ?? 0) > 0;
+}
+
 export function createPiWebStatusCache(load: (options: PiWebStatusCacheLoadOptions) => Promise<PiWebStatusResponse>, options: PiWebStatusCacheOptions = {}): PiWebStatusCache {
   const ttlMs = options.ttlMs ?? DEFAULT_PI_WEB_STATUS_CACHE_TTL_MS;
   const now = options.now ?? Date.now;

@@ -35,15 +35,18 @@ describe("the updates plugin offers a newer PI WEB and pi packages", () => {
         ],
       },
     });
-    const operations: unknown[] = [];
-    const callOperation = (operation: string, input?: unknown) => {
-      operations.push(input === undefined ? operation : [operation, input]);
-      return Promise.resolve({ answeredVersions: [], answeredPackages: [], packagesEnabled: true });
-    };
+    const offerCalls: unknown[] = [];
     const posted: unknown[] = [];
-    const fetchJson = (path: string, init?: { method?: string; body?: unknown }) => { posted.push([path, init]); return Promise.resolve({ action: "update", packages: [] }); };
+    const fetchJson = (path: string, init?: { method?: string; body?: unknown }) => {
+      if (path === "api/machines/local/pi-web/update/offer") {
+        offerCalls.push(init === undefined ? "read" : [init.method, init.body]);
+        return Promise.resolve({ answeredVersions: [], answeredPackages: [], packagesEnabled: true });
+      }
+      posted.push([path, init]);
+      return Promise.resolve({ action: "update", packages: [] });
+    };
 
-    plugin.activate({ apiVersion: 2, pluginId: "updates", runtimePluginId: "updates", html, svg, fetchJson, callOperation, ui, readPiWebStatus, openPage: () => undefined });
+    plugin.activate({ apiVersion: 2, pluginId: "updates", runtimePluginId: "updates", html, svg, fetchJson, ui, readPiWebStatus, openPage: () => undefined });
     await vi.waitFor(() => { expect(dialogs).toHaveLength(1); });
     const dialog = dialogs[0];
     if (dialog === undefined) throw new Error(`expected the offer, got ${String(dialogs.length)} dialogs`);
@@ -55,15 +58,14 @@ describe("the updates plugin offers a newer PI WEB and pi packages", () => {
     packageLine?.querySelector("button")?.click();
     await vi.waitFor(() => { expect([...host.querySelectorAll("li")].find((line) => line.textContent.includes("pi-tool"))?.querySelector(".status")?.textContent).toBe("updated"); });
     button("Don't remind me about these versions")?.click();
-    // The pop-up reads the offer's memory, re-reads the status once before showing, then records.
-    await vi.waitFor(() => { expect(operations.filter((operation) => operation !== "offer.read")).toHaveLength(2); });
+    await vi.waitFor(() => { expect(offerCalls.filter((call) => call !== "read")).toHaveLength(1); });
 
-    expect({ label: dialog.label, posted, operations, commandShown: host.textContent.includes("pi-web update"), pinnedOffered: host.textContent.includes("pi-pinned") }).toEqual({
+    expect({ label: dialog.label, posted, offerCalls, commandShown: host.textContent.includes("pi-web update"), pinnedOffered: host.textContent.includes("pi-pinned") }).toEqual({
       label: "Updates on this machine",
       posted: [["api/machines/local/pi-packages/update", { method: "POST", body: { source: "npm:pi-tool" } }]],
       commandShown: false,
       pinnedOffered: false,
-      operations: ["offer.read", "offer.read", ["offer.answer", { version: "2.202610.1" }], ["offer.answer-packages", { pairs: ["npm:pi-tool@1.3.0"] }]],
+      offerCalls: ["read", "read", ["POST", { answeredVersion: "2.202610.1", answeredPackages: ["npm:pi-tool@1.3.0"] }]],
     });
   });
 });

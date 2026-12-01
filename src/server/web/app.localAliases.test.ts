@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Project, WorkspaceProviderResolution } from "../shared/types.js";
 import { appTestContext, registerAppTestHooks } from "./app.testSupport.js";
+import { FEDERATED_HTTP_ROUTES } from "../../shared/federatedRoutes.js";
 
 registerAppTestHooks();
 
@@ -9,6 +10,12 @@ describe("buildApp local machine aliases", () => {
     for (const url of ["/api/machines/local/pi-web/update/apply", "/api/machines/local/pi-web/restart"]) {
       expect(appTestContext.app.hasRoute({ method: "POST", url })).toBe(true);
     }
+  });
+
+  it("answers what the machine remembers about its update pop-up on both paths, and forwards it to a remote machine", () => {
+    const answered = ["/api", "/api/machines/local"].flatMap((prefix) => (["GET", "POST"] as const).map((method) => appTestContext.app.hasRoute({ method, url: `${prefix}/pi-web/update/offer` })));
+    const forwarded = FEDERATED_HTTP_ROUTES.filter((route) => route.path === "/pi-web/update/offer").map((route) => route.method);
+    expect({ answered, forwarded }).toEqual({ answered: [true, true, true, true], forwarded: ["GET", "POST"] });
   });
 
   it("serves local session and terminal proxy routes through machine-scoped aliases", async () => {

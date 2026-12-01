@@ -5,15 +5,16 @@ import type { PiWebUpdateVerdict } from "./piWebUpdateOffer.js";
  * Whether a machine's "Updates on <machine>" pop-up opens, what it lists, and what each answer
  * records (owner, 2026-10-21).
  *
- * One dialog carries PI WEB's own update and the pi package updates. The machine remembers, in the
- * plugin's storage, which PI WEB versions and which `source@version` pairs were answered, whether
- * the package lines are offered at all (the page's switch, on unless turned off), and until when
- * the reader asked to be reminded later. A newer version is a new pair, so it is offered again.
+ * One dialog carries PI WEB's own update and the pi package updates. The machine's web process
+ * remembers which PI WEB versions and which `source@version` pairs were answered, whether the
+ * package lines are offered at all (the page's switch, on unless turned off), and until when the
+ * reader asked to be reminded later (`src/server/web/updates/updateOffer.ts`). A newer version is
+ * a new pair, so it is offered again.
  */
 
 export type PiPackageUpdateFact = NonNullable<PiWebStatusResponse["piPackages"]>["packages"][number];
 
-/** What the machine remembers about the pop-up, from its `offer.read` operation. */
+/** What the machine remembers about the pop-up, from its `pi-web/update/offer` route. */
 export interface UpdatesOfferMemory {
   readonly answeredVersions: readonly string[];
   readonly answeredPackages: readonly string[];
@@ -31,15 +32,6 @@ export function updatesOfferMemoryFrom(answer: unknown): UpdatesOfferMemory {
     packagesEnabled: record["packagesEnabled"] !== false,
     ...(Number.isNaN(remindAfter) ? {} : { remindAfter }),
   };
-}
-
-/**
- * The memory a machine whose session daemon predates `offer.read` can give: its `offer.answered`
- * versions. Its package answers cannot be read, so no package line is offered (it would return
- * after every answer), while the PI WEB line keeps working as it did before.
- */
-export function piWebOnlyOfferMemory(answeredVersions: readonly string[]): UpdatesOfferMemory {
-  return { answeredVersions, answeredPackages: [], packagesEnabled: false };
 }
 
 /** The pair a package answer is remembered by: one version of one source. */
@@ -124,12 +116,6 @@ export function offerAnswerWrites<K extends UpdatesOfferAnswer["kind"]>(lines: U
     ...(lines.piWeb !== undefined && records.piWeb.kind === "answer" ? { piWebVersion: lines.piWeb.latest } : {}),
     packagePairs: records.packages.kind === "answer" ? lines.packages.map(packagePair) : [],
   };
-}
-
-/** The answered pairs after this machine settles some, newest last, bounded so the record cannot grow without end. */
-export function withAnsweredPairs(answered: readonly string[], pairs: readonly string[]): string[] {
-  const settled = new Set(pairs);
-  return [...answered.filter((entry) => !settled.has(entry)), ...settled].slice(-64);
 }
 
 type PiPackages = NonNullable<PiWebStatusResponse["piPackages"]>;

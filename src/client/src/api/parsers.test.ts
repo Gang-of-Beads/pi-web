@@ -253,6 +253,22 @@ describe("API parsers", () => {
     expect(parsed.piPackages?.packages.map((entry) => entry.background === true)).toEqual([true, false]);
   });
 
+  it("keeps the names of the plugins that wait for the session daemon, and reads anything else as none", () => {
+    const status = (waitingForDaemonRestart: unknown) => parsePiWebStatusResponse({
+      packageName: "@gang-of-beads/pi-web",
+      generatedAt: "now",
+      components: {
+        web: { component: "web", label: "Web/UI", runtimeVersion: "1.0.0", available: true, stale: false },
+        sessiond: { component: "sessiond", label: "Session daemon", runtimeVersion: "1.0.0", available: true, stale: false },
+      },
+      release: { packageName: "@gang-of-beads/pi-web", updateAvailable: false },
+      commands: {},
+      messages: [],
+      ...(waitingForDaemonRestart === undefined ? {} : { waitingForDaemonRestart }),
+    }).waitingForDaemonRestart;
+    expect([status(["Updates", "", 3, "Goals"]), status([]), status("Updates"), status(undefined)]).toEqual([["Updates", "Goals"], undefined, undefined, undefined]);
+  });
+
   it("parses desired and active PI WEB plugin lifecycle responses", () => {
     const recovery = {
       showSafeStart: "pi-web plugins safe-start show",

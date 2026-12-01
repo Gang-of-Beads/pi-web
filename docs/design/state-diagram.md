@@ -629,7 +629,7 @@ stateDiagram-v2
   - **A page.** A declared entry in the ≡ Go to page. Tapping it opens the plugin's own page, which the plugin draws.
   - **Appendages to fixed core states:** status-line notes and counts, row actions, docked cards (D2) and a settings page.
   - Nothing else: no bars, strips or drawers over or under the transcript (rule 7). The `drawerSections` contribution point is removed.
-- **Global prompts** such as an update offer are machine-scoped. The Updates plugin stores "asked for version v" per machine in its own storage and asks once per machine and version, never once per session.
+- **Global prompts** such as an update offer are machine-scoped. The machine's web server keeps "asked for version v" (`/api/pi-web/update/offer`, the storage the Updates plugin's server half used to keep), and the pop-up asks once per machine and version, never once per session.
 - **A page's own status belongs to the page.** The host draws no title row and no summary under the app bar (owner, 2026-10-01), so `summary` is no longer drawn. Each page says its own status inside itself (owner, 2026-10-02: this is the plugin's own design):
   - Git writes its branch and its ahead and behind counts (`main · ↑2 ↓1`) at the end of its own toolbar, as VS Code's status bar and lazygit's status panel do.
   - Git and Files write "out of date" in the same place while their listing predates a change they were told about, beside the Refresh that clears it.

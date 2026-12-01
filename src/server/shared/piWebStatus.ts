@@ -24,6 +24,7 @@ import { checkNpmAllowScripts, piWebGlobalInstallCommand, PI_WEB_PACKAGE_NAME, t
 import { ownService } from "./ownService.js";
 import { SESSIOND_REQUIRED_VERSION } from "./sessiondRequired.js";
 import { piWebUpdateState, type PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
+import { pluginsWait } from "../../shared/pluginWaitWords.js";
 import { declaredUpdateOffered, serviceRestartState } from "./serviceRestartState.js";
 import { installationRestartRefusal, installationRestartState, serviceRestartOffered, type InstallationRestartState } from "../../shared/serviceRestart.js";
 
@@ -103,6 +104,8 @@ export interface PiWebStatusOptions {
   updateRun?: PiWebUpdateRun;
   /** False on a phone that is not on Wi-Fi; the web process reads its interfaces. */
   unmetered?: boolean;
+  /** The plugins, by name, whose new server half waits for a restart of the session daemon. */
+  waitingForDaemon?: readonly string[];
   /** The service this web/API process runs as; the session daemon reports its own. */
   webOwnService?: () => Promise<PiWebOwnService>;
 }
@@ -225,7 +228,8 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
   };
   const backgroundEnabled = autoUpdateEnabled(options.loadConfig ?? loadPiWebConfig);
   const advice = release.updateAvailable && release.latestVersion !== undefined ? await updateAdvice[updateAdviceKind(commands.update)](checkNpmAllowScripts) : "";
-  const messages = [...buildMessages(components, release, commands, advice), ...piPackageMessages(options.piPackages)];
+  const waiting = sessiond.available ? options.waitingForDaemon ?? [] : [];
+  const messages = [...buildMessages(components, release, commands, advice, waiting), ...piPackageMessages(options.piPackages)];
   return {
     ...versionStatus,
     components,
@@ -247,6 +251,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
       nowMs: Date.now(),
       newer: isNewerPackageVersion,
     }),
+    ...(waiting.length === 0 ? {} : { waitingForDaemonRestart: [...waiting] }),
     messages,
     ...(options.piPackages === undefined ? {} : { piPackages: options.piPackages }),
   };
@@ -904,7 +909,7 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function buildMessages(components: PiWebStatusResponse["components"], release: PiWebReleaseStatus, commands: PiWebStatusResponse["commands"], updateAdviceText: string): PiWebStatusMessage[] {
+function buildMessages(components: PiWebStatusResponse["components"], release: PiWebReleaseStatus, commands: PiWebStatusResponse["commands"], updateAdviceText: string, waiting: readonly string[] = []): PiWebStatusMessage[] {
   const messages: PiWebStatusMessage[] = [];
   const installedVersion = components.web.installedVersion ?? components.web.runtimeVersion;
 
@@ -950,6 +955,18 @@ function buildMessages(components: PiWebStatusResponse["components"], release: P
       body: command === undefined
         ? `The session daemon is running ${formatVersion(components.sessiond.runtimeVersion)}, but ${formatVersion(components.sessiond.installedVersion)} is installed. Restart the session daemon service or process to use the installed version.`
         : `The session daemon is running ${formatVersion(components.sessiond.runtimeVersion)}, but ${formatVersion(components.sessiond.installedVersion)} is installed. Restart the daemon to use the installed version.`,
+      ...optionalMessageCommand(command),
+    });
+  }
+
+  /** A message of its own, whatever the versions say: the Updates page draws the daemon's version row in place of `sessiond-stale`. */
+  if (waiting.length > 0) {
+    const command = commands.restartSessiond ?? commands.restart;
+    messages.push({
+      id: "plugins-waiting",
+      severity: "warning",
+      title: "Plugins wait for the session daemon",
+      body: `${pluginsWait(waiting)} for the session daemon to restart; until then ${waiting.length === 1 ? "its page is" : "their pages are"} not shown. Restarting the daemon ends running sessions.`,
       ...optionalMessageCommand(command),
     });
   }

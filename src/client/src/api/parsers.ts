@@ -2235,9 +2235,17 @@ export function parsePiWebStatusResponse(value: unknown): PiWebStatusResponse {
     commands: parsePiWebCommands(record["commands"]),
     ...optionalField("autoUpdate", lenientAutoUpdateStatus(record["autoUpdate"])),
     ...optionalField("update", lenientUpdateState(record["update"])),
+    ...optionalField("waitingForDaemonRestart", lenientNames(record["waitingForDaemonRestart"])),
     messages: arrayOf(parsePiWebStatusMessage)(record["messages"]),
     ...optionalField("piPackages", lenientPiPackageUpdates(record["piPackages"])),
   };
+}
+
+/** The plugin names that wait for a restart; a list of anything else, or none, says nothing waits. */
+function lenientNames(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const names = value.filter((entry): entry is string => typeof entry === "string" && entry !== "");
+  return names.length === 0 ? undefined : names;
 }
 
 /**

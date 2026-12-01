@@ -1,6 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PiWebStatusResponse } from "../../shared/apiTypes.js";
-import { createPiWebStatusCache, type PiWebStatusCacheLoadOptions } from "./piWebStatusCache.js";
+import { createPiWebStatusCache, livePiWebStatus, type PiWebStatusCacheLoadOptions } from "./piWebStatusCache.js";
+
+describe("which statuses are answered live", () => {
+  it("keeps none that says something about to change: an update under way, a silent daemon, plugins waiting for it", () => {
+    const plain = status("plain");
+    expect([
+      livePiWebStatus(plain),
+      livePiWebStatus({ ...plain, update: { kind: "updating", version: "2", startedAt: "t", by: "reader" } }),
+      livePiWebStatus({ ...plain, components: { ...plain.components, sessiond: { ...plain.components.sessiond, available: false } } }),
+      livePiWebStatus({ ...plain, waitingForDaemonRestart: ["Goal"] }),
+      livePiWebStatus({ ...plain, update: { kind: "restart-daemon", installed: "2", running: "1", required: false } }),
+    ]).toEqual([false, true, true, true, false]);
+  });
+});
 
 describe("createPiWebStatusCache", () => {
   it("serves cached status while it is fresh", async () => {
