@@ -32,7 +32,7 @@ const MODE_WORDS: Readonly<Record<UpdateSubject, Readonly<Record<PiWebUpdateMode
   extensions: {
     quiet: () => "New versions are listed here, without a pop-up or a badge.",
     ask: () => "A pop-up offers each new version once.",
-    auto: (phone) => `npm extensions are installed in the background${phone ? ", on Wi-Fi" : ""}; a version that does not load is put back. The others are asked about.`,
+    auto: (phone) => `Installed in the background${phone ? ", on Wi-Fi" : ""}; a version that does not load is put back. A git checkout with local changes is asked about.`,
   },
 };
 

@@ -144,6 +144,7 @@ function piPackageUpdateFrom(value: unknown): PiPackageUpdateFact | undefined {
   const installed = optionalString(record["installed"]);
   const available = optionalString(record["available"]);
   const error = optionalString(record["error"]);
+  const revision = optionalString(record["revision"]);
   return {
     source,
     displayName,
@@ -154,6 +155,8 @@ function piPackageUpdateFrom(value: unknown): PiPackageUpdateFact | undefined {
     ...(error === undefined ? {} : { error }),
     serverPluginProcesses: SERVER_PROCESSES.filter((name) => Array.isArray(record["serverPluginProcesses"]) && record["serverPluginProcesses"].includes(name)),
     ...(record["background"] === true ? { background: true } : {}),
+    ...(revision === undefined ? {} : { revision }),
+    ...(record["localChanges"] === true ? { localChanges: true as const } : {}),
   };
 }
 

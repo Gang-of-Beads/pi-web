@@ -36,4 +36,19 @@ describe("an extension update that asks first", () => {
     await first;
     expect([busyWhileAsking, pending.asked, pending.posted, pending.created.busy()]).toEqual([true, ["ask"], [{ source: "npm:a" }], false]);
   });
+
+  it("asks before resetting checkouts with changes of their own, and updates only the others on a no", async () => {
+    const posted: unknown[] = [];
+    const asked: string[][] = [];
+    const created = createPiPackageUpdater({
+      machineId: "local",
+      fetchJson: (_path, init) => { posted.push(init?.body); return Promise.resolve({}); },
+      describeError: String,
+      askLocalChanges: (targets) => { asked.push(targets.map((target) => target.source)); return Promise.resolve(false); },
+    });
+    const mine = { ...pkg("mine"), source: "git:github.com/me/mine", kind: "git" as const, localChanges: true as const };
+    await created.updateAll([pkg("a"), mine]);
+    await created.update(pkg("b"));
+    expect([asked, posted]).toEqual([[["git:github.com/me/mine"]], [{ source: "npm:a" }, { source: "npm:b" }]]);
+  });
 });

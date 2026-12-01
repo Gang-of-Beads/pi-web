@@ -441,8 +441,18 @@ export interface PiPackageUpdate {
     error?: string;
     /** The processes that load a PI WEB server plugin the installed package brings; each needs a restart after an update. */
     serverPluginProcesses: PiPackageServerProcess[];
-    /** The machine installs this newer version by itself (its `autoUpdatePackages`): an offer leaves it to it. */
+    /** The machine installs this newer version by itself (extensions on Auto): an offer leaves it to it. */
     background?: boolean;
+    /** A git checkout's full installed commit (`installed` is its short form); what an update can be put back to. */
+    revision?: string;
+    /**
+     * A git checkout with a newer commit that has changes of its own: uncommitted, untracked or ignored
+     * files (but the install's lock file, node_modules and __pycache__), commits not on its origin
+     * upstream, or an upstream on another remote. pi's update resets and cleans the checkout, so these
+     * would be lost: it is never updated in the background, and an update asks first. Only read for a
+     * row with a newer commit; absent elsewhere says nothing.
+     */
+    localChanges?: true;
 }
 /**
  * Whether the machine listed its packages, or why there is nothing to compare: it skips update

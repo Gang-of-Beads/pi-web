@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { PiPackageUpdate } from "../../../shared/apiTypes.js";
-import { npmSourceAt } from "../piPackageService.js";
+import { npmSourceAt, sourceAt } from "../piPackageService.js";
 import { probeVerdict, type ExtensionLoadCheck } from "./extensionLoadProbe.js";
 import {
   PACKAGES_RETRY_MS,
@@ -23,6 +23,8 @@ const START = Date.parse("2026-11-30T10:00:00.000Z");
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const SOURCE = "npm:@acme/tool";
+const OLD_COMMIT = "a".repeat(40);
+const NEW_COMMIT = "b".repeat(40);
 const PAIR = `${SOURCE}@2.0.0`;
 
 function row(patch: Partial<PiPackageUpdate> = {}, without: readonly ("installed" | "available")[] = []): PiPackageUpdate {
@@ -111,15 +113,27 @@ describe("when a version may be tried", () => {
 });
 
 describe("which packages the background update takes", () => {
-  it("takes npm packages with a newer version only: never git, pinned, local, missing or failed ones", () => {
+  it("takes npm packages and clean git checkouts with a newer version: never pinned, local, missing or failed ones", () => {
     expect(packageCandidates([
       row(),
-      row({ source: "git:github.com/acme/repo", kind: "git", installed: "abc1234", available: "def5678" }),
+      row({ source: "git:github.com/acme/repo", kind: "git", installed: "abc1234", available: "def5678", revision: OLD_COMMIT }),
+      row({ source: "git:github.com/acme/changed", kind: "git", installed: "abc1234", available: "def5678", revision: OLD_COMMIT, localChanges: true }),
+      row({ source: "git:github.com/acme/unread", kind: "git", installed: "abc1234", available: "def5678" }),
       row({ source: "npm:pinned@1.0.0", state: "pinned" }),
       row({ source: "npm:current", state: "current", available: "1.0.0" }),
       row({ source: "npm:missing", state: "missing" }, ["installed"]),
       row({ source: "npm:failed", state: "failed" }, ["available"]),
-    ]).map((candidate) => candidate.source)).toEqual([SOURCE]);
+    ]).map((candidate) => [candidate.source, candidate.installed])).toEqual([[SOURCE, "1.0.0"], ["git:github.com/acme/repo", OLD_COMMIT]]);
+  });
+
+  it("puts a git checkout at its full commit, and never a pinned one", () => {
+    expect([
+      sourceAt("git:github.com/acme/repo", OLD_COMMIT),
+      sourceAt("https://github.com/acme/repo", OLD_COMMIT),
+      sourceAt("git:github.com/acme/repo@v1", OLD_COMMIT),
+      sourceAt("git:github.com/acme/repo", "abc1234"),
+      sourceAt("npm:tool", "1.0.0"),
+    ]).toEqual([`git:github.com/acme/repo@${OLD_COMMIT}`, `https://github.com/acme/repo@${OLD_COMMIT}`, undefined, undefined, "npm:tool@1.0.0"]);
   });
 
   it("names one exact npm version the way pi installs it, and refuses anything else", () => {
@@ -234,7 +248,7 @@ describe("the background pi package update", () => {
   });
 
   it("does not claim the old version stays when a try threw after npm installed the new one", () => {
-    const candidate = { source: SOURCE, installed: "1.0.0", available: "2.0.0", restarts: [] };
+    const candidate = { source: SOURCE, kind: "npm" as const, installed: "1.0.0", available: "2.0.0", restarts: [] };
     const thirdTry: PackagesUpdateRecord = { tries: { [PAIR]: { since: new Date(START).toISOString(), last: new Date(START).toISOString(), tries: 2 } }, failures: {} };
     const at = new Date(START + 10 * MINUTE).toISOString();
     const read = nextRecord(thirdTry, [row()], [{ candidate, installed: false, reason: "status lost", left: "2.0.0" }], START + 10 * MINUTE, at);
@@ -294,7 +308,7 @@ describe("the background pi package update", () => {
   it("counts an update that installed nothing new as a failed try", async () => {
     const w = await world({ update: () => undefined });
     await w.updater.check();
-    expect((await w.record()).tries[PAIR]?.reason).toContain("npm installed nothing new");
+    expect((await w.record()).tries[PAIR]?.reason).toContain("the update installed nothing new");
     expect(w.calls).toEqual([`update ${SOURCE}`]);
   });
 
@@ -310,7 +324,7 @@ describe("the background pi package update", () => {
     const other = "npm:@acme/other";
     const failed: PackagesUpdateRecord = { tries: {}, failures: { [SOURCE]: { words: "tool failed", at: new Date(START).toISOString(), installed: "1.0.0" } } };
     const otherRow = row({ source: other, displayName: "@acme/other", installed: "1.0.0", available: "1.1.0" });
-    const candidate = { source: other, installed: "1.0.0", available: "1.1.0", restarts: [] };
+    const candidate = { source: other, kind: "npm" as const, installed: "1.0.0", available: "1.1.0", restarts: [] };
     const next = nextRecord(failed, [row(), otherRow], [{ candidate, installed: true }], START, new Date(START).toISOString());
     expect(next.failures[SOURCE]?.words).toBe("tool failed");
     const after = [row(), { ...otherRow, installed: "1.1.0", state: "current" as const }];
@@ -336,8 +350,72 @@ describe("the load check's answer", () => {
 
 describe("the rows the background update installs", () => {
   it("marks the npm packages with a newer version while it is on, and nothing while it is off", () => {
-    const listing = { listing: "listed" as const, checking: false, packages: [row(), row({ source: "git:github.com/acme/tool", kind: "git" }), row({ source: "npm:@acme/pinned", state: "pinned" })] };
-    expect(withBackgroundRows(listing, true).packages.map((entry) => entry.background === true)).toEqual([true, false, false]);
+    const listing = { listing: "listed" as const, checking: false, packages: [row(), row({ source: "git:github.com/acme/tool", kind: "git", revision: OLD_COMMIT }), row({ source: "git:github.com/acme/mine", kind: "git", revision: OLD_COMMIT, localChanges: true }), row({ source: "npm:@acme/pinned", state: "pinned" })] };
+    expect(withBackgroundRows(listing, true).packages.map((entry) => entry.background === true)).toEqual([true, true, false, false]);
     expect(withBackgroundRows(listing, false)).toBe(listing);
+  });
+});
+
+describe("a git checkout in the background", () => {
+  const GIT = "git:github.com/acme/repo";
+
+  async function gitWorld(update: (head: { value: string }) => void, loads?: ExtensionLoadCheck) {
+    const dir = await mkdtemp(join(tmpdir(), "packages-update-git-"));
+    const head = { value: OLD_COMMIT };
+    const calls: string[] = [];
+    const updater = createPackagesUpdater({
+      enabled: () => true,
+      unmetered: () => true,
+      packages: () => Promise.resolve([row({ source: GIT, displayName: "acme/repo", kind: "git", installed: head.value.slice(0, 7), available: NEW_COMMIT.slice(0, 7), revision: head.value, state: head.value === NEW_COMMIT ? "current" : "newer" })]),
+      update: (source) => { calls.push(`update ${source}`); update(head); return Promise.resolve(); },
+      installAt: (source, version) => { calls.push(`installAt ${source} ${version}`); head.value = version; return Promise.resolve(); },
+      ...(loads === undefined ? {} : { loads: () => Promise.resolve(loads) }),
+      file: packagesUpdateFile(dir),
+      changed: () => undefined,
+      log: { info: () => undefined, warn: () => undefined },
+      now: () => START,
+    });
+    return { updater, head, calls, record: () => readPackagesUpdate(packagesUpdateFile(dir)) };
+  }
+
+  it("updates to the new commit and counts its try by the commit", async () => {
+    const w = await gitWorld((head) => { head.value = NEW_COMMIT; });
+    await w.updater.check();
+    expect([w.calls, w.head.value, (await w.record()).installed?.versions]).toEqual([[`update ${GIT}`], NEW_COMMIT, { [GIT]: NEW_COMMIT.slice(0, 7) }]);
+  });
+
+  it("puts the previous full commit back when the new one does not load, and says it by its short form", async () => {
+    const w = await gitWorld((head) => { head.value = NEW_COMMIT; }, { kind: "fails", reason: "extension threw" });
+    await w.updater.check();
+    const record = await w.record();
+    expect([w.calls, w.head.value, record.tries[`${GIT}@${NEW_COMMIT.slice(0, 7)}`]?.reason]).toEqual([[`update ${GIT}`, `installAt ${GIT} ${OLD_COMMIT}`], OLD_COMMIT, "extension threw"]);
+  });
+
+  it("leaves a checkout the reader changed after the run listed it, without spending its try", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "packages-update-git-"));
+    let reads = 0;
+    const calls: string[] = [];
+    const updater = createPackagesUpdater({
+      enabled: () => true,
+      unmetered: () => true,
+      packages: () => {
+        reads += 1;
+        return Promise.resolve([row({ source: GIT, kind: "git", installed: OLD_COMMIT.slice(0, 7), available: NEW_COMMIT.slice(0, 7), revision: OLD_COMMIT, ...(reads > 1 ? { localChanges: true as const } : {}) })]);
+      },
+      update: (source) => { calls.push(`update ${source}`); return Promise.resolve(); },
+      installAt: () => Promise.resolve(),
+      file: packagesUpdateFile(dir),
+      changed: () => undefined,
+      log: { info: () => undefined, warn: () => undefined },
+      now: () => START,
+    });
+    await updater.check();
+    expect([calls, (await readPackagesUpdate(packagesUpdateFile(dir))).tries]).toEqual([[], {}]);
+  });
+
+  it("keeps a failure standing while the old commit stays, reading it by its short form too", () => {
+    const failures = { [GIT]: { words: "acme/repo failed", at: "2026-11-30T10:00:00.000Z", installed: OLD_COMMIT } };
+    const listed = [row({ source: GIT, kind: "git", installed: OLD_COMMIT.slice(0, 7), revision: OLD_COMMIT })];
+    expect(packagesUpdateMessages({ tries: {}, failures }, listed, START).map((message) => message.id)).toEqual(["pi-packages-update-failed"]);
   });
 });

@@ -1,6 +1,6 @@
 import { html, nothing, render } from "lit";
 import type { HtmlTemplateTag, PluginHostUi } from "@gang-of-beads/pi-web/plugin-api";
-import { packageNaming, packageRestartNotes, packageVersions } from "./piPackageRows.js";
+import { LOCAL_CHANGES, packageNaming, packageRestartNotes, packageVersions } from "./piPackageRows.js";
 import type { PackageUpdateOutcome, PiPackageUpdater } from "./piPackageUpdater.js";
 import { offerAnswerWrites, type OfferAnswerWrites, type PiPackageUpdateFact, type UpdatesOfferAnswer, type UpdatesOfferLines } from "./updatesOffer.js";
 
@@ -170,7 +170,7 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
     close();
   };
 
-  const updateKey = (update: PiPackageUpdateFact) => html`<button type="button" ?disabled=${updater?.busy() ?? true} @click=${() => { void updater?.update(update); }}>Update</button>`;
+  const updateKey = (update: PiPackageUpdateFact) => html`<button type="button" ?disabled=${updater?.busy() ?? true} @click=${() => { void updater?.update(update); }}>${update.localChanges === true ? "Update…" : "Update"}</button>`;
   const LINE_END: Readonly<Record<LineEnd, (update: PiPackageUpdateFact) => unknown>> = {
     update: (update) => html`<span class="end">${updateKey(update)}</span>`,
     updating: () => html`<span class="end"><button type="button" disabled aria-busy="true">Updating…</button></span>`,
@@ -184,7 +184,7 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
     const naming = packageNaming(update);
     return html`<li class="line">
       <span class="title">${naming.name}</span>
-      <span class="detail"><span class="versions">${packageVersions(update)}</span> · ${naming.origin}</span>
+      <span class="detail"><span class="versions">${packageVersions(update)}</span> · ${naming.origin}${update.localChanges === true ? ` · ${LOCAL_CHANGES}` : ""}</span>
       ${LINE_END[lineEnd(outcome, updater !== undefined)](update)}
       ${outcome?.kind === "failed" ? html`<span class="why">${outcome.error}</span>` : null}
     </li>`;

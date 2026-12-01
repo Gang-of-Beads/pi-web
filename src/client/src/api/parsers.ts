@@ -2338,6 +2338,8 @@ function parsePiPackageUpdate(value: unknown): PiPackageUpdate {
     ...optionalField("error", optionalString(record, "error")),
     serverPluginProcesses: Array.isArray(record["serverPluginProcesses"]) ? record["serverPluginProcesses"].filter(isPiPackageServerProcess) : [],
     ...(record["background"] === true ? { background: true } : {}),
+    ...(typeof record["revision"] === "string" && record["revision"] !== "" ? { revision: record["revision"] } : {}),
+    ...(record["localChanges"] === true ? { localChanges: true as const } : {}),
   };
 }
 

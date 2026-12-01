@@ -139,8 +139,13 @@ while it stays installed, and each package's failure while the version it left i
 (a later success, a manual update or a removal retires it; a newer release does not, and another
 package's run does not).
 
-- Only npm packages of the user's scope, through pi's package manager (`update(source)`), because
-  only they have an exact way back: pi installs the previous version (`install`, not persisted).
+- npm packages and git checkouts of the user's scope (git since 2026-12-01; the version is the
+  commit), through pi's package manager (`update(source)`). The way back is exact for both: pi
+  installs the previous version, or the previous full commit as `source@<sha>` into the same
+  checkout (`install`, not persisted; pi's checkout path does not depend on the ref). A checkout
+  with changes of its own (`localChanges`: uncommitted or untracked files, commits not on its
+  upstream) is never taken, since pi's update resets it; the reader is asked instead, and the
+  Update key warns first.
 - Three tries a day per `source@version`, five minutes apart; the third failure is told and the
   version waits for the next day. A failure that left another version installed puts the previous
   one back, and a way back that fails three times is told at once. A try is counted before it
