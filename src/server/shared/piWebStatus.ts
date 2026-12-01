@@ -24,9 +24,9 @@ import { checkNpmAllowScripts, piWebGlobalInstallCommand, PI_WEB_PACKAGE_NAME, t
 import { ownService } from "./ownService.js";
 import { SESSIOND_REQUIRED_VERSION } from "./sessiondRequired.js";
 import { piWebUpdateState, type PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
-import { pluginsWait } from "../../shared/pluginWaitWords.js";
+import { updateModesOf, type UpdateModes } from "../../shared/updateModes.js";
 import { declaredUpdateOffered, serviceRestartState } from "./serviceRestartState.js";
-import { installationRestartRefusal, installationRestartState, serviceRestartOffered, type InstallationRestartState } from "../../shared/serviceRestart.js";
+import { installationRestartRefusal, installationRestartState, pluginsWait, serviceRestartOffered, type InstallationRestartState } from "../../shared/serviceRestart.js";
 
 const PI_WEB_NPM_SOURCE = `npm:${PI_WEB_PACKAGE_NAME}`;
 const DEFAULT_VERSION = "0.0.0-dev";
@@ -106,6 +106,8 @@ export interface PiWebStatusOptions {
   unmetered?: boolean;
   /** The plugins, by name, whose new server half waits for a restart of the session daemon. */
   waitingForDaemon?: readonly string[];
+  /** The machine's update modes, already resolved by the web process; read from its config otherwise. */
+  updateModes?: UpdateModes;
   /** The service this web/API process runs as; the session daemon reports its own. */
   webOwnService?: () => Promise<PiWebOwnService>;
 }
@@ -196,7 +198,7 @@ export async function getPiWebVersionStatus(daemon: PiWebStatusDaemon = new Sess
   return (await readPiWebVersionStatus(daemon, options)).version;
 }
 
-async function readPiWebVersionStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions): Promise<{ version: PiWebVersionResponse; sessiondOwnService: PiWebOwnService | undefined }> {
+async function readPiWebVersionStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions): Promise<{ version: PiWebVersionResponse; sessiondOwnService: PiWebOwnService | undefined; runningSessions: string[] | undefined }> {
   const [web, sessiond] = await Promise.all([
     getPiWebComponentStatus("web", options),
     getSessiondComponentStatus(daemon, options),
@@ -208,11 +210,12 @@ async function readPiWebVersionStatus(daemon: PiWebStatusDaemon, options: PiWebS
       components: { web, sessiond: sessiond.status },
     },
     sessiondOwnService: sessiond.ownService,
+    runningSessions: sessiond.runningSessions,
   };
 }
 
 export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaemonClient(), options: PiWebStatusOptions = {}): Promise<PiWebStatusResponse> {
-  const { version: versionStatus, sessiondOwnService } = await readPiWebVersionStatus(daemon, options);
+  const { version: versionStatus, sessiondOwnService, runningSessions } = await readPiWebVersionStatus(daemon, options);
   const { web, sessiond } = versionStatus.components;
   const release = await getLatestReleaseStatus(web.installedVersion ?? web.runtimeVersion ?? DEFAULT_VERSION, options.forceReleaseCheck === true);
   const ownServices = { web: await (options.webOwnService ?? ownService)(), sessiond: sessiondOwnService };
@@ -226,7 +229,8 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
     web: { ...web, serviceRestart: restartStates.web },
     sessiond: { ...sessiond, serviceRestart: restartStates.sessiond },
   };
-  const backgroundEnabled = autoUpdateEnabled(options.loadConfig ?? loadPiWebConfig);
+  const modes = options.updateModes ?? configuredUpdateModes(options.loadConfig ?? loadPiWebConfig);
+  const backgroundEnabled = modes.piWeb === "auto";
   const advice = release.updateAvailable && release.latestVersion !== undefined ? await updateAdvice[updateAdviceKind(commands.update)](checkNpmAllowScripts) : "";
   const waiting = sessiond.available ? options.waitingForDaemon ?? [] : [];
   const messages = [...buildMessages(components, release, commands, advice, waiting), ...piPackageMessages(options.piPackages)];
@@ -236,6 +240,8 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
     release,
     commands,
     autoUpdate: { enabled: backgroundEnabled },
+    updateModes: modes,
+    ...(options.unmetered === false ? { onMobileData: true as const } : {}),
     update: piWebUpdateState({
       installed: web.installedVersion ?? web.runtimeVersion,
       webRunning: web.runtimeVersion,
@@ -252,6 +258,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
       newer: isNewerPackageVersion,
     }),
     ...(waiting.length === 0 ? {} : { waitingForDaemonRestart: [...waiting] }),
+    ...(runningSessions === undefined ? {} : { runningSessions }),
     messages,
     ...(options.piPackages === undefined ? {} : { piPackages: options.piPackages }),
   };
@@ -424,7 +431,13 @@ function isSameOrWithin(parent: string, candidate: string): boolean {
 }
 
 /** The daemon's own runtime report, or why it could not be read. */
-type SessiondRuntimeRead = { kind: "read"; runtime: PiWebRuntimeComponent } | { kind: "failed"; error: string };
+type SessiondRuntimeRead = { kind: "read"; runtime: PiWebRuntimeComponent; runningSessions?: string[] } | { kind: "failed"; error: string };
+
+/** The names of the sessions a restart of the daemon would cut off; absent from a daemon older than the report. */
+function runningSessionsOf(answer: unknown): string[] | undefined {
+  const names: unknown = typeof answer === "object" && answer !== null ? Reflect.get(answer, "runningSessions") : undefined;
+  return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : undefined;
+}
 
 async function readSessiondRuntime(daemon: PiWebStatusDaemon): Promise<SessiondRuntimeRead> {
   try {
@@ -432,7 +445,8 @@ async function readSessiondRuntime(daemon: PiWebStatusDaemon): Promise<SessiondR
     if (upstream.statusCode < 200 || upstream.statusCode >= 300) return { kind: "failed", error: `runtime check returned HTTP ${String(upstream.statusCode)}` };
     const parsed: unknown = upstream.body === "" ? undefined : JSON.parse(upstream.body);
     const runtime = parsePiWebRuntimeComponent(parsed);
-    return runtime === undefined ? { kind: "failed", error: "runtime response did not include valid runtime information" } : { kind: "read", runtime };
+    const runningSessions = runningSessionsOf(parsed);
+    return runtime === undefined ? { kind: "failed", error: "runtime response did not include valid runtime information" } : { kind: "read", runtime, ...(runningSessions === undefined ? {} : { runningSessions }) };
   } catch (error) {
     return { kind: "failed", error: error instanceof Error ? error.message : String(error) };
   }
@@ -444,7 +458,7 @@ async function getSessiondRuntimeComponent(daemon: PiWebStatusDaemon): Promise<P
 }
 
 /** The daemon's status, and the service it reported for its own process, absent from a daemon that predates the report. */
-async function getSessiondComponentStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions = {}): Promise<{ status: PiWebComponentStatus; ownService?: PiWebOwnService }> {
+async function getSessiondComponentStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions = {}): Promise<{ status: PiWebComponentStatus; ownService?: PiWebOwnService; runningSessions?: string[] }> {
   const read = await readSessiondRuntime(daemon);
   if (read.kind === "failed") return { status: unavailableSessiond(read.error) };
   const runtime = read.runtime;
@@ -461,7 +475,7 @@ async function getSessiondComponentStatus(daemon: PiWebStatusDaemon, options: Pi
     ...(runtime.piVersion === undefined ? {} : { piVersion: runtime.piVersion }),
     stale: isInstalledVersionNewer(status.installedVersion, runtimeVersion),
     available: true,
-  }, ...(runtime.ownService === undefined ? {} : { ownService: runtime.ownService }) };
+  }, ...(runtime.ownService === undefined ? {} : { ownService: runtime.ownService }), ...(read.runningSessions === undefined ? {} : { runningSessions: read.runningSessions }) };
 }
 
 function unavailableSessiondRuntime(error: string): PiWebRuntimeComponent {
@@ -835,16 +849,16 @@ async function isGitCheckoutWithUpstream(path: string): Promise<boolean> {
     && await commandSucceeds("git", ["-C", path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
 }
 
-/** The saved update command; a config that cannot be read saves none, and the status still answers. */
-/** Off when the config cannot be read: an update nobody asked for is the worse mistake. */
-function autoUpdateEnabled(loadConfig: () => LoadedPiWebConfig): boolean {
+/** The modes the config says, without the pop-up's memory: a config that cannot be read reads as Ask, so nothing installs unasked. */
+function configuredUpdateModes(loadConfig: () => LoadedPiWebConfig): UpdateModes {
   try {
-    return loadConfig().config.autoUpdate === true;
+    return updateModesOf(loadConfig().config, false);
   } catch {
-    return false;
+    return updateModesOf({}, false);
   }
 }
 
+/** The saved update command; a config that cannot be read saves none, and the status still answers. */
 function savedUpdateCommand(loadConfig: () => LoadedPiWebConfig): string | undefined {
   try {
     return loadConfig().config.updateCommand;

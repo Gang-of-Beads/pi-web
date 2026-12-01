@@ -3,7 +3,7 @@ import type { PiWebStatusResponse } from "../../shared/apiTypes.js";
 import { createPiWebStatusCache, livePiWebStatus, type PiWebStatusCacheLoadOptions } from "./piWebStatusCache.js";
 
 describe("which statuses are answered live", () => {
-  it("keeps none that says something about to change: an update under way, a silent daemon, plugins waiting for it", () => {
+  it("keeps none that says something about to change: an update under way, a silent daemon, plugins waiting for it, a due restart naming what runs", () => {
     const plain = status("plain");
     expect([
       livePiWebStatus(plain),
@@ -11,7 +11,9 @@ describe("which statuses are answered live", () => {
       livePiWebStatus({ ...plain, components: { ...plain.components, sessiond: { ...plain.components.sessiond, available: false } } }),
       livePiWebStatus({ ...plain, waitingForDaemonRestart: ["Goal"] }),
       livePiWebStatus({ ...plain, update: { kind: "restart-daemon", installed: "2", running: "1", required: false } }),
-    ]).toEqual([false, true, true, true, false]);
+      livePiWebStatus({ ...plain, update: { kind: "restart-daemon", installed: "2", running: "1", required: true } }),
+      livePiWebStatus({ ...plain, update: { kind: "restart-web", installed: "2", running: "1" } }),
+    ]).toEqual([false, true, true, true, false, true, false]);
   });
 });
 

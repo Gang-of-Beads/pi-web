@@ -366,8 +366,20 @@ export type PiWebUpdateState =
   | { readonly kind: "unknown"; readonly reason: "not-checked" | "check-failed" | "no-version" | "daemon-silent" };
 
 export interface PiWebAutoUpdateStatus {
-  /** The reader's switch (`autoUpdate` in the machine's config). */
+  /** Whether PI WEB's own mode is Auto (`updateModes.piWeb`), kept for pages older than the modes. */
   enabled: boolean;
+}
+
+/**
+ * How new versions reach a machine, one step of one ladder per subject (owner, 2026-12-01): `quiet`
+ * lists them on the Updates page only, `ask` offers each once in a pop-up, `auto` installs what the
+ * machine can by itself and asks about the rest.
+ */
+export type PiWebUpdateMode = "quiet" | "ask" | "auto";
+
+export interface PiWebUpdateModes {
+  readonly piWeb: PiWebUpdateMode;
+  readonly extensions: PiWebUpdateMode;
 }
 
 export interface PiWebStatusResponse extends PiWebVersionResponse {
@@ -395,6 +407,16 @@ export interface PiWebStatusResponse extends PiWebVersionResponse {
    * its plugins (its log says why) and from a PI WEB older than it, so its absence proves nothing.
    */
   waitingForDaemonRestart?: readonly string[];
+  /**
+   * The sessions, by name, a restart of the session daemon would cut off right now; empty when none
+   * runs. Absent when the daemon did not answer and from a daemon older than the report, so its
+   * absence says nothing about what runs.
+   */
+  runningSessions?: readonly string[];
+  /** The machine's update modes; absent from a PI WEB older than them. */
+  updateModes?: PiWebUpdateModes;
+  /** The machine is a phone on mobile data now: an update would download over it. */
+  onMobileData?: true;
   messages: PiWebStatusMessage[];
   /** The machine's user-scope pi packages and their newest versions; absent from a PI WEB that does not report them, which says nothing about updates. */
   piPackages?: PiPackageUpdates;
@@ -645,6 +667,29 @@ export interface PluginListRow {
    * older host leaves it out.
    */
   readonly toggle?: PluginListRowToggle;
+  /**
+   * One of a few options on the row's first line, at its right end, drawn as the page's buttons
+   * joined with the chosen one in the accent colour; the detail stays under the title. A row that
+   * opens or carries a `toggle` does not draw it. An older host draws the row's `value` instead, so
+   * set `value` to the chosen option's label.
+   */
+  readonly choice?: PluginListRowChoice;
+}
+
+export interface PluginListChoiceOption {
+  readonly id: string;
+  readonly label: string;
+  /** Not choosable here; say why in the row's detail. */
+  readonly disabled?: boolean;
+}
+
+export interface PluginListRowChoice {
+  readonly options: readonly PluginListChoiceOption[];
+  /** The id of the option in force; none drawn chosen when it matches no option. */
+  readonly selected: string;
+  /** A choice being saved: every option is held until it answers. */
+  readonly busy?: boolean;
+  readonly onSelect: (optionId: string) => void;
 }
 
 /** A labelled checkbox the way Settings draws its checkboxes (`PluginHostUi.renderToggle`, a list row's `toggle`). */

@@ -1,7 +1,7 @@
 import { html, svg } from "lit";
 import { requirePluginBackendRevision } from "../../../shared/pluginBackendProtocol";
 import { pluginsPath } from "../api/clients";
-import type { PluginFleet } from "../../../shared/pluginApiTypes";
+import type { PiWebUpdateModes, PluginFleet } from "../../../shared/pluginApiTypes";
 import { PluginFactBus, type PluginFactKind, type PluginFactPayloads } from "./pluginFacts";
 import { askPlugin, askPluginOr, pluginPageDrawFailure } from "./pluginContainment";
 import type { ActivityNoteContribution, QualifiedActivityNoteContribution, ListActionContribution, ListKind, ListLabelContribution, ListItem, ListSection, ListSectionContribution, QualifiedListActionContribution, QualifiedListLabelContribution, QualifiedListSectionContribution, SessionSectionContribution, SessionSectionSubject, ComposerContribution, NavSectionContribution, QualifiedNavSectionContribution, PluginHostUi, PluginSettings, MessageRendererContribution, QualifiedMessageRendererContribution, CodeFenceRendererContribution, QualifiedCodeFenceRendererContribution, ToolRendererContribution, QualifiedToolRendererContribution, MessageActionContribution, QualifiedMessageActionContribution, PluginLifecycleEvent, PluginLifecycleEventKind, PluginLifecycleListener, QualifiedSettingsSectionContribution, SettingsSectionContribution, PiWebPluginRegistration, PluginAction, QualifiedComposerContribution, PluginRuntimeContext, QualifiedContributionId, QualifiedPluginAction, ReservedActionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspaceLabelContribution, QualifiedWorkspacePanelContribution, GlobalPanelContext, GlobalPanelContribution, QualifiedGlobalPanelContribution, ThemeContribution, ThemePairContribution, WorkspaceLabelContext, WorkspaceLabelContribution, WorkspaceLabelItem, WorkspaceHost, WorkspacePanelContext, WorkspacePanelContribution, WorkspacePluginBinding } from "./types";
@@ -70,6 +70,7 @@ export class PluginRegistry {
   private readonly fetchJson: ((path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>) | undefined;
   private readonly readPiWebStatus: ((machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>) | undefined;
   private readonly savePiWebAutoUpdate: ((machineId: string, enabled: boolean) => Promise<void>) | undefined;
+  private readonly savePiWebUpdateModes: ((machineId: string, modes: Partial<PiWebUpdateModes>) => Promise<void>) | undefined;
   private readonly applyPiWebUpdate: ((machineId: string) => Promise<void>) | undefined;
   private readonly openPage: ((pageId: QualifiedContributionId) => void) | undefined;
 
@@ -77,10 +78,11 @@ export class PluginRegistry {
   private readonly fleet: PluginFleetSource | undefined;
   private readonly facts = new PluginFactBus({ "machine.reachability-changed": (listening) => { this.fleet?.watchReachability(listening); } });
 
-  constructor(hostServices?: { fetchJson?: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>; readPiWebStatus?: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>; savePiWebAutoUpdate?: (machineId: string, enabled: boolean) => Promise<void>; applyPiWebUpdate?: (machineId: string) => Promise<void>; ui?: PluginHostUi; openPage?: (pageId: QualifiedContributionId) => void; fleet?: PluginFleetSource }) {
+  constructor(hostServices?: { fetchJson?: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>; readPiWebStatus?: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>; savePiWebAutoUpdate?: (machineId: string, enabled: boolean) => Promise<void>; savePiWebUpdateModes?: (machineId: string, modes: Partial<PiWebUpdateModes>) => Promise<void>; applyPiWebUpdate?: (machineId: string) => Promise<void>; ui?: PluginHostUi; openPage?: (pageId: QualifiedContributionId) => void; fleet?: PluginFleetSource }) {
     this.fetchJson = hostServices?.fetchJson;
     this.readPiWebStatus = hostServices?.readPiWebStatus;
     this.savePiWebAutoUpdate = hostServices?.savePiWebAutoUpdate;
+    this.savePiWebUpdateModes = hostServices?.savePiWebUpdateModes;
     this.applyPiWebUpdate = hostServices?.applyPiWebUpdate;
     this.openPage = hostServices?.openPage;
     this.ui = hostServices?.ui;
@@ -113,6 +115,7 @@ export class PluginRegistry {
       if (registration.settings !== undefined) this.settingsByPlugin.set(runtimePluginId, Object.freeze({ ...registration.settings }));
       const readPiWebStatus = this.readPiWebStatus;
       const savePiWebAutoUpdate = this.savePiWebAutoUpdate;
+      const savePiWebUpdateModes = this.savePiWebUpdateModes;
       const applyPiWebUpdate = this.applyPiWebUpdate;
       const statusMachineId = registration.machineId ?? "local";
       const fleet = this.fleet?.open();
@@ -131,6 +134,7 @@ export class PluginRegistry {
         ...(this.ui === undefined ? {} : { ui: this.ui }),
         ...(readPiWebStatus === undefined ? {} : { readPiWebStatus: (options?: { readonly fresh?: boolean }) => readPiWebStatus(statusMachineId, options) }),
         ...(savePiWebAutoUpdate === undefined ? {} : { savePiWebAutoUpdate: (enabled: boolean) => savePiWebAutoUpdate(statusMachineId, enabled) }),
+        ...(savePiWebUpdateModes === undefined ? {} : { savePiWebUpdateModes: (modes: Partial<PiWebUpdateModes>) => savePiWebUpdateModes(statusMachineId, modes) }),
         ...(applyPiWebUpdate === undefined ? {} : { applyPiWebUpdate: () => applyPiWebUpdate(statusMachineId) }),
         ...(this.openPage === undefined ? {} : { openPage: this.openPage }),
         on: <K extends PluginLifecycleEventKind>(kind: K, listener: PluginLifecycleListener<K>) => this.subscribe(runtimePluginId, kind, listener),

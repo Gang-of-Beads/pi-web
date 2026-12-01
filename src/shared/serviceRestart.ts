@@ -64,3 +64,40 @@ export const SERVICE_RESTART_NOTES: Readonly<Record<PiWebServiceRestartState, st
   "not-under-service-manager": installationRestartRefusal["other-installation"],
   unknown: installationRestartRefusal.unconfirmed,
 };
+
+/**
+ * "Updates waits", "Updates and Goals wait": the plugins that wait for a restart, as the strip and
+ * the Updates page's message both say it (owner, 2026-12-01: name the plugin that waits).
+ */
+export function pluginsWait(names: readonly string[]): string {
+  if (names.length <= 1) return `${names[0] ?? "A plugin"} waits`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""} wait`;
+}
+
+const NAMED_SESSIONS = 3;
+
+const sessionCount = (count: number): string => `${String(count)} running ${count === 1 ? "session" : "sessions"}`;
+
+function namedSessions(names: readonly string[]): string {
+  const quoted = names.slice(0, NAMED_SESSIONS).map((name) => `“${name}”`);
+  const more = names.length - quoted.length;
+  if (more > 0) return `${quoted.join(", ")} and ${String(more)} more`;
+  if (quoted.length <= 1) return quoted[0] ?? "";
+  return `${quoted.slice(0, -1).join(", ")} and ${quoted[quoted.length - 1] ?? ""}`;
+}
+
+/**
+ * How a sentence asking for a restart of the session daemon ends, by what that restart stops
+ * (owner, 2026-12-01): ": nothing is running right now.", ", which stops 2 running sessions.", or a
+ * plain "." where the daemon did not say what runs.
+ */
+export function daemonRestartEnding(running: readonly string[] | undefined): string {
+  if (running === undefined) return ".";
+  return running.length === 0 ? ": nothing is running right now." : `, which stops ${sessionCount(running.length)}.`;
+}
+
+/** What a restart of the session daemon stops, in a sentence of its own that names the sessions; said before the restart is confirmed. */
+export function daemonRestartStops(running: readonly string[] | undefined): string {
+  if (running === undefined) return "Sessions running on this machine stop while the session daemon restarts.";
+  return running.length === 0 ? "Nothing is running right now." : `Restarting stops ${sessionCount(running.length)}: ${namedSessions(running)}.`;
+}

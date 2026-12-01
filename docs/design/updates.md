@@ -24,8 +24,8 @@ wins. Every surface reads it and nothing decides again.
 | `restart-web` | the installed build is newer than the web process | the package is in; the process is not |
 | `restart-daemon` | the installed build is newer than the daemon, and the web build's `SESSIOND_REQUIRED_VERSION` is newer than the daemon | as above, for the daemon, and the web build needs it |
 | `background` | a release is newer, the machine updates unattended, its switch is on | `waiting: wifi` on a phone off Wi-Fi |
-| `available` | a release is newer and the machine can start its update itself | the pop-up's only state |
-| `manual` | a release is newer and the machine updates by hand (no command, or one it cannot start detached: Docker, `pi-web run`, Windows) | steps, no key |
+| `available` | a release is newer and the machine can start its update itself | offered by the pop-up with Update |
+| `manual` | a release is newer and the machine updates by hand (no command, or one it cannot start detached: Docker, `pi-web run`, Windows) | the command to run there, with Copy; no Update key |
 | `current` | nothing else holds | |
 | `unknown` | nothing above holds and something is not known | `not-checked`, `check-failed`, `no-version`, `daemon-silent` (the session daemon did not answer; a newer release, and a release check that was skipped or failed, are said first) |
 
@@ -40,16 +40,38 @@ so its pages go missing. The status names those plugins in `waitingForDaemonRest
 whose `pluginRestartVerdict` is `daemon`), by the name their server half gave, else by their id made
 readable, and only while the daemon answers. The strip asks for the daemon's restart whatever the
 state, after an update under way, a failed one and the web process's own restart have been said: none
-of those restarts the daemon. The Updates page says it in a `plugins-waiting` message of its own. A
+of those restarts the daemon. The Updates page says it in its "Restart to finish" group. A
 current copy that failed or refused its API is not waiting (the Plugins page reports it), nor is a
 plugin whose web process runs an older copy too, since a daemon restart alone would not bring it back.
 
 A status that says something about to change is answered live rather than from the web process's
-one-minute cache (`livePiWebStatus`): an update under way, a session daemon that does not answer, and
-plugins waiting for it. A restart started from the page forgets the cached status, and once the
+one-minute cache (`livePiWebStatus`): an update under way, a session daemon that does not answer,
+plugins waiting for it, and a daemon restart the build requires (it names the sessions running now). A restart started from the page forgets the cached status, and once the
 page's realtime socket opens again it reads the plugin manifest and the status again, so a daemon
 restart made from the Updates page or a terminal brings the pages back without a reload. The strip's
 own restart reloads the page only once the daemon answers again with none of those plugins waiting.
+
+## Modes
+
+Updates v3.1 (owner, 2026-12-01): two subjects, PI WEB and its extensions, each **Quiet**, **Ask**
+or **Auto**, kept by the machine as `updates: { piWeb, extensions }` (`src/shared/updateModes.ts`).
+The three are one ladder, not separate switches: Quiet lists a new version on the Updates page and
+nothing more, Ask also offers it once in the pop-up, and Auto installs what the machine can install
+by itself and asks about the rest, as Ask would. The older switches are read as modes until a mode
+is saved (`autoUpdate` and `autoUpdatePackages` as Auto, the extensions pop-up turned off as Quiet).
+The status carries `updateModes`; `autoUpdate.enabled` stays for pages older than the modes.
+
+The badge on Updates counts what should remind the reader: a failed update, a due restart, a daemon
+that does not answer, and a new version only where its subject asks (`badgeCount`). Mobile data is
+not a setting: a phone machine's background installs wait for Wi-Fi, and an Update pressed while the
+machine (not the browser) is on mobile data asks first (`onMobileData` in the status).
+
+A due restart names what it stops: the daemon reports the sessions with work under way in its
+`/runtime` answer, and the status carries them as `runningSessions`, which is why a status with a due
+daemon restart is answered live. The Updates page names them from that status. The strip, whose
+status may be minutes old, ends its sentence by the machine's live working flag ("nothing is running
+right now" when it is not set, no claim when it is) and names the sessions in the question it asks
+before restarting the daemon, from a status read then.
 
 ## The run
 
@@ -74,24 +96,34 @@ background's alike:
 
 ## Who says what
 
-- Strip: `updating`, `failed`, `restart-web`, `restart-daemon` of the server the page came from, shown
+- Strip: `updating`, `failed`, `restart-web`, `restart-daemon` of the server the page came from, one
+  sentence each and at most one button (v3.1): Restart restarts only what has to restart, the web
+  process for `restart-web` and the daemon for `restart-daemon` and waiting plugins, asking first
+  when that stops sessions; where this server's own services cannot restart it, Open Updates instead.
+  Left out while this server's Updates page is on screen, except the reload strip. Shown
   while that machine is selected, plus a page older than its own server (which reads as reload, on
   any machine). With another machine selected its state is on its Updates page, and this server's
   waits for the reader to come back: the strip's Restart restarts this server, so it never speaks for
   another. Never a state that is only news. Closable per state and version: the dismissal is the
   drawn strip's. While a run is under way the page reads the status again every ten seconds, so its
   end shows at once. The page reloads itself once per server version per tab.
-- Pop-up: `available` only, re-reads the status once before showing, and no longer offers a version
-  the machine already answered. It starts the update through `POST /api/pi-web/update/apply`. What
+- Pop-up: `available`, and `manual` with the command to run on the machine and Copy, unless PI WEB's
+  mode is Quiet; extensions with a new version unless theirs is. It re-reads the status once before
+  showing, and no longer offers a version the machine already answered. Not now (and closing it)
+  asks again tomorrow, Skip these versions settles them, and "Install new versions automatically"
+  sets the listed subjects to Auto. It starts the update through `POST /api/pi-web/update/apply`. What
   the machine remembers of its answers is the web process's (`GET` and `POST /api/pi-web/update/offer`,
   `src/server/web/updates/updateOffer.ts`), kept in the files the Updates plugin's server half used:
   that server half ran in the session daemon, and a daemon left on an older build held the whole
   plugin back, so the Updates page went missing exactly when a restart was due.
 - What the background installs is not offered (owner, 2026-11-30): PI WEB's own release then reads
   `background`, never `available`, and a pi package the background package update takes (an npm
-  package of the user's scope with a newer version, while `autoUpdatePackages` is on) comes marked
+  package of the user's scope with a newer version, while extensions are on Auto) comes marked
   `background` in the status and is left out of the pop-up. The Updates page still lists it, with its key.
-- Updates page: the state in a row with its reason and the command's last lines; keys per state.
+- Updates page: "Restart to finish" while a restart is due, then PI WEB (the state on its first row,
+  with its reason and the command's last lines, and the mode), Extensions (new versions first, the
+  rest in one row that opens, and the mode), and This machine (what has no other row, and About this
+  machine with the install, the update command, the services and a manual restart).
 - Settings → Machines: the state in a word; the fleet Update skips a machine that is updating.
 - The page reloads itself for a new build when nothing is in the way: no turn running in any session
   of the machine, nothing typed or attached in the composer, no dialog, sheet or Settings open, a
@@ -99,7 +131,7 @@ background's alike:
 
 ## Pi packages in the background
 
-`autoUpdatePackages` (owner, 2026-11-30) updates extensions apart from PI WEB, with its own record
+Extensions on Auto (`autoUpdatePackages` until 2026-12-01; owner, 2026-11-30) update apart from PI WEB, with its own record
 (`src/server/web/updates/packagesUpdate.ts`). It is not a state of `piWebUpdateState`: the machine
 state is about PI WEB's own version, and an extension update needs no restart and no reload. Its word
 reaches the reader as status messages on the Updates page: what the latest run installed, for a day

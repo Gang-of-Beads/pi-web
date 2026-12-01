@@ -87,7 +87,7 @@ The plan as approved:
 | Row style | **Grouped list**: rows inside one rounded group per section, a hairline between rows, the section title above the group. Not one card per row. |
 | Which pages | **Status pages**: updates, info, git's lists (at the time also background-runs, subagents, goals and relays). Navigation lists (projects, workspaces, machines) stay on `listStyles`. |
 | Empty page | **A centered dashed box** carrying the plugin's words for "none"; the same box carries "reading" and "could not read". |
-| Updates page | **As mocked**: a PI WEB group (version, latest, installed from, the action buttons) and a Services group (web and session daemon with their running versions and restart buttons). No command text on the page. |
+| Updates page | **v3.1** (owner, 2026-12-01): Restart to finish while a restart is due, PI WEB (the version or new release on its first row, a `choice` row for Quiet · Ask · Auto), Extensions (new versions first, the rest in one row that opens) and This machine (About this machine opens to the install, the update command and the services). A command shows only where the machine cannot run it itself. |
 | Nix install, no update command saved | Say "managed by your nix configuration" and link to the Settings field where the command is saved. No command text. |
 | Terminal keys | Termux's two rows of seven docked at the bottom of the terminal, with `/` and `-` replaced by ^C and `|`; CTRL and ALT are one-shot modifiers. |
 

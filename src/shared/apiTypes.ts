@@ -30,6 +30,7 @@ import type {
   PiWebStatusMessage,
   PiWebStatusResponse,
   PiWebStatusSeverity,
+  PiWebUpdateModes,
   PiWebVersionResponse,
   TerminalCommandRun,
   TerminalCommandRunHandle,
@@ -267,6 +268,11 @@ export interface PiWebConfigValues {
    * two are switched on apart.
    */
   autoUpdatePackages?: boolean;
+  /**
+   * How new versions reach this machine: Quiet, Ask or Auto for PI WEB and for its extensions
+   * (`src/shared/updateModes.ts`). A subject set here wins over `autoUpdate` and `autoUpdatePackages`.
+   */
+  updates?: Partial<PiWebUpdateModes>;
   /** Tiles per row in the Navigate lists, per layout; see PiWebListTilesConfig. */
   listTiles?: PiWebListTilesConfig;
   /**

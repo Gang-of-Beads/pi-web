@@ -5,7 +5,7 @@ import type { AppState } from "../appState";
 import type { SettingsSection } from "../settingsRoute";
 import type { FileSuggestion, PluginFleet, PluginListModel, PluginMachineFacts, PluginReadFailure, PluginSessionFacts, StagedFileRequest, WorkspaceUploadBatchProgress, WorkspaceUploadCancelHandle } from "../../../shared/pluginApiTypes";
 import type { LocalContributionId, PluginId, QualifiedContributionId } from "./ids";
-import type { PluginButton, PluginExpandableRow, PluginMessageField, PluginOutputView, PluginPanelComposer, PluginPanelSession, PluginToggle } from "../../../shared/pluginApiTypes";
+import type { PiWebUpdateModes, PluginButton, PluginExpandableRow, PluginMessageField, PluginOutputView, PluginPanelComposer, PluginPanelSession, PluginToggle } from "../../../shared/pluginApiTypes";
 import type { StagedFile, CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlot, ComposerStatusLine, ContributionPresentation, GlobalPanelScope, HtmlTemplateTag, ListActionContribution, ListLabelContribution, ListSectionContribution, MessageRendererViewModel, NavProjectSnapshot, NavProjectsLoad, NavSectionDisplay, NavStatusSnapshot, NavProjectTrustActions, NavWorkspaceTrustActions, PluginBreakpoints, PluginDialog, PluginDialogHandle, PluginLifecycleEventKind, PluginLifecycleListener, PluginProjectCreateInput, PluginProjectFolders, PluginProjectTrustRead, PluginSettings, SessionSectionContribution, SvgTemplateTag, ThemeColorScheme, ThemePairContribution, ThemeTokens, ToolRendererContribution, WorkspaceBackend, WorkspaceLabelItem, WorkspacePanelIcon } from "../../../plugin-api";
 
 export type { ComposerSendResult, ListContext, ListItem, ListItemAction, ListItemContext, ListKind, ListSection } from "../../../shared/pluginApiTypes";
@@ -144,6 +144,8 @@ export interface PluginActivationContext {
    * the background update.
    */
   readonly savePiWebAutoUpdate?: (enabled: boolean) => Promise<void>;
+  /** Save how new versions reach the machine this registration belongs to (its `updates` config). */
+  readonly savePiWebUpdateModes?: (modes: Partial<PiWebUpdateModes>) => Promise<void>;
   /** Start this machine's PI WEB update, which the machine follows to its end. */
   readonly applyPiWebUpdate?: () => Promise<void>;
   readonly openPage?: (pageId: QualifiedContributionId) => void;
@@ -690,11 +692,10 @@ export interface PluginRuntimeContext {
 
 /**
  * Local ids of the actions the shell runs from keys it draws itself: `add-project` from its
- * Add project keys, `add-machine` from Add machine, and `restart-pi-web` from the version strip that
- * asks for a restart after an update was installed. A plugin claims the key by contributing its
+ * Add project keys and `add-machine` from Add machine. A plugin claims the key by contributing its
  * action under that id; the shell names the slot, never the plugin.
  */
-export type ReservedActionId = "add-project" | "add-machine" | "restart-pi-web";
+export type ReservedActionId = "add-project" | "add-machine";
 
 export interface PluginAction {
   id: LocalContributionId;

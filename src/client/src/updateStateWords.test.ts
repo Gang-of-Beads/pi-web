@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { daemonRestartLanded, daemonStripWords, stripChoice, stripDismissalKey, updateStateKey, updateStrip, waitingDismissalSpent } from "./updateStateWords.js";
+import { daemonRestartLanded, daemonStripWords, stripRunning, stripChoice, stripDismissalKey, updateStateKey, updateStrip, waitingDismissalSpent } from "./updateStateWords.js";
 
 describe("what the version strip speaks about", () => {
   it("shows an update under way, a failure, and a web restart", () => {
@@ -94,19 +94,31 @@ describe("plugins that wait for the session daemon", () => {
     ]).toEqual(["current:|waiting:Background runs", "current:|waiting:Background runs,Voice", "restart-daemon:2"]);
   });
 
-  it("say what is installed, who waits, and that a restart ends running sessions", () => {
-    const stillRuns = "this server's session daemon still runs";
+  it("say what the restart finishes and what it stops", () => {
     expect([
-      daemonStripWords({ kind: "current" }, ["Background runs"], stillRuns),
-      daemonStripWords({ kind: "restart-daemon", installed: "2.202612.1", running: "2.202611.14", required: false }, ["Updates", "Goals"], stillRuns),
-      daemonStripWords({ kind: "restart-daemon", installed: "2.202612.1", running: "2.202611.9", required: true }, [], stillRuns),
-      daemonStripWords({ kind: "current" }, ["Updates", "Goals", "Voice"], stillRuns),
+      daemonStripWords({ kind: "current" }, ["Background runs"], ["pi web", "nix-config"]),
+      daemonStripWords({ kind: "restart-daemon", installed: "2.202612.1", running: "2.202611.14", required: false }, ["Updates", "Goals"], []),
+      daemonStripWords({ kind: "restart-daemon", installed: "2.202612.1", running: "2.202611.9", required: true }, [], []),
+      daemonStripWords({ kind: "restart-daemon", installed: "2.202612.1", running: "2.202611.9", required: true }, ["Goals"], ["one"]),
+      daemonStripWords({ kind: "current" }, ["Updates", "Goals", "Voice"], undefined),
     ]).toEqual([
-      "Background runs waits for a restart of the session daemon. Restarting it ends running sessions.",
-      "PI WEB 2.202612.1 is installed, but this server's session daemon still runs 2.202611.14. Updates and Goals wait for its restart. Restarting it ends running sessions.",
-      "PI WEB 2.202612.1 is installed, but this server's session daemon still runs 2.202611.9. Restarting it ends running sessions.",
-      "Updates, Goals and Voice wait for a restart of the session daemon. Restarting it ends running sessions.",
+      "Background runs waits for a restart, which stops 2 running sessions.",
+      "Updates and Goals wait for a restart: nothing is running right now.",
+      "PI WEB 2.202612.1 is installed. Restart to finish: nothing is running right now.",
+      "PI WEB 2.202612.1 is installed and Goals waits for the restart. Restart to finish, which stops 1 running session.",
+      "Updates, Goals and Voice wait for a restart.",
     ]);
+  });
+
+  it("take what runs from the live flag first, and never say a stale nothing or a stale count", () => {
+    expect([
+      stripRunning(false, ["old"]),
+      stripRunning(true, ["a"]),
+      stripRunning(true, []),
+      stripRunning(true, undefined),
+      stripRunning(undefined, []),
+      stripRunning(undefined, undefined),
+    ]).toEqual([[], undefined, undefined, undefined, [], undefined]);
   });
 });
 

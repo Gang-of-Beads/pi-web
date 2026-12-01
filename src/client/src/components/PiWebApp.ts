@@ -166,7 +166,9 @@ import { goToScope, type GoToScope, type NavigateListScope, type ShownPageKind }
 import { quickSwitcherSessionStates, sessionIdsIn } from "../quickSwitcher";
 import { noteRecentOpen, quickOpenRow, readQuickOpenScope, readRecentOpens, writeQuickOpenScope, type QuickOpenRow, type QuickOpenScope, type RecentOpen } from "../quickOpen";
 import { restartHasLanded, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
-import { daemonRestartLanded, daemonStripWords, stripChoice, stripDismissalKey, waitingDismissalSpent } from "../updateStateWords";
+import { daemonRestartLanded, daemonStripWords, stripChoice, stripDismissalKey, stripRunning, waitingDismissalSpent } from "../updateStateWords";
+import { daemonRestartStops } from "../../../shared/serviceRestart";
+import { CORE_STATUS_FLAGS } from "../../../shared/machineStatus";
 import { oneRowPerIdentity } from "../transcriptInvariant";
 import { readPinnedSessionIds, togglePinnedSessionId, writePinnedSessionIds } from "../sessionPins";
 import { readPinnedProjectIds, togglePinnedProjectId, writePinnedProjectIds } from "../projectPins";
@@ -347,10 +349,6 @@ function forgetTabValue(key: string): void {
 
 const PI_WEB_STATUS_REFRESH_MS = 15 * 60 * 1000;
 
-const STALE_PROCESS_WORDS: Record<StaleProcess, (server: string) => string> = {
-  web: (server) => `${server} still runs`,
-  sessiond: (server) => `${server}'s session daemon still runs`,
-};
 // Surface backed up: the pi-web runtime status readout (header health, self-
 // update banner). Nothing events it; the tab re-reads on this slow cadence.
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
@@ -1479,17 +1477,18 @@ export class PiWebApp extends LitElement {
     const state = this.ownUpdateState();
     const waiting = this.ownWaitingPlugins();
     const strip = stripChoice(this.versionStrip.kind, state, waiting);
-    if (strip === "none" || this.dismissedVersionStrip === this.stripKey()) return null;
+    /** This server's Updates page says the same, with the same Restart (owner, 2026-12-01); it says nothing about this page's own build. */
+    if (strip === "none" || this.dismissedVersionStrip === this.stripKey() || (strip !== "reload" && this.ownUpdatesPageOnScreen())) return null;
     const dismiss = html`<button type="button" class="dismiss" aria-label="Close" title="Close" @click=${() => { this.dismissVersionStrip(this.stripKey()); }}>×</button>`;
-    const action = this.plugins.getReservedAction(this.createPluginRuntimeContext(), "restart-pi-web");
-    const restartKey = (process: StaleProcess): TemplateResult => action === undefined
+    /** Where this server's own services cannot restart it (no service manager, `pi-web run`, a container), the Updates page says how instead of a key that is refused. */
+    const restartKey = (process: StaleProcess): TemplateResult => this.ownRestartOffered(process)
       ? html`<button type="button" ?disabled=${this.stripRestarting} @click=${() => { void this.restartFromStrip(process); }}>${this.stripRestarting ? "Restarting…" : "Restart"}</button>`
-      : html`<button type="button" @click=${() => { this.runAction(action); }}>${action.title}</button>`;
+      : html`<button type="button" @click=${() => { this.openUpdatesPage(); }}>Open Updates</button>`;
     switch (strip) {
       case "reload":
         return html`
           <div class="reload-banner" role="status" aria-live="polite">
-            <span>The server was updated to ${this.versionStrip.kind === "reload" ? this.versionStrip.serverVersion : ""}; this page is running ${__PI_WEB_CLIENT_VERSION__}.</span>
+            <span title=${`This page runs ${__PI_WEB_CLIENT_VERSION__}.`}>PI WEB ${this.versionStrip.kind === "reload" ? this.versionStrip.serverVersion : ""} is ready.</span>
             <button type="button" @click=${() => { this.hardReloadApp(); }}>Reload</button>${dismiss}
           </div>`;
       case "updating": {
@@ -1502,19 +1501,19 @@ export class PiWebApp extends LitElement {
       case "failed":
         return html`
           <div class="reload-banner" role="status" aria-live="polite">
-            <span>${state?.kind === "failed" ? state.reason : "The update did not install."}</span>
+            <span>${state?.kind === "failed" ? `PI WEB ${state.version} did not install.` : "The update did not install."}</span>
             <button type="button" @click=${() => { this.openUpdatesPage(); }}>Open Updates</button>${dismiss}
           </div>`;
       case "restart-web":
         return html`
           <div class="reload-banner" role="status" aria-live="polite">
-            <span>PI WEB ${state?.kind === "restart-web" ? state.installed : ""} is installed, but ${STALE_PROCESS_WORDS.web("this server")} ${state?.kind === "restart-web" ? state.running : ""}. Restart PI WEB to finish the update.</span>
+            <span>PI WEB ${state?.kind === "restart-web" ? state.installed : ""} is installed. Restart to finish; sessions keep running.</span>
             ${restartKey("web")}${dismiss}
           </div>`;
       case "restart-daemon":
         return html`
           <div class="reload-banner" role="status" aria-live="polite">
-            <span>${daemonStripWords(state, waiting, STALE_PROCESS_WORDS.sessiond("this server"))}</span>
+            <span>${daemonStripWords(state, waiting, stripRunning(this.localWorking(), this.state.piWebStatus?.runningSessions))}</span>
             ${restartKey("sessiond")}${dismiss}
           </div>`;
     }
@@ -1538,6 +1537,32 @@ export class PiWebApp extends LitElement {
   /** The plugins that wait for this server's session daemon to restart, under the same rule as its state. */
   private ownWaitingPlugins(): readonly string[] {
     return selectedMachineId(this.state) === LOCAL_MACHINE_ID ? this.state.piWebStatus?.waitingForDaemonRestart ?? [] : [];
+  }
+
+  /**
+   * Whether this server's Updates page is on screen: beside the chat on a desktop, or as the page a
+   * phone shows (a phone keeps the page in its column while the chat covers it).
+   */
+  private ownUpdatesPageOnScreen(): boolean {
+    if (selectedMachineId(this.state) !== LOCAL_MACHINE_ID) return false;
+    const visible = this.isDesktopSideBySideLayout() ? this.workspacePanelOnScreen() : mainViewClass(this.displayMainView()) === "workspace-view";
+    if (!visible) return false;
+    const shown = this.shownPageId();
+    return this.activeGlobalPanels().some((panel) => panel.id === shown && panel.localId === "global.updates");
+  }
+
+  /** Whether this server's own services restart the process, as its restart route requires: the status names a restart command only then. */
+  private ownRestartOffered(process: StaleProcess): boolean {
+    const status = this.state.piWebStatus;
+    if (status === undefined || status.components.web.installation?.kind === "docker") return false;
+    const command = process === "web" ? status.commands.restartWeb : status.commands.restartSessiond;
+    return command !== undefined && command !== "";
+  }
+
+  /** The live working flag of this server's machine: an absent flag is "not set" in a snapshot that arrived, unknown without one. */
+  private localWorking(): boolean | undefined {
+    const snapshot = this.state.machineStatusSnapshots[LOCAL_MACHINE_ID];
+    return snapshot === undefined ? undefined : snapshot.machine[CORE_STATUS_FLAGS.working] === true;
   }
 
   /** The Updates page of a machine, by the id the plugin registry qualified it to, and only that machine's. */
@@ -2097,19 +2122,23 @@ export class PiWebApp extends LitElement {
   }
 
   /**
-   * Restart the stale process from the strip itself, for a page whose Plugins do not contribute the
-   * restart action (and for one that has another machine selected, where that action belongs to the
-   * other one). Reload cannot finish this: the page is current, the process is not.
+   * Restart the stale process from the strip itself: only what has to restart (owner, 2026-12-01).
+   * Reload cannot finish this: the page is current, the process is not. A daemon restart asks first,
+   * naming the sessions it stops from a status read now; the key is held from the first press, so
+   * two presses cannot stack two questions or two restarts.
    *
    * A web restart can take the connection down before its own reply arrives, so only a refusal the
    * server did answer stops here; a reply that never came is followed by the same wait.
    */
   private async restartFromStrip(process: StaleProcess): Promise<void> {
     if (this.stripRestarting) return;
-    if (process === "sessiond" && !(await this.confirm({ title: "Restart the session daemon?", message: "Sessions running on this server stop while the daemon restarts.", confirmLabel: "Restart", tone: "danger" }))) return;
-    const waited = process === "sessiond" ? this.ownWaitingPlugins() : [];
     this.stripRestarting = true;
     try {
+      if (process === "sessiond") {
+        const running = (await piWebApi.piWebStatus(LOCAL_MACHINE_ID).catch(() => undefined))?.runningSessions;
+        if (!(await this.confirm({ title: "Restart the session daemon?", message: daemonRestartStops(running), confirmLabel: "Restart", tone: "danger" }))) return;
+      }
+      const waited = process === "sessiond" ? this.ownWaitingPlugins() : [];
       await piWebApi.restartPiWeb(process).catch((error: unknown) => { if (error instanceof HttpError) throw error; });
       const landed = waited.length > 0 ? await this.daemonRestartedFor(waited) : await this.restartedWithinAMinute(process);
       if (!landed) throw new Error("PI WEB did not come back restarted within a minute. Check its service, then try again.");
@@ -7367,6 +7396,7 @@ function createPluginRegistry(dialogHost: PluginDialogHost, readPiWebStatus: (ma
     ui: createPluginHostUi(dialogHost),
     readPiWebStatus,
     savePiWebAutoUpdate: async (machineId, enabled) => { await configApi.saveConfig({ autoUpdate: enabled }, machineId); },
+    savePiWebUpdateModes: async (machineId, modes) => { await configApi.saveConfig({ updates: modes }, machineId); },
     applyPiWebUpdate: async (machineId) => { await fleetApi.start(machineId, "update"); },
     openPage,
     fleet,

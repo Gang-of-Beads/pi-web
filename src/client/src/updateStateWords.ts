@@ -1,5 +1,5 @@
 import type { PiWebUpdateState } from "../../shared/pluginApiTypes";
-import { pluginsWait } from "../../shared/pluginWaitWords";
+import { daemonRestartEnding, pluginsWait } from "../../shared/serviceRestart";
 
 /**
  * What each machine update state says where a reader meets it (owner, 2026-11-29;
@@ -79,13 +79,27 @@ export function updateStrip(state: PiWebUpdateState | undefined, waiting: readon
 }
 
 /**
- * The daemon restart strip's sentence: what is installed when the daemon runs an older build, who
- * waits for it, and that a restart stops running sessions.
+ * The daemon restart strip's sentence (owner, 2026-12-01, Updates v3.1): what the restart finishes
+ * (the installed PI WEB, the plugins that wait for it) and what it stops, "PI WEB 2.202612.1 is
+ * installed. Restart to finish: nothing is running right now." or "Background runs waits for a
+ * restart, which stops 2 running sessions."
  */
-export function daemonStripWords(state: PiWebUpdateState | undefined, waiting: readonly string[], daemonStillRuns: string): string {
-  const installed = state?.kind === "restart-daemon" ? `PI WEB ${state.installed} is installed, but ${daemonStillRuns} ${state.running}.` : undefined;
-  const waits = waiting.length === 0 ? undefined : `${pluginsWait(waiting)} for ${installed === undefined ? "a restart of the session daemon" : "its restart"}.`;
-  return [installed, waits, "Restarting it ends running sessions."].filter((part) => part !== undefined).join(" ");
+export function daemonStripWords(state: PiWebUpdateState | undefined, waiting: readonly string[], running: readonly string[] | undefined): string {
+  const ending = daemonRestartEnding(running);
+  const installed = state?.kind === "restart-daemon" && state.required ? state.installed : undefined;
+  if (installed === undefined) return `${pluginsWait(waiting)} for a restart${ending}`;
+  return waiting.length === 0 ? `PI WEB ${installed} is installed. Restart to finish${ending}` : `PI WEB ${installed} is installed and ${pluginsWait(waiting)} for the restart. Restart to finish${ending}`;
+}
+
+/**
+ * What runs, for the strip: the machine's live working flag, which a snapshot sends only when set.
+ * Nothing working is "nothing is running right now"; something working is said without a count,
+ * since the status that names the sessions may be minutes old (the restart's question names them,
+ * read then). Without a snapshot the status's list stands.
+ */
+export function stripRunning(working: boolean | undefined, reported: readonly string[] | undefined): readonly string[] | undefined {
+  if (working === undefined) return reported;
+  return working ? undefined : [];
 }
 
 /** A closed strip about waiting plugins is spent once nothing waits: the same plugin waiting again later is a new strip. */

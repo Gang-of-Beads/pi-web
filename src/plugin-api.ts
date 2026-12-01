@@ -1,5 +1,5 @@
 import type { CSSResultGroup, TemplateResult } from "lit";
-import type { FileSuggestion, ProjectFolderListing, ProjectFolderListingRequest, ForegroundToken, MessageRoleToken, PluginListModel, PluginReadFailure, LegacyThemeToken, SemanticSurfaceToken, ShapeTypographyToken, TerminalCommandRun, TerminalInfo, DeleteWorkspaceFileResponse, FileContentResponse, FileTreeResponse, JsonValue, MachineKind, MoveWorkspaceFileOptions, MoveWorkspaceFileResponse, PiWebStatusResponse, TerminalCommandRunHandle, WorkspaceProviderMetadata, WorkspaceRemovalPresentation, WorkspaceUploadBatchProgress, WorkspaceUploadCancelHandle, StagedFileRequest, StagedFileState, WriteWorkspaceFileOptions, WriteWorkspaceFileResponse, MachineConnection, PluginFleet, PluginMachineFacts, PluginSessionFacts, ListContext, ListItemAction, ListItemContext, ListKind, ListSection } from "./shared/pluginApiTypes.js";
+import type { PiWebUpdateModes, FileSuggestion, ProjectFolderListing, ProjectFolderListingRequest, ForegroundToken, MessageRoleToken, PluginListModel, PluginReadFailure, LegacyThemeToken, SemanticSurfaceToken, ShapeTypographyToken, TerminalCommandRun, TerminalInfo, DeleteWorkspaceFileResponse, FileContentResponse, FileTreeResponse, JsonValue, MachineKind, MoveWorkspaceFileOptions, MoveWorkspaceFileResponse, PiWebStatusResponse, TerminalCommandRunHandle, WorkspaceProviderMetadata, WorkspaceRemovalPresentation, WorkspaceUploadBatchProgress, WorkspaceUploadCancelHandle, StagedFileRequest, StagedFileState, WriteWorkspaceFileOptions, WriteWorkspaceFileResponse, MachineConnection, PluginFleet, PluginMachineFacts, PluginSessionFacts, ListContext, ListItemAction, ListItemContext, ListKind, ListSection } from "./shared/pluginApiTypes.js";
 
 export type { ThemeToken } from "./shared/pluginApiTypes.js";
 export type { PiWebUpdateState } from "./shared/pluginApiTypes.js";
@@ -55,6 +55,8 @@ export type {
   PluginListRead,
   PluginListRow,
   PluginListRowToggle,
+  PluginListRowChoice,
+  PluginListChoiceOption,
   PluginListStatus,
   PluginListTone,
   PluginListWords,
@@ -83,6 +85,8 @@ export type {
   PiWebStatusMessage,
   PiWebStatusResponse,
   PiWebStatusSeverity,
+  PiWebUpdateMode,
+  PiWebUpdateModes,
   PiWebVersionResponse,
   SessionCreatedFact,
   SessionFactScope,
@@ -115,7 +119,7 @@ export type {
 } from "./shared/pluginApiTypes.js";
 
 export { CORE_STATUS_FLAGS } from "./shared/machineStatus.js";
-export { SERVICE_RESTART_NOTES } from "./shared/serviceRestart.js";
+export { daemonRestartEnding, daemonRestartStops, pluginsWait, SERVICE_RESTART_NOTES } from "./shared/serviceRestart.js";
 export { workspaceFileRefusalOf, type WorkspaceFileRefusal } from "./shared/apiTypes.js";
 import type { ProjectTrustDefault } from "./shared/apiTypes.js";
 
@@ -166,10 +170,17 @@ export interface PluginActivationContext {
   readonly readPiWebStatus?: (options?: { readonly fresh?: boolean }) => Promise<unknown>;
   /**
    * Turn the background update of the machine this registration belongs to on or off (its
-   * `autoUpdate` config). Rejects when the machine could not save it. Absent on hosts older than
+   * `autoUpdate` config, which a saved `updates.piWeb` overrides: the Updates page of a machine
+   * older than the modes uses it). Rejects when the machine could not save it. Absent on hosts older than
    * the background update.
    */
   readonly savePiWebAutoUpdate?: (enabled: boolean) => Promise<void>;
+  /**
+   * Save how new versions reach the machine this registration belongs to: Quiet, Ask or Auto for PI
+   * WEB and for its extensions (its `updates` config). Rejects when the machine could not save them.
+   * Absent on hosts older than the modes.
+   */
+  readonly savePiWebUpdateModes?: (modes: Partial<PiWebUpdateModes>) => Promise<void>;
   /** Start this machine's PI WEB update, which the machine follows to its end. Rejects when it could not start or one is already under way. Absent on hosts older than the tracked update. */
   readonly applyPiWebUpdate?: () => Promise<void>;
   /** Show one of the app's pages by its qualified id (a plugin's global or workspace page), as Go to does. Absent on older hosts. */
@@ -1033,12 +1044,10 @@ export interface PluginRuntimeContext {
 }
 
 /**
- * An entry of the action palette. Three local ids are reserved for keys the shell draws itself:
- * it runs the active action with id `add-project` from its Add project keys, the one with id
- * `add-machine` from Add machine, and the one with id `restart-pi-web` from the version strip that
- * says a newer PI WEB is installed but not yet running (the action's title is the strip's button,
- * offered while the page's own machine is selected), so a plugin that provides one of those flows
- * contributes its action under that id.
+ * An entry of the action palette. Two local ids are reserved for keys the shell draws itself: it
+ * runs the active action with id `add-project` from its Add project keys and the one with id
+ * `add-machine` from Add machine, so a plugin that provides one of those flows contributes its
+ * action under that id. The version strip restarts PI WEB itself.
  */
 export interface PluginAction {
   id: LocalContributionId;

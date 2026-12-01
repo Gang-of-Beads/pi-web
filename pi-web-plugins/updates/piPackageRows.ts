@@ -1,14 +1,14 @@
 import type { PiWebStatusResponse, PluginButton, PluginListAction, PluginListGroup, PluginListRow } from "@gang-of-beads/pi-web/plugin-api";
+import type { InfoLine, Opening } from "./updatesPage.js";
 import type { PackageUpdateOutcome, PiPackageUpdater } from "./piPackageUpdater.js";
 import type { PiPackageUpdateFact } from "./updatesOffer.js";
 
 /**
- * The Updates page's "Pi packages" group for the machine on screen.
- *
- * The group's state and each row's state are named by one classifier each and drawn through one
- * table each, as the rest of the page is. A status without a package block was not reported to
- * this page, which an older PI WEB on either end explains: that is said, never drawn as "no
- * updates", and a machine that could not list its packages says so in its own words.
+ * The Updates page's "Extensions" group for the machine on screen (owner, 2026-12-01, v3.1): the
+ * extensions with something to say first, each with its own key, then one row for the rest, which
+ * opens. The group's state and each row's state are named by one classifier each and drawn through
+ * one table each. A status without a package block was not reported to this page, which an older
+ * PI WEB on either end explains: that is said, never drawn as "no updates".
  */
 
 type PiPackages = PiWebStatusResponse["piPackages"];
@@ -17,16 +17,11 @@ type RowBody = Omit<PluginListRow, "id" | "title">;
 export interface PiPackageGroupActions {
   /** Runs the updates; absent when this host cannot call the machine. */
   readonly updater: PiPackageUpdater | undefined;
-  /** The machine's pop-up switch as the reader sees it, a choice being saved included; `undefined` while it is unknown. */
-  readonly popupEnabled: boolean | undefined;
-  readonly popupSave: PopupSwitchSave;
-  readonly togglePopup: ((enabled: boolean) => void) | undefined;
-  /** The host draws a row's own key and checkbox (they arrived with `ui.renderToggle`); an older host gets the group's buttons. */
+  /** The host draws a row's own key (they arrived with `ui.renderToggle`); an older host gets the group's buttons. */
   readonly rowControls: boolean;
+  /** The row of the extensions with nothing new, which opens. */
+  readonly rest: Opening;
 }
-
-/** Where the switch's last change stands: written, being written, or refused by the machine (the stored state is drawn again). */
-export type PopupSwitchSave = "settled" | "saving" | "failed";
 
 type GroupState = "unreported" | "skipped" | "no-profile" | "listing-failed" | "none-installed" | "listed";
 
@@ -42,11 +37,11 @@ function groupState(piPackages: PiPackages): GroupState {
 }
 
 const GROUP_ROW: Readonly<Record<Exclude<GroupState, "listed">, (piPackages: PiPackages) => PluginListRow>> = {
-  unreported: () => ({ id: "unreported", title: "Pi package updates were not reported to this page.", detail: "A different PI WEB version, on this machine or on the one serving this page, reports them in a way this page cannot read." }),
+  unreported: () => ({ id: "unreported", title: "Extension updates were not reported to this page.", detail: "A different PI WEB version, on this machine or on the one serving this page, reports them in a way this page cannot read." }),
   skipped: () => ({ id: "skipped", title: "This machine skips update checks." }),
   "no-profile": () => ({ id: "no-profile", title: "No active agent profile." }),
-  "listing-failed": (piPackages) => ({ id: "listing-failed", title: "This machine could not list its pi packages.", ...(piPackages?.listingError === undefined ? {} : { detail: piPackages.listingError }) }),
-  "none-installed": () => ({ id: "none-installed", title: "No pi packages installed for this machine's user." }),
+  "listing-failed": (piPackages) => ({ id: "listing-failed", title: "This machine could not list its extensions.", ...(piPackages?.listingError === undefined ? {} : { detail: piPackages.listingError }) }),
+  "none-installed": () => ({ id: "none-installed", title: "No extensions installed for this machine's user." }),
 };
 
 type RowState = PiPackageUpdateFact["state"] | "updating" | "updated" | "update-failed";
@@ -180,57 +175,72 @@ export function packageRestartNotes(packages: readonly PiPackageUpdateFact[], up
   return [RELOAD_NOTE, ...serverPlugins, PROVIDER_NOTE];
 }
 
-const POPUP_TITLE = "Offer new versions in a pop-up";
-const POPUP_DETAIL = "On this machine · each version once";
+/** States with nothing to do or to tell: drawn in the row that opens, not one row each. */
+const SETTLED: ReadonlySet<RowState> = new Set(["current", "pinned", "local"]);
 
-const POPUP_NOT_SAVED = "not saved";
+const SHOWN_NAMES = 3;
 
-/** The pop-up switch, the group's last row: a checkbox where the host draws one, else its state as a value. A refused change says so. */
-function popupRow(actions: PiPackageGroupActions): PluginListRow {
-  const enabled = actions.popupEnabled;
-  const toggle = actions.togglePopup;
-  const failed = actions.popupSave === "failed";
-  const row: PluginListRow = { id: "popup", title: POPUP_TITLE, detail: POPUP_DETAIL };
-  if (enabled === undefined) return { ...row, value: "unknown" };
-  if (!actions.rowControls || toggle === undefined) return { ...row, value: joined(enabled ? "on" : "off", failed ? POPUP_NOT_SAVED : undefined) };
-  return {
-    ...row,
-    ...(failed ? { status: { label: POPUP_NOT_SAVED, tone: "problem" } } : {}),
-    toggle: { checked: enabled, busy: actions.popupSave === "saving", onChange: (checked) => { toggle(checked); } },
-  };
+function namesOf(packages: readonly PiPackageUpdateFact[]): string {
+  const names = packages.map((update) => packageNaming(update).name);
+  const shown = names.slice(0, SHOWN_NAMES).join(", ");
+  return names.length > SHOWN_NAMES ? `${shown} and ${String(names.length - SHOWN_NAMES)} more` : shown;
 }
 
-/** An older host has no checkbox: the switch is the heading's button there. */
-function fallbackPopupAction(actions: PiPackageGroupActions): PluginListAction | undefined {
-  const toggle = actions.togglePopup;
-  const enabled = actions.popupEnabled;
-  if (actions.rowControls || toggle === undefined || enabled === undefined) return undefined;
-  return { id: "popup-toggle", label: enabled ? "Turn pop-up off" : "Turn pop-up on", busy: actions.popupSave === "saving", run: () => { toggle(!enabled); } };
+/** The settled extensions as the lines of the row that opens. */
+function settledLine(update: PiPackageUpdateFact): InfoLine {
+  const naming = packageNaming(update);
+  const body = ROW_BODY[rowState(update, undefined)](update, naming.origin, undefined);
+  return { id: `package:${update.source}`, title: naming.name, ...(body.value === undefined ? {} : { value: body.value }), ...(body.detail === undefined ? {} : { detail: body.detail }) };
+}
+
+/** "12 more · up to date", or "14 extensions · up to date" when nothing above it: the rest in one row that opens. */
+function settledRow(settled: readonly PiPackageUpdateFact[], others: number, actions: PiPackageGroupActions, drawLines: (lines: readonly InfoLine[]) => unknown): PluginListRow[] {
+  if (settled.length === 0) return [];
+  const count = String(settled.length);
+  return [{
+    id: "settled",
+    title: others > 0 ? `${count} more` : `${count} ${settled.length === 1 ? "extension" : "extensions"}`,
+    value: settled.every((update) => update.state === "current") ? "up to date" : "nothing to update",
+    detail: namesOf(settled),
+    expansion: { expanded: actions.rest.open, onToggle: actions.rest.toggle, body: () => drawLines(settled.map(settledLine)) },
+  }];
 }
 
 function groupHeading(piPackages: PiPackages, checked: string | undefined): string {
-  if (piPackages?.checking === true) return "Pi packages · checking…";
-  return checked === undefined ? "Pi packages" : `Pi packages · checked ${checked}`;
+  if (piPackages?.checking === true) return "Extensions · checking…";
+  return checked === undefined ? "Extensions" : `Extensions · checked ${checked}`;
 }
 
-export function piPackagesGroup(piPackages: PiPackages, actions: PiPackageGroupActions, checked: string | undefined): { readonly group: PluginListGroup; readonly notes: readonly string[] } {
+/** What the page puts in the group besides the packages: the "New versions" row and the check key. */
+export interface ExtensionsGroupParts {
+  readonly mode: PluginListRow | undefined;
+  readonly check: PluginListAction | undefined;
+  readonly drawLines: (lines: readonly InfoLine[]) => unknown;
+}
+
+export function piPackagesGroup(status: PiWebStatusResponse, actions: PiPackageGroupActions, checked: string | undefined, parts: ExtensionsGroupParts): { readonly group: PluginListGroup; readonly notes: readonly string[] } {
+  const piPackages = status.piPackages;
   const state = groupState(piPackages);
-  if (state === "unreported") return { group: { id: "pi-packages", heading: "Pi packages", rows: [GROUP_ROW.unreported(piPackages)] }, notes: [] };
+  const mode = parts.mode === undefined ? [] : [parts.mode];
+  const check = parts.check === undefined ? [] : [parts.check];
+  /** What the background update said stands whatever the listing does: a failure the badge counts is always on the page. */
+  const said = status.messages.filter((message) => message.id === "pi-packages-update-failed" || message.id === "pi-packages-update")
+    .map((message): PluginListRow => ({ id: `message:${message.id}`, title: message.id === "pi-packages-update-failed" ? "A background update failed" : "Updated in the background", ...(message.id === "pi-packages-update-failed" ? { status: { label: "failed", tone: "problem" as const } } : {}), ...(message.body === "" ? {} : { detail: message.body }) }));
+  if (state === "unreported") return { group: { id: "pi-packages", heading: "Extensions", rows: [...said, GROUP_ROW.unreported(piPackages), ...mode], actions: check }, notes: [] };
   const heading = groupHeading(piPackages, checked);
-  const popupAction = fallbackPopupAction(actions);
   if (state !== "listed") {
     return {
-      group: { id: "pi-packages", heading, rows: [GROUP_ROW[state](piPackages), popupRow(actions)], ...(popupAction === undefined ? {} : { headingAction: popupAction }) },
+      group: { id: "pi-packages", heading, rows: [...said, GROUP_ROW[state](piPackages), ...mode], actions: check },
       notes: state === "none-installed" ? [USER_SCOPE_NOTE] : [],
     };
   }
   const packages = piPackages?.packages ?? [];
   const pending = pendingPackageUpdates(packages, actions.updater);
-  const rows = [...packages.map((update) => piPackageRow(update, actions)), ...(piPackages?.unreadable ?? []).map(unreadableRow), popupRow(actions)];
+  const settled = packages.filter((update) => SETTLED.has(rowState(update, actions.updater?.outcome(update))));
+  const shown = packages.filter((update) => !settled.includes(update));
+  const unreadable = (piPackages?.unreadable ?? []).map(unreadableRow);
+  const rows = [...said, ...shown.map((update) => piPackageRow(update, actions)), ...unreadable, ...settledRow(settled, shown.length + unreadable.length, actions, parts.drawLines), ...mode];
   const notes = [...packageRestartNotes(packages, actions.updater), USER_SCOPE_NOTE];
-  if (!actions.rowControls) {
-    return { group: { id: "pi-packages", heading, rows, actions: fallbackUpdateActions(pending, actions.updater), ...(popupAction === undefined ? {} : { headingAction: popupAction }) }, notes };
-  }
-  const updateAll = updateAllAction(pending, actions.updater);
-  return { group: { id: "pi-packages", heading, rows, ...(updateAll === undefined ? {} : { headingAction: updateAll }) }, notes };
+  const keys = actions.rowControls ? [updateAllAction(pending, actions.updater)].filter((action) => action !== undefined) : fallbackUpdateActions(pending, actions.updater);
+  return { group: { id: "pi-packages", heading, rows, actions: [...keys, ...check] }, notes };
 }

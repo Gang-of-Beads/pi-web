@@ -308,6 +308,43 @@ describe("PI WEB status", () => {
     }
   });
 
+  it("names the sessions a daemon restart would stop, an empty list included, and says nothing for a daemon that does not report them", async () => {
+    process.env["PI_WEB_SKIP_VERSION_CHECK"] = "1";
+    disableDockerRuntimeEnv();
+    const home = await tempHome();
+    try {
+      process.env["HOME"] = home;
+      const reporting = (runningSessions: unknown) => {
+        const daemon = new SessionDaemonClient();
+        vi.spyOn(daemon, "request").mockResolvedValue({ statusCode: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...runningSessiondRuntime(), runningSessions }) });
+        return daemon;
+      };
+      const running = await getPiWebStatus(reporting(["pi web", 7, "nix-config"]));
+      const idle = await getPiWebStatus(reporting([]));
+      const older = await getPiWebStatus(daemonWithRuntime(runningSessiondRuntime()));
+      expect([running.runningSessions, idle.runningSessions, "runningSessions" in older]).toEqual([["pi web", "nix-config"], [], false]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("carries the machine's update modes, and says a phone is on mobile data", async () => {
+    process.env["PI_WEB_SKIP_VERSION_CHECK"] = "1";
+    disableDockerRuntimeEnv();
+    const home = await tempHome();
+    try {
+      process.env["HOME"] = home;
+      const daemon = daemonWithRuntime(runningSessiondRuntime());
+      const phone = await getPiWebStatus(daemon, { updateModes: { piWeb: "auto", extensions: "quiet" }, unmetered: false });
+      const desk = await getPiWebStatus(daemon, { updateModes: { piWeb: "ask", extensions: "ask" }, unmetered: true });
+      expect([phone.updateModes, phone.onMobileData, phone.autoUpdate, desk.onMobileData, desk.autoUpdate]).toEqual([
+        { piWeb: "auto", extensions: "quiet" }, true, { enabled: true }, undefined, { enabled: false },
+      ]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("names the plugins that wait for the session daemon, in the status and in a message of their own", async () => {
     process.env["PI_WEB_SKIP_VERSION_CHECK"] = "1";
     disableDockerRuntimeEnv();

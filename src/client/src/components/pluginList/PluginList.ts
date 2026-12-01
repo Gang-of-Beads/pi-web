@@ -2,25 +2,28 @@ import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { property } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
 import { interactiveSurfaceStyles, pageScrollerStyles } from "../shared";
-import type { PluginButton, PluginListGroup, PluginListModel, PluginListRow, PluginListRowToggle, PluginRowExpansion } from "../../../../shared/pluginApiTypes";
+import type { PluginButton, PluginListGroup, PluginListModel, PluginListRow, PluginListRowChoice, PluginListRowToggle, PluginRowExpansion } from "../../../../shared/pluginApiTypes";
 import { pluginListView } from "./pluginListView";
 import { leadingRowCellIds, renderLeadingRowCells, renderRowCells, rowAnatomyStyles } from "../pluginUi/rowAnatomy";
 import { renderPluginButton, renderPluginRowButton } from "../pluginUi/PluginButton";
 import { renderPluginExpandableRow } from "../pluginUi/PluginExpandableRow";
 import { renderCheckbox, toggleClasses, toggleStyles } from "../pluginUi/PluginToggle";
+import { choiceStyles, renderChoiceRow } from "../pluginUi/PluginChoice";
 
 const EMPTY_MODEL: PluginListModel = { read: "reading", groups: [], words: { empty: "", reading: "", failed: "", stale: "" } };
 
-/** How a row is drawn: one that opens wins over its controls, and a checkbox over a button. */
+/** How a row is drawn: one that opens wins over its controls, a checkbox over a choice, and a choice over a button. */
 type RowShape =
   | { readonly kind: "opens"; readonly expansion: PluginRowExpansion }
   | { readonly kind: "toggle"; readonly toggle: PluginListRowToggle }
+  | { readonly kind: "choice"; readonly choice: PluginListRowChoice }
   | { readonly kind: "action"; readonly action: PluginButton }
   | { readonly kind: "flat" };
 
 function rowShape(row: PluginListRow): RowShape {
   if (row.expansion !== undefined) return { kind: "opens", expansion: row.expansion };
   if (row.toggle !== undefined) return { kind: "toggle", toggle: row.toggle };
+  if (row.choice !== undefined) return { kind: "choice", choice: row.choice };
   return row.action === undefined ? { kind: "flat" } : { kind: "action", action: row.action };
 }
 
@@ -29,6 +32,7 @@ function renderRow(row: PluginListRow, idPrefix: string): TemplateResult {
   switch (shape.kind) {
     case "opens": return html`<li class="row opens">${renderPluginExpandableRow({ ...row, ...shape.expansion })}</li>`;
     case "toggle": return html`<li class="row switch"><label class=${`keyed ${toggleClasses(shape.toggle)}`}>${renderLeadingRowCells(row, idPrefix)}${renderCheckbox(shape.toggle, leadingRowCellIds(row, idPrefix))}</label></li>`;
+    case "choice": return html`<li class="row">${renderChoiceRow(row, shape.choice, idPrefix)}</li>`;
     case "action": return html`<li class="row keyed">${renderLeadingRowCells(row, idPrefix)}${renderPluginRowButton(shape.action, row.title)}</li>`;
     case "flat": return html`<li class="row">${renderRowCells(row)}</li>`;
   }
@@ -53,7 +57,7 @@ export class PluginList extends LitElement {
     this.classList.add("page-scroller");
   }
 
-  static override styles = [interactiveSurfaceStyles, rowAnatomyStyles, toggleStyles, pageScrollerStyles, css`
+  static override styles = [interactiveSurfaceStyles, rowAnatomyStyles, toggleStyles, choiceStyles, pageScrollerStyles, css`
     :host { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; box-sizing: border-box; padding: var(--pi-space-5) var(--pi-reading-edge); color: var(--pi-text); font: var(--pi-text-sm) var(--pi-font-ui); line-height: 1.4; }
     .page { display: grid; gap: var(--pi-space-6); align-content: start; }
     .banner { margin: 0; color: var(--pi-warning); font-size: var(--pi-text-xs); }

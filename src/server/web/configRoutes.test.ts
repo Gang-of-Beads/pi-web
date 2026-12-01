@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { parsePiWebConfigResponseBody, parseSelectedMachineConfigRequest, registerConfigRoutes, registerLocalMachineConfigRoutes, type PiWebConfigService } from "./configRoutes.js";
+import { mergeSelectedMachineConfig, parsePiWebConfigResponseBody, parseSelectedMachineConfigRequest, registerConfigRoutes, registerLocalMachineConfigRoutes, type PiWebConfigService } from "./configRoutes.js";
 import type { PiWebConfigResponse, PiWebConfigValues } from "../../shared/apiTypes.js";
 
 let app: FastifyInstance;
@@ -182,6 +182,25 @@ describe("config routes", () => {
     if (process.platform !== "win32") {
       expect(() => parseSelectedMachineConfigRequest({ agent })).toThrow("agent.dir must be a host-absolute path");
     }
+  });
+
+  it("takes a machine's update modes from the Updates page, and refuses an unknown subject or mode", () => {
+    expect(parseSelectedMachineConfigRequest({ updates: { piWeb: "quiet", extensions: "auto" } }).updates).toEqual({ piWeb: "quiet", extensions: "auto" });
+    expect(() => parseSelectedMachineConfigRequest({ updates: { pi: "ask" } })).toThrow("updates.pi is not a subject");
+    expect(() => parseSelectedMachineConfigRequest({ updates: { piWeb: "loud" } })).toThrow('updates.piWeb must be "quiet", "ask" or "auto"');
+    expect(() => parseSelectedMachineConfigRequest({ updates: "auto" })).toThrow("updates must be an object");
+  });
+
+  it("saves one update mode without rewriting the other", () => {
+    expect([
+      mergeSelectedMachineConfig({ updates: { piWeb: "auto", extensions: "quiet" }, updateCommand: "u" }, { updates: { piWeb: "ask" } }),
+      mergeSelectedMachineConfig({ updateCommand: "u" }, { updates: { extensions: "auto" } }),
+      mergeSelectedMachineConfig({ updates: { piWeb: "auto" } }, { updateCommand: "v" }),
+    ]).toEqual([
+      { updates: { piWeb: "ask", extensions: "quiet" }, updateCommand: "u" },
+      { updates: { extensions: "auto" }, updateCommand: "u" },
+      { updates: { piWeb: "auto" }, updateCommand: "v" },
+    ]);
   });
 
   it("rejects config responses missing a required override flag", () => {

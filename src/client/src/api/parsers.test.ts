@@ -72,13 +72,13 @@ describe("API parsers", () => {
     const parsed = parsePiWebConfigResponse({
       path: "/tmp/pi-web.json",
       exists: true,
-      config: { plugins, environmentFacts: false, extensionDialogsTimeoutMs: 60_000 },
-      effectiveConfig: { plugins, environmentFacts: false, extensionDialogsTimeoutMs: 60_000 },
+      config: { plugins, environmentFacts: false, extensionDialogsTimeoutMs: 60_000, updates: { piWeb: "quiet", extensions: "loud" } },
+      effectiveConfig: { plugins, environmentFacts: false, extensionDialogsTimeoutMs: 60_000, updates: { piWeb: "quiet" } },
       envOverrides: { host: false, port: false, allowedHosts: false },
     });
 
-    expect(parsed.config).toEqual({ plugins, environmentFacts: false, extensionDialogsTimeoutMs: 60_000 });
-    expect(parsed.effectiveConfig).toEqual({ plugins, environmentFacts: false, extensionDialogsTimeoutMs: 60_000 });
+    expect(parsed.config).toEqual({ plugins, environmentFacts: false, extensionDialogsTimeoutMs: 60_000, updates: { piWeb: "quiet" } });
+    expect(parsed.effectiveConfig).toEqual({ plugins, environmentFacts: false, extensionDialogsTimeoutMs: 60_000, updates: { piWeb: "quiet" } });
   });
 
   it("parses PI WEB runtime responses and ignores the daemon-reported active agent profile", () => {
