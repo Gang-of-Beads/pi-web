@@ -521,7 +521,6 @@ export class PromptEditor extends LitElement {
         <div class="editor-wrap" ?hidden=${this.collapsed}>
           ${shellMode ? html`<div class="mode-hint">Shell command${shellInputMode.excludeFromContext ? " · excluded from context" : ""}</div>` : null}
           ${this.renderComposerContributionStatus()}
-          ${this.isCompacting && !shellMode ? html`<div class="mode-hint">Compacting history · message will be queued</div>` : null}
           <div class="editor-box">
             <div
               class="markdown-editor"

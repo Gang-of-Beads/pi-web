@@ -26,7 +26,7 @@ import { customElement, query, state } from "lit/decorators.js";
 import { SessionBusHost } from "../plugins/sessionBusHost";
 import { api, configApi, effectiveWorkspaceUploadFolder, fleetApi, piPackagesApi, piWebApi, projectsApi, sessionsApi, terminalsApi, trustApi, workspacesApi, workspaceEffectiveUploadFolder, type CommandOption, type ExtensionDialogAnswer, type Machine, type MachineHealth, type PiPackageScope, type PiWebConfigValues, type PiWebShortcutConfig, type Project, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupRequest, type SessionInfo, type SessionModel,
   type PromptAttachment, type QueuedSessionMessage, type SessionTreeForkResult, type SessionTreeNavigateResult, type SessionTreeSummaryChoice, type TerminalCommandRun, type TerminalUiEvent, type Workspace } from "../api";
-import type { ExtensionUiStanding, MachineConnection, MachineRuntime, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PluginSurfacePresence } from "../../../shared/apiTypes";
+import type { ExtensionUiStanding, MachineConnection, MachineRuntime, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PiWebStatusResponse, PluginSurfacePresence } from "../../../shared/apiTypes";
 import type { PiWebUpdateState, PluginPanelComposer, PluginPanelSession } from "../../../shared/pluginApiTypes";
 import { createPanelComposer } from "../panelComposer";
 import type { AppAction } from "../actions";
@@ -166,7 +166,7 @@ import { goToScope, type GoToScope, type NavigateListScope, type ShownPageKind }
 import { quickSwitcherSessionStates, sessionIdsIn } from "../quickSwitcher";
 import { noteRecentOpen, quickOpenRow, readQuickOpenScope, readRecentOpens, writeQuickOpenScope, type QuickOpenRow, type QuickOpenScope, type RecentOpen } from "../quickOpen";
 import { restartHasLanded, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
-import { stripChoice, stripDismissalKey } from "../updateStateWords";
+import { daemonRestartLanded, daemonStripWords, stripChoice, stripDismissalKey, waitingDismissalSpent } from "../updateStateWords";
 import { oneRowPerIdentity } from "../transcriptInvariant";
 import { readPinnedSessionIds, togglePinnedSessionId, writePinnedSessionIds } from "../sessionPins";
 import { readPinnedProjectIds, togglePinnedProjectId, writePinnedProjectIds } from "../projectPins";
@@ -331,6 +331,14 @@ function readTabValue(key: string): string | undefined {
 function keepTabValue(key: string, value: string): void {
   try {
     sessionStorage.setItem(key, value);
+  } catch {
+    return;
+  }
+}
+
+function forgetTabValue(key: string): void {
+  try {
+    sessionStorage.removeItem(key);
   } catch {
     return;
   }
@@ -694,6 +702,7 @@ export class PiWebApp extends LitElement {
       },
       onPackageCheckRunning: () => { this.schedulePiWebStatusRefresh(PI_WEB_STATUS_PACKAGE_CHECK_REREAD_MS); },
       onUpdateRunning: () => { this.schedulePiWebStatusRefresh(PI_WEB_STATUS_UPDATE_REREAD_MS, { fresh: true }); },
+      onStatus: (machineId, status) => { this.settleWaitingDismissal(machineId, status); },
     },
   );
   private workspaceUploadFolderFallback = effectiveWorkspaceUploadFolder(undefined);
@@ -1468,7 +1477,8 @@ export class PiWebApp extends LitElement {
      * for a daemon that was merely one build behind.
      */
     const state = this.ownUpdateState();
-    const strip = stripChoice(this.versionStrip.kind, state);
+    const waiting = this.ownWaitingPlugins();
+    const strip = stripChoice(this.versionStrip.kind, state, waiting);
     if (strip === "none" || this.dismissedVersionStrip === this.stripKey()) return null;
     const dismiss = html`<button type="button" class="dismiss" aria-label="Close" title="Close" @click=${() => { this.dismissVersionStrip(this.stripKey()); }}>×</button>`;
     const action = this.plugins.getReservedAction(this.createPluginRuntimeContext(), "restart-pi-web");
@@ -1504,7 +1514,7 @@ export class PiWebApp extends LitElement {
       case "restart-daemon":
         return html`
           <div class="reload-banner" role="status" aria-live="polite">
-            <span>PI WEB ${state?.kind === "restart-daemon" ? state.installed : ""} is installed, but ${STALE_PROCESS_WORDS.sessiond("this server")} ${state?.kind === "restart-daemon" ? state.running : ""}. Restarting it ends running sessions.</span>
+            <span>${daemonStripWords(state, waiting, STALE_PROCESS_WORDS.sessiond("this server"))}</span>
             ${restartKey("sessiond")}${dismiss}
           </div>`;
     }
@@ -1513,7 +1523,8 @@ export class PiWebApp extends LitElement {
   /** The dismissal of the strip that is drawn: this state for these versions, so a change shows again. */
   private stripKey(): string {
     const state = this.ownUpdateState();
-    return stripDismissalKey(stripChoice(this.versionStrip.kind, state), versionNoticeKey(this.versionStrip), state);
+    const waiting = this.ownWaitingPlugins();
+    return stripDismissalKey(stripChoice(this.versionStrip.kind, state, waiting), versionNoticeKey(this.versionStrip), state, waiting);
   }
 
   /**
@@ -1522,6 +1533,11 @@ export class PiWebApp extends LitElement {
    */
   private ownUpdateState(): PiWebUpdateState | undefined {
     return selectedMachineId(this.state) === LOCAL_MACHINE_ID ? this.state.piWebStatus?.update : undefined;
+  }
+
+  /** The plugins that wait for this server's session daemon to restart, under the same rule as its state. */
+  private ownWaitingPlugins(): readonly string[] {
+    return selectedMachineId(this.state) === LOCAL_MACHINE_ID ? this.state.piWebStatus?.waitingForDaemonRestart ?? [] : [];
   }
 
   /** The Updates page of a machine, by the id the plugin registry qualified it to, and only that machine's. */
@@ -1535,9 +1551,24 @@ export class PiWebApp extends LitElement {
     keepTabValue(VERSION_STRIP_DISMISSED_KEY, key);
   }
 
-  /** A strip asking for a restart reads the versions again once the server answers after one. */
+  /**
+   * A strip asking for a restart reads the versions again once the server answers after one. Plugins
+   * that waited for the session daemon are published again once it is back (it starts its plugins
+   * before it listens), so this page reads the plugin manifest and the status again: a restart made
+   * from the Updates page or a terminal brings their pages back without a reload (owner, 2026-12-01).
+   */
   private recheckRestartStrip(): void {
     if (this.state.piWebStatus?.update?.kind === "restart-web") void this.checkClientFreshness();
+    if (this.ownWaitingPlugins().length === 0) return;
+    this.followPluginChanges(LOCAL_MACHINE_ID);
+    this.schedulePiWebStatusRefresh(0, { fresh: true });
+  }
+
+  /** A closed strip about waiting plugins is spent once this server says nothing waits (`waitingDismissalSpent`). */
+  private settleWaitingDismissal(machineId: string, status: PiWebStatusResponse): void {
+    if (machineId !== LOCAL_MACHINE_ID || !waitingDismissalSpent(this.dismissedVersionStrip, status.waitingForDaemonRestart ?? [])) return;
+    this.dismissedVersionStrip = undefined;
+    forgetTabValue(VERSION_STRIP_DISMISSED_KEY);
   }
 
   private async checkClientFreshness(): Promise<void> {
@@ -2076,10 +2107,12 @@ export class PiWebApp extends LitElement {
   private async restartFromStrip(process: StaleProcess): Promise<void> {
     if (this.stripRestarting) return;
     if (process === "sessiond" && !(await this.confirm({ title: "Restart the session daemon?", message: "Sessions running on this server stop while the daemon restarts.", confirmLabel: "Restart", tone: "danger" }))) return;
+    const waited = process === "sessiond" ? this.ownWaitingPlugins() : [];
     this.stripRestarting = true;
     try {
       await piWebApi.restartPiWeb(process).catch((error: unknown) => { if (error instanceof HttpError) throw error; });
-      if (!(await this.restartedWithinAMinute(process))) throw new Error("PI WEB did not come back restarted within a minute. Check its service, then try again.");
+      const landed = waited.length > 0 ? await this.daemonRestartedFor(waited) : await this.restartedWithinAMinute(process);
+      if (!landed) throw new Error("PI WEB did not come back restarted within a minute. Check its service, then try again.");
       this.hardReloadApp();
     } catch (error) {
       this.setState(errorNoticePatch(error));
@@ -2093,6 +2126,19 @@ export class PiWebApp extends LitElement {
    * the reader is on was built against the old server, so the caller loads it again once this says
    * yes (`restartHasLanded`).
    */
+  /**
+   * The daemon restarted for plugins that waited for it: it answers again and none of them waits
+   * (`daemonRestartLanded`). Daemon and web run the same build then, so the version answer, which
+   * `restartedWithinAMinute` reads, would call it landed before the daemon even stopped.
+   */
+  private async daemonRestartedFor(waited: readonly string[]): Promise<boolean> {
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      await new Promise((resolve) => { setTimeout(resolve, 1000); });
+      if (daemonRestartLanded(await piWebApi.piWebStatus(LOCAL_MACHINE_ID).catch(() => undefined), waited)) return true;
+    }
+    return false;
+  }
+
   private async restartedWithinAMinute(process: StaleProcess): Promise<boolean> {
     for (let attempt = 0; attempt < 60; attempt += 1) {
       await new Promise((resolve) => { setTimeout(resolve, 1000); });

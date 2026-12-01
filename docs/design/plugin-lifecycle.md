@@ -55,6 +55,7 @@ The Subagents and Background runs plugins that first used these seams moved out 
   - active and no longer wanted, no face: **disable**.
   - wanted and not active, no face: **enable**, the same `activateEntry` a process start runs.
   - a face either way, or a new revision of an active plugin: left as it is; the reconciliation (`piWebPluginLifecycle`) keeps reporting "Restart required" for it.
+  - what a restart would bring back is one verdict per plugin (`pluginRestartVerdict`, owner 2026-12-01): `daemon` when the session daemon runs an older copy of an enabled plugin's server half or none, `web` or `both` when the web process does, `fault` for a current copy that failed, `unknown` for a process that does not answer, `none` otherwise and for a plugin without a page or whose id two packages claim. The plugins whose verdict is `daemon` are the status's `waitingForDaemonRestart`, which the strip names and asks the daemon's restart for. A browser half without a server half is published whatever an older process still runs of the one it used to ship.
 - **Disable**, in this order:
   1. the plugin leaves the callable set: a new operation call or route request is refused with 409 `{ code: "plugin-not-active", state }`;
   2. its own abort signal fires, which every in-flight operation and route handler of the plugin receives beside the request's cancellation;

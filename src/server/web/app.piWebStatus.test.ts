@@ -23,6 +23,22 @@ describe("PI WEB status routes", () => {
       await app.close();
     }
   });
+
+  it("forgets the status it keeps when a restart is asked for, on both paths, and never for a refused request", async () => {
+    const invalidate = vi.fn();
+    const restarted: unknown[] = [];
+    const restartService = { restartSupported: () => true, restart: (target?: unknown) => { restarted.push(target); return Promise.resolve(); } };
+    const app = await buildApp({ piWebStatusCache: { get: vi.fn(() => Promise.resolve(status("cached"))), refresh: vi.fn(() => Promise.resolve(status("forced"))), invalidate }, restartService, clientDist: false, logger: false, serverPluginRuntime: await noServerPlugins() });
+
+    try {
+      for (const url of ["/api/pi-web/restart", "/api/machines/local/pi-web/restart"]) await app.inject({ method: "POST", url, payload: { process: "sessiond" } });
+      const refused = await app.inject({ method: "POST", url: "/api/pi-web/restart", payload: { process: "everything" } });
+
+      expect({ invalidated: invalidate.mock.calls.length, restarted, refused: refused.statusCode }).toEqual({ invalidated: 2, restarted: ["sessiond", "sessiond"], refused: 400 });
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 function status(generatedAt: string): PiWebStatusResponse {

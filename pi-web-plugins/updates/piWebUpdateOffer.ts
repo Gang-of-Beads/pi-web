@@ -72,21 +72,10 @@ function legacyUpdateState(record: Record<string, unknown>): PiWebUpdateState | 
   return nonEmptyString(recordAt(record["commands"])["update"]) === undefined ? { kind: "manual", version: latest } : { kind: "available", version: latest };
 }
 
-/** The versions this machine has already answered, from its `offer.answered` operation. */
-export function answeredVersionsFrom(answer: unknown): string[] {
-  const versions = recordAt(answer)["answeredVersions"];
-  return Array.isArray(versions) ? versions.filter((entry): entry is string => typeof entry === "string") : [];
-}
-
 function recordAt(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value)) : {};
 }
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
-}
-
-/** The answered set after this machine settles one version, newest last. */
-export function withAnsweredVersion(answered: readonly string[], version: string): string[] {
-  return [...answered.filter((entry) => entry !== version), version].slice(-16);
 }

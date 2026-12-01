@@ -12,6 +12,8 @@ export interface PiWebStatusControllerDependencies {
    * way all that time.
    */
   onUpdateRunning?: (machineId: string) => void;
+  /** Every status shown, after the page took it: what it settles (a closed strip about waiting plugins) is settled there. */
+  onStatus?: (machineId: string, status: PiWebStatusResponse) => void;
   now?: () => number;
 }
 
@@ -38,6 +40,7 @@ export class PiWebStatusController {
   private readonly onRefreshError: (machineId: string, error: unknown) => void;
   private readonly onPackageCheckRunning: (machineId: string) => void;
   private readonly onUpdateRunning: (machineId: string) => void;
+  private readonly onStatus: (machineId: string, status: PiWebStatusResponse) => void;
   private readonly packageCheckRereads = new Map<string, number>();
   private readonly updateRereads = new Map<string, number>();
   private requestSequence = 0;
@@ -54,6 +57,7 @@ export class PiWebStatusController {
     this.onRefreshError = dependencies.onRefreshError ?? (() => undefined);
     this.onPackageCheckRunning = dependencies.onPackageCheckRunning ?? (() => undefined);
     this.onUpdateRunning = dependencies.onUpdateRunning ?? (() => undefined);
+    this.onStatus = dependencies.onStatus ?? (() => undefined);
     this.now = dependencies.now ?? (() => Date.now());
   }
 
@@ -124,6 +128,7 @@ export class PiWebStatusController {
 
   /** What a status shown still owes: the end of an update under way, the answer of a package check. */
   private follow(machineId: string, status: PiWebStatusResponse): void {
+    this.onStatus(machineId, status);
     this.followPackageCheck(machineId, status);
     if (status.update?.kind !== "updating") {
       this.updateRereads.delete(machineId);

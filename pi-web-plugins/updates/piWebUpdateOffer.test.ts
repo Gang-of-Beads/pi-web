@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PiWebStatusResponse, PiWebUpdateState } from "@gang-of-beads/pi-web/plugin-api";
-import { answeredVersionsFrom, piWebOfferFacts, piWebUpdateOffer, withAnsweredVersion } from "./piWebUpdateOffer";
+import { piWebOfferFacts, piWebUpdateOffer } from "./piWebUpdateOffer";
 
 /** The answer shape is the plugin API's own type, so a change to it on the server breaks this file's typecheck. */
 describe("the offer's facts, read from a machine's pi-web/status answer", () => {
@@ -35,11 +35,6 @@ describe("the offer's facts, read from a machine's pi-web/status answer", () => 
     ]).toEqual([{ kind: "manual", version: "2.202610.1" }, undefined, undefined]);
   });
 
-  it("reads the answered versions, and none from an answer of another shape", () => {
-    expect([answeredVersionsFrom({ answeredVersions: ["2.202609.9", 3, "2.202610.1"] }), answeredVersionsFrom({ answeredVersions: "x" }), answeredVersionsFrom(undefined)])
-      .toEqual([["2.202609.9", "2.202610.1"], [], []]);
-  });
-
   it("knows nothing from an answer of another shape", () => {
     expect([piWebOfferFacts(undefined), piWebOfferFacts({ version: "1.0.0", release: "x", components: [] })])
       .toEqual([{ updateState: undefined, running: undefined }, { updateState: undefined, running: undefined }]);
@@ -72,13 +67,7 @@ describe("the PI WEB update offer", () => {
   });
 
   it("offers again when a newer version appears", () => {
-    const answered = withAnsweredVersion([], "2.202609.7");
-    expect(piWebUpdateOffer({ state: { kind: "available", version: "2.202609.8" }, answeredVersions: answered }))
+    expect(piWebUpdateOffer({ state: { kind: "available", version: "2.202609.8" }, answeredVersions: ["2.202609.7"] }))
       .toMatchObject({ kind: "offer", latest: "2.202609.8" });
-  });
-
-  it("keeps one entry per version and bounds what it remembers", () => {
-    expect(withAnsweredVersion(["a", "b"], "a")).toEqual(["b", "a"]);
-    expect(withAnsweredVersion(Array.from({ length: 20 }, (_, index) => `v${String(index)}`), "next").length).toBe(16);
   });
 });

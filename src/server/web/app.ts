@@ -47,7 +47,7 @@ import { registerSessionPinRoutes } from "./sessionPinRoutes.js";
 import { daemonSessionListing, daemonSessionLocate, registerSessionBoardRoutes, type SessionBoardSources } from "./sessionBoardRoutes.js";
 import { nudgeChange } from "../shared/sessiondClient/changeNudge.js";
 import { forgottenPin, SessionPinStore, sessionPinStorePath } from "../shared/storage/sessionPinStore.js";
-import { createPiWebStatusCache, type PiWebStatusCache } from "./piWebStatusCache.js";
+import { createPiWebStatusCache, livePiWebStatus, type PiWebStatusCache } from "./piWebStatusCache.js";
 import { getPiWebRuntime, getPiWebStatus, getPiWebVersionStatus, installationRestartCheck } from "../shared/piWebStatus.js";
 import {
   ActiveAgentProfileAccessError,
@@ -56,8 +56,9 @@ import {
   type ActiveAgentProfileProvider,
 } from "./activeAgentProfileProvider.js";
 import { registerFleetRoutes } from "./updates/fleetRoutes.js";
-import { createRestartService, registerRestartRoutes } from "./updates/restartRoutes.js";
+import { createRestartService, registerRestartRoutes, type RestartService } from "./updates/restartRoutes.js";
 import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/selfUpdateRoutes.js";
+import { createUpdateOffer, registerUpdateOfferRoutes, updateOfferStorage, type UpdateOffer } from "./updates/updateOffer.js";
 import { trackPackageChanges } from "./updates/packageChanges.js";
 import { createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
 import { clearUpdateRun, readUpdateRun, startUpdateRun } from "./updates/updateRun.js";
@@ -83,7 +84,7 @@ export interface AppDependencies {
   machines?: MachineRegistryFace;
   sessionDaemon?: SessionProxyDaemon;
   agentProfileProvider?: ActiveAgentProfileProvider;
-  piWebPlugins?: Pick<PiWebPluginService, "manifest" | "plugins" | "readAsset">;
+  piWebPlugins?: Pick<PiWebPluginService, "manifest" | "plugins" | "readAsset"> & Partial<Pick<PiWebPluginService, "waitingForDaemon">>;
   piWebPluginCatalog?: PiWebPluginCatalog;
   /**
    * Where local plugin packages are found; the bundled build output, a source checkout's plugins
@@ -99,6 +100,10 @@ export interface AppDependencies {
   sessionPins?: SessionPinStore;
   machineAccess?: MachineAccessStore;
   piWebStatusCache?: PiWebStatusCache;
+  /** What the machine remembers about its update pop-up; the data directory's by default. */
+  updateOffer?: UpdateOffer;
+  /** Starts the detached restarts; a test passes one that starts nothing. */
+  restartService?: RestartService;
   /** The server entry turns the background update on; an app built for a test has none. */
   autoUpdate?: true;
   config?: PiWebConfigService;
@@ -443,11 +448,16 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       });
       const piPackages = listed === undefined ? undefined : withBackgroundRows(listed, deps.autoUpdate === true && autoUpdatePackagesOn());
       const updateRun = await readUpdateRun();
+      const waitingForDaemon = await piWebPlugins.waitingForDaemon?.().catch((error: unknown) => {
+        app.log.warn({ err: error }, "Could not read which plugins wait for a session daemon restart");
+        return undefined;
+      });
       return getPiWebStatus(sessionDaemon, {
         forceReleaseCheck: force,
         ...(profile === undefined ? {} : { activeAgentProfile: profile }),
         ...(piPackages === undefined ? {} : { piPackages }),
         ...(updateRun === undefined ? {} : { updateRun }),
+        ...(waitingForDaemon === undefined ? {} : { waitingForDaemon }),
         unmetered: unmeteredNetwork(currentNativeServiceBackendKind()),
       }).then(async (status) => {
         /** A run that installed its version has nothing left to say; one that ended without it stays, as the failure it is, until a retry. */
@@ -458,8 +468,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     },
     {
       onError: (error) => { app.log.warn({ err: error }, "failed to refresh PI WEB status cache"); },
-      /** While an update runs its state must be live, not whatever the cache still holds. */
-      cacheable: (status) => status.update?.kind !== "updating",
+      cacheable: (status) => !livePiWebStatus(status),
     },
   );
   const packageChanges = trackPackageChanges(invalidatePiWebStatusOnPackageChange(deps.piPackages ?? createActiveProfilePiPackageService(agentProfileProvider), () => {
@@ -667,7 +676,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   // the fleet fan-out, so "update this machine" and "update every machine"
   // cannot drift into two different local behaviours.
   const installation = () => installationRestartCheck(sessionDaemon);
-  const restartService = createRestartService(app.log, installation);
+  const restartService = deps.restartService ?? createRestartService(app.log, installation);
   const selfUpdateService = createSelfUpdateService(app.log);
   /**
    * Every update of this PI WEB, the reader's and the background's, is one tracked run
@@ -691,6 +700,9 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   };
   registerSelfUpdateRoutes(app, { apply: applyUpdate });
   registerSelfUpdateRoutes(app, { apply: applyUpdate }, "/api/machines/local");
+  const updateOffer = deps.updateOffer ?? createUpdateOffer(updateOfferStorage(piWebDataDir()));
+  registerUpdateOfferRoutes(app, updateOffer);
+  registerUpdateOfferRoutes(app, updateOffer, "/api/machines/local");
   if (deps.autoUpdate === true) {
     const autoUpdater = createAutoUpdater({
       enabled: () => {
@@ -710,8 +722,16 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     });
     app.addHook("onClose", (_instance, done) => { autoUpdater.stop(); done(); });
   }
-  registerRestartRoutes(app, { restart: restartService });
-  registerRestartRoutes(app, { restart: restartService }, "/api/machines/local");
+  /** What the status said before a restart (a stale daemon, plugins waiting for it) is not what it says after. */
+  const restartAndForgetStatus: RestartService = {
+    restartSupported: () => restartService.restartSupported(),
+    restart: async (target) => {
+      piWebStatusCache.invalidate();
+      await restartService.restart(target);
+    },
+  };
+  registerRestartRoutes(app, { restart: restartAndForgetStatus });
+  registerRestartRoutes(app, { restart: restartAndForgetStatus }, "/api/machines/local");
   registerFleetRoutes(app, machines, { restart: restartService, selfUpdate: { apply: applyUpdate } });
 
   registerMachineProxyRoutes(app, machines);

@@ -111,11 +111,6 @@ const SERVICE_ROW: Readonly<Record<ServiceState, (component: PiWebComponentStatu
 /**
  * The first note the Services rows draw, web then session daemon, read from a status of any shape:
  * the update pop-up says it on its PI WEB line, so the line follows the same status as this page.
- *
- * It stays in this browser-only module: `SERVICE_RESTART_NOTES` is a runtime import from the host
- * contract, which esbuild inlines into the browser bundle but which the server half, loaded
- * unbundled, cannot resolve. In a module the server half imports (`piWebUpdateOffer.ts`) it failed
- * the updates server plugin with ERR_MODULE_NOT_FOUND.
  */
 export function servicesRestartNote(status: unknown): string | undefined {
   const notes = Object.entries(SERVICE_RESTART_NOTES);

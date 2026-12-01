@@ -1,9 +1,9 @@
 import type { TemplateResult } from "lit";
-import { answeredVersionsFrom, piWebOfferFacts, piWebUpdateOffer } from "./piWebUpdateOffer.js";
+import { piWebOfferFacts, piWebUpdateOffer } from "./piWebUpdateOffer.js";
 import { autoUpdateOffered } from "./autoUpdate.js";
 import { createPiPackageUpdater, type PiPackageUpdater } from "./piPackageUpdater.js";
 import { showPiWebUpdateNotice, showUpdatesOffer, type PiWebLineAction } from "./updateOfferDialog.js";
-import { piPackagesFrom, piWebOnlyOfferMemory, updatesOffer, updatesOfferMemoryFrom, type UpdatesOfferMemory } from "./updatesOffer.js";
+import { piPackagesFrom, updatesOffer, updatesOfferMemoryFrom, type UpdatesOfferMemory } from "./updatesOffer.js";
 import type { GlobalPanelContext, GlobalPanelTerminal, HtmlTemplateTag, PiWebPlugin, PluginActivationContext, PluginHostUi } from "@gang-of-beads/pi-web/plugin-api";
 import { fallbackDockerStatus, messageCount, shouldShowUpdatesPanel, statusFor, type UpdatesRuntimeHint } from "./updatesLogic.js";
 import { isMeteredConnection, readMobileDataChoice, writeMobileDataChoice, type ChoiceStorage, type ConnectionLike, type MobileDataChoice } from "./mobileData.js";
@@ -84,13 +84,13 @@ interface UpdatesPluginState {
   /** Why the last update started from a machine's page could not start, by machine. */
   readonly updateFailures: Map<string, { readonly words: string; readonly version: string }>;
   readonly updaters: Map<string, PiPackageUpdater>;
-  /** The machine's pop-up switch for package lines as stored; undefined until `offer.read` answered. */
+  /** The machine's pop-up switch for package lines as stored; undefined until its offer memory answered. */
   packagesEnabled: boolean | undefined;
   /** The switch's last change: the choice being written, or the machine's refusal of it. */
   popupSave: PopupSave;
   /**
-   * Counts the switch's writes as each starts and as each ends. An `offer.read` that overlapped a
-   * write may carry the state from before it, so its switch value is not drawn.
+   * Counts the switch's writes as each starts and as each ends. A read of the offer memory that
+   * overlapped a write may carry the state from before it, so its switch value is not drawn.
    */
   popupWrites: number;
   rerenderPage: (() => void) | undefined;
@@ -150,7 +150,7 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
   const check = context.checkForPiWebUpdates;
   const confirm = ui?.confirm;
   const apply = activation.applyPiWebUpdate;
-  const callOperation = activation.callOperation;
+  const fetchJson = activation.fetchJson;
   const ask = (title: string, message: string, confirmLabel: string, then: () => void): void => {
     if (confirm === undefined) return;
     void confirm({ title, message, confirmLabel }).then((confirmed) => { if (confirmed) then(); });
@@ -220,12 +220,12 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
       rowControls: ui?.renderToggle !== undefined,
       popupEnabled: state.popupSave.kind === "saving" ? state.popupSave.enabled : state.packagesEnabled,
       popupSave: state.popupSave.kind,
-      togglePopup: callOperation === undefined || state.packagesEnabled === undefined ? undefined : (enabled) => {
+      togglePopup: fetchJson === undefined || state.packagesEnabled === undefined ? undefined : (enabled) => {
         if (state.popupSave.kind === "saving") return;
         state.popupSave = { kind: "saving", enabled };
         state.popupWrites += 1;
         context.host.requestRender();
-        void callOperation("offer.set-packages-enabled", { enabled }).then(() => {
+        void answerOffer(fetchJson, machineId, { packagesEnabled: enabled }).then(() => {
           state.packagesEnabled = enabled;
           state.popupSave = { kind: "settled" };
         }, (error: unknown) => {
@@ -260,18 +260,31 @@ interface OfferMemoryRead {
   readonly packagesEnabled: boolean | undefined;
 }
 
+type FetchJson = NonNullable<PluginActivationContext["fetchJson"]>;
+
+/** What the machine remembers about its pop-up, which its web process keeps (`src/server/web/updates/updateOffer.ts`). */
+function offerPath(machineId: string): string {
+  return `api/machines/${encodeURIComponent(machineId)}/pi-web/update/offer`;
+}
+
 /**
- * Reads what the machine remembers. A session daemon not restarted since `offer.read` arrived
- * still answers `offer.answered`, so the PI WEB line keeps its offer there and the switch stays
- * unknown.
+ * A machine whose memory cannot be read gets no pop-up: one that cannot record an answer would ask
+ * again on every page. A gateway older than the machine is the lasting cause, since it does not
+ * forward the route; the Updates page still lists what is new there.
  */
-async function readOfferMemory(callOperation: (operation: string, input?: unknown) => Promise<unknown>): Promise<OfferMemoryRead> {
+async function readOfferMemory(fetchJson: FetchJson, machineId: string): Promise<OfferMemoryRead> {
   try {
-    const memory = updatesOfferMemoryFrom(await callOperation("offer.read"));
+    const memory = updatesOfferMemoryFrom(await fetchJson(offerPath(machineId)));
     return { memory, packagesEnabled: memory.packagesEnabled };
-  } catch {
-    return { memory: piWebOnlyOfferMemory(answeredVersionsFrom(await callOperation("offer.answered"))), packagesEnabled: undefined };
+  } catch (error) {
+    console.warn(`Updates: what ${machineId} remembers about its pop-up could not be read, so no pop-up opens for it`, error);
+    throw error;
   }
+}
+
+/** One answer, written at once: the versions and pairs it settles, a reminder, or the package switch. */
+function answerOffer(fetchJson: FetchJson, machineId: string, answer: { answeredVersion?: string; answeredPackages?: readonly string[]; remindAfter?: string; packagesEnabled?: boolean }): Promise<unknown> {
+  return fetchJson(offerPath(machineId), { method: "POST", body: answer });
 }
 
 const OFFER_REREADS = 3;
@@ -294,10 +307,10 @@ const OFFER_REREAD_MS = 31_000;
  * runs it in a terminal the reader can follow instead of from the page that would die running it.
  */
 function offerUpdates(context: PluginActivationContext, state: UpdatesPluginState): () => void {
-  const { callOperation, fetchJson, ui } = context;
+  const { fetchJson, ui } = context;
   const save = context.savePiWebAutoUpdate;
   const apply = context.applyPiWebUpdate;
-  if (callOperation === undefined || fetchJson === undefined || ui === undefined) return () => undefined;
+  if (fetchJson === undefined || ui === undefined) return () => undefined;
   const machineId = machineIdFromRuntimePluginId(context.runtimePluginId);
   /** An older host without `readPiWebStatus` is asked for this activation's machine, as the client's own read does. */
   const readStatus = (fresh = false): Promise<unknown> => context.readPiWebStatus?.({ fresh }) ?? fetchJson(machineId === "local" ? "api/pi-web/status" : `api/machines/${encodeURIComponent(machineId)}/pi-web/status`);
@@ -317,7 +330,7 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
     if (passive) shown = false;
     if (settled()) return;
     const writes = state.popupWrites;
-    const read = await readOfferMemory(callOperation);
+    const read = await readOfferMemory(fetchJson, machineId);
     const current = state.popupWrites === writes && state.popupSave.kind !== "saving";
     if (current) {
       state.packagesEnabled = read.packagesEnabled;
@@ -358,11 +371,12 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
       piWebAction: verdict.piWeb === undefined ? undefined : piWebLineAction(context, ui, verdict.piWeb.latest, apply, (message) => { showPiWebUpdateNotice(context.html, ui, message, "error"); }),
       restartNote: servicesRestartNote(status),
       record: async (writes) => {
-        await Promise.all([
-          writes.remindAfter === undefined ? undefined : callOperation("offer.remind-later", { until: new Date(writes.remindAfter).toISOString() }),
-          writes.piWebVersion === undefined ? undefined : callOperation("offer.answer", { version: writes.piWebVersion }),
-          writes.packagePairs.length === 0 ? undefined : callOperation("offer.answer-packages", { pairs: writes.packagePairs }),
-        ]);
+        const answer = {
+          ...(writes.remindAfter === undefined ? {} : { remindAfter: new Date(writes.remindAfter).toISOString() }),
+          ...(writes.piWebVersion === undefined ? {} : { answeredVersion: writes.piWebVersion }),
+          ...(writes.packagePairs.length === 0 ? {} : { answeredPackages: writes.packagePairs }),
+        };
+        if (Object.keys(answer).length > 0) await answerOffer(fetchJson, machineId, answer);
       },
       notify: (message, kind) => { showPiWebUpdateNotice(context.html, ui, message, kind); },
       now: Date.now,

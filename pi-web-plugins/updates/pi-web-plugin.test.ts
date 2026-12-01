@@ -9,15 +9,15 @@ describe("Updates plugin offer", () => {
     const shared = vi.fn(() => Promise.resolve({ version: "1.0.0", release: { updateAvailable: false } }));
     const fetched: string[] = [];
     const fetchJson = (path: string) => { fetched.push(path); return Promise.resolve({ version: "1.0.0", release: { updateAvailable: false } }); };
-    const callOperation = () => Promise.resolve({ answeredVersions: [] });
     const ui = createPluginHostUi();
-    plugin.activate({ apiVersion: 2, pluginId: "updates", runtimePluginId: "updates", html, svg, fetchJson, callOperation, ui, readPiWebStatus: shared });
+    plugin.activate({ apiVersion: 2, pluginId: "updates", runtimePluginId: "updates", html, svg, fetchJson, ui, readPiWebStatus: shared });
     await Promise.resolve();
-    const withHostFact = { shared: shared.mock.calls.length, fetched: [...fetched] };
-    plugin.activate({ apiVersion: 2, pluginId: "updates", runtimePluginId: "updates", html, svg, fetchJson, callOperation, ui });
+    const statusReads = () => fetched.filter((path) => path.endsWith("pi-web/status"));
+    const withHostFact = { shared: shared.mock.calls.length, fetched: statusReads() };
+    plugin.activate({ apiVersion: 2, pluginId: "updates", runtimePluginId: "updates", html, svg, fetchJson, ui });
     await Promise.resolve();
 
-    expect({ withHostFact, olderHost: fetched }).toEqual({ withHostFact: { shared: 1, fetched: [] }, olderHost: ["api/pi-web/status"] });
+    expect({ withHostFact, olderHost: statusReads() }).toEqual({ withHostFact: { shared: 1, fetched: [] }, olderHost: ["api/pi-web/status"] });
   });
 });
 

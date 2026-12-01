@@ -48,8 +48,10 @@ describe("PI WEB plugin desired/active lifecycle reconciliation", () => {
 
     const reconciled = reconcilePiWebPluginLifecycle(desired, { status: "available", views: { daemon: runtime } }, moduleUrl);
 
-    expect(reconciled.browserPlugins.map(({ plugin }) => plugin.id)).toEqual(["active-dual", "browser-on", "desired-off-active"]);
+    expect(reconciled.browserPlugins.map(({ plugin }) => plugin.id)).toEqual(["active-dual", "became-browser-only", "browser-on", "desired-off-active"]);
     expect(reconciled.browserPlugins.find(({ plugin }) => plugin.id === "active-dual")?.backendRevision).toBe("server-1");
+    expect(reconciled.browserPlugins.find(({ plugin }) => plugin.id === "became-browser-only")).not.toHaveProperty("backendRevision");
+    expect(reconciled.waitingForDaemon).toEqual(["Missing", "Stale browser", "Stale server", "Stale settings", "Stale source"]);
     expect(plugin(reconciled, "active-dual").server?.health).toEqual({ status: "healthy" });
     expect(plugin(reconciled, "became-browser-only")).toMatchObject({
       server: { state: "active", staleRevision: true, restartRequired: true },
@@ -241,6 +243,48 @@ describe("PI WEB plugin desired/active lifecycle reconciliation", () => {
     const webFailed = reconcilePiWebPluginLifecycle(desired, { status: "available", views: { daemon: freshDaemon, web: failedWeb } }, moduleUrl);
     expect(plugin(webFailed, "dual").server).toMatchObject({ state: "failed", restartRequired: true, message: "startup exploded" });
     expect(webFailed.browserPlugins).toEqual([]);
+  });
+
+  it("names the plugins whose page a daemon restart brings back, by their server half's name, and only those", () => {
+    const desired = snapshot([
+      entry("background-runs", { browser: "browser-2", server: "server-2" }),
+      entry("on-web", { browser: "browser-2", server: "server-2", runs: "web" }),
+      entry("on-both", { browser: "browser-1", server: "server-2", runs: "both" }),
+      entry("both-stale", { browser: "browser-1", server: "server-2", runs: "both" }),
+      entry("turned-off", { browser: "browser-2", server: "server-2", enabled: false }),
+      entry("enabled-since", { browser: "browser-1", server: "server-1" }),
+      entry("server-only", { server: "server-2" }),
+      entry("claimed-twice", { browser: "browser-2", server: "server-2" }),
+      entry("updates", { browser: "browser-2" }),
+    ], [{ code: "duplicate-id", source: "another-package", message: "Duplicate PI WEB plugin id: claimed-twice", pluginId: "claimed-twice" }]);
+    const daemon = createWorkspaceProviderRuntimeSnapshot([
+      record("background-runs", "active", { name: "Background runs" }),
+      record("on-both", "active", { runs: "both" }),
+      record("both-stale", "active", { runs: "both" }),
+      record("turned-off", "active"),
+      record("enabled-since", "disabled"),
+      record("server-only", "active"),
+      record("claimed-twice", "active"),
+      record("updates", "active", { name: "Updates" }),
+    ], []);
+    const web = createWorkspaceProviderRuntimeSnapshot([
+      record("on-web", "active", { runs: "web" }),
+      record("on-both", "active", { runs: "both", moduleRevision: "server-2" }),
+      record("both-stale", "active", { runs: "both" }),
+    ], []);
+
+    const reconciled = reconcilePiWebPluginLifecycle(desired, { status: "available", views: { daemon, web } }, moduleUrl);
+    const unavailable = reconcilePiWebPluginLifecycle(desired, { status: "unavailable", message: "daemon down", views: { web } }, moduleUrl);
+
+    expect({
+      waiting: reconciled.waitingForDaemon,
+      published: reconciled.browserPlugins.map(({ plugin }) => plugin.id),
+      whileTheDaemonIsDown: unavailable.waitingForDaemon,
+    }).toEqual({
+      waiting: ["Background runs", "Enabled since", "On both"],
+      published: ["updates"],
+      whileTheDaemonIsDown: [],
+    });
   });
 
   it("renders a web-only record of a since-removed plugin as undiscovered", () => {

@@ -112,6 +112,11 @@ export class PiWebPluginService {
     return (await this.lifecycle()).response;
   }
 
+  /** The plugins that wait for a restart of the session daemon, by name (`PiWebPluginLifecycleReconciliation`). */
+  async waitingForDaemon(): Promise<readonly string[]> {
+    return (await this.lifecycle()).waitingForDaemon;
+  }
+
   async readAsset(pluginId: string, assetPath: string, browserRevision?: string): Promise<{ content: Buffer; contentType: string; revision: string } | undefined> {
     if (!isPiWebPluginId(pluginId)) return undefined;
     let artifact = this.browserArtifacts.get(pluginId);

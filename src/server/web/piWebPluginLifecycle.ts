@@ -10,6 +10,7 @@ import {
 } from "../../shared/apiTypes.js";
 import { PI_WEB_PLUGIN_RECOVERY_COMMANDS, pluginDisableRecoveryCommand } from "../../shared/pluginRecoveryCommands.js";
 import { pluginRunsOnWeb } from "../shared/piWebPluginCatalog.js";
+import { pluginRestartVerdict, readablePluginId } from "./pluginRestartVerdict.js";
 import type { ServerPluginHealthInspection, ServerPluginRuntimeRecord } from "../shared/plugins/serverPluginRuntime.js";
 import type {
   PiWebPluginCatalogDiagnostic,
@@ -42,6 +43,12 @@ export interface ReconciledBrowserPlugin {
 export interface PiWebPluginLifecycleReconciliation {
   response: PiWebPluginsResponse;
   browserPlugins: readonly ReconciledBrowserPlugin[];
+  /**
+   * The plugins whose page a restart of the session daemon brings back (`pluginRestartVerdict`
+   * `daemon`), by the name their server half gave, else their id made readable. Until then their
+   * browser half is withheld, and the strip is the one place that says why (owner, 2026-12-01).
+   */
+  waitingForDaemon: readonly string[];
 }
 
 /** Pure desired/active reconciliation shared by the manifest and diagnostics API. */
@@ -63,6 +70,7 @@ export function reconcilePiWebPluginLifecycle(
   const conflictIds = new Set(diagnostics.flatMap((diagnostic) => diagnostic.kind === "conflict" && diagnostic.pluginId !== undefined ? [diagnostic.pluginId] : []));
   const pluginIds = new Set([...desiredById.keys(), ...daemonRecordsById.keys(), ...webRecordsById.keys()]);
   const browserPlugins: ReconciledBrowserPlugin[] = [];
+  const waitingForDaemon: string[] = [];
   const activeSafeStart = activeDaemonSnapshot?.safeStart ?? activeWebSnapshot?.safeStart ?? "off";
   const effectiveDesiredSafeStart = desiredSafeStart ?? activeSafeStart;
 
@@ -85,11 +93,18 @@ export function reconcilePiWebPluginLifecycle(
             ? mergeBothRoleInfo(webInfo(), daemonInfo())
             : webInfo();
       const record = onWeb ? webRecord : daemonRecord;
+      const restart = plugin === undefined ? "none" : pluginRestartVerdict({
+        hasPage: plugin.enabled && plugin.browserModule !== undefined && plugin.serverModule !== undefined && !conflictIds.has(pluginId) && serverEnabledForSafeStart(plugin, effectiveDesiredSafeStart),
+        runs,
+        daemon: daemonInfo,
+        web: webInfo,
+      });
+      if (restart === "daemon") waitingForDaemon.push(daemonRecord?.name ?? readablePluginId(pluginId));
 
       if (plugin?.browserModule !== undefined && shouldPublishBrowserPlugin(plugin, server)) {
         browserPlugins.push({
           plugin,
-          ...(server?.activeRevision === undefined ? {} : { backendRevision: server.activeRevision }),
+          ...(server?.activeRevision === undefined || plugin.serverModule === undefined ? {} : { backendRevision: server.activeRevision }),
         });
       }
 
@@ -140,6 +155,7 @@ export function reconcilePiWebPluginLifecycle(
       },
     },
     browserPlugins: Object.freeze(browserPlugins),
+    waitingForDaemon: Object.freeze(waitingForDaemon),
   };
 }
 
@@ -262,8 +278,12 @@ function shouldPublishBrowserPlugin(
   server: PiWebPluginServerInfo | undefined,
 ): boolean {
   if (plugin.browserModule === undefined) return false;
-  if (server === undefined) return plugin.enabled;
-  if (plugin.serverModule === undefined) return false;
+  /**
+   * A browser half without a server half calls no operation of its own, so a server half an older
+   * process still runs from before cannot break it: Updates dropped its server half so that a
+   * session daemon left on an older build never hides the page that says so (owner, 2026-12-01).
+   */
+  if (server === undefined || plugin.serverModule === undefined) return plugin.enabled;
   return server.state === "active"
     && !server.staleRevision
     && server.health?.status !== "unhealthy";

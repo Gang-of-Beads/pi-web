@@ -66,6 +66,17 @@ describe("PiWebStatusController.read: one read of a machine's status for every r
 });
 
 describe("PiWebStatusController", () => {
+  it("tells the page each status it shows, after the page took it, from a refresh and from a forced check", async () => {
+    const harness = createHarness();
+    harness.piWebStatus.mockResolvedValue(status("read"));
+    harness.checkForUpdates.mockResolvedValue(status("checked"));
+
+    await harness.controller.refresh();
+    await harness.controller.checkForUpdates();
+
+    expect(harness.shown).toEqual([["local", "read", true], ["local", "checked", true]]);
+  });
+
   it("targets the selected machine and applies refreshed status", async () => {
     const harness = createHarness("remote-a");
     harness.piWebStatus.mockResolvedValue(status("remote"));
@@ -178,10 +189,12 @@ function createHarness(machineId = "local", now?: () => number) {
   const checkForUpdates = vi.fn<StatusApi["checkForUpdates"]>();
   const onRefreshError = vi.fn<(machineId: string, error: unknown) => void>();
   const onUpdateRunning = vi.fn<(machineId: string) => void>();
+  const shown: [string, string, boolean][] = [];
+  const onStatus = (machineIdShown: string, statusShown: PiWebStatusResponse) => { shown.push([machineIdShown, statusShown.generatedAt, state.piWebStatus === statusShown]); };
   const controller = new PiWebStatusController(
     () => state,
     (patch) => { state = { ...state, ...patch }; },
-    { api: { piWebStatus, checkForUpdates }, onRefreshError, onUpdateRunning, ...(now === undefined ? {} : { now }) },
+    { api: { piWebStatus, checkForUpdates }, onRefreshError, onUpdateRunning, onStatus, ...(now === undefined ? {} : { now }) },
   );
   return {
     controller,
@@ -189,6 +202,7 @@ function createHarness(machineId = "local", now?: () => number) {
     checkForUpdates,
     onRefreshError,
     onUpdateRunning,
+    shown,
     state: () => state,
     setStatus: (piWebStatusValue: PiWebStatusResponse) => { state = { ...state, piWebStatus: piWebStatusValue }; },
     selectMachine: (id: string) => { state = { ...state, selectedMachine: machine(id) }; },
