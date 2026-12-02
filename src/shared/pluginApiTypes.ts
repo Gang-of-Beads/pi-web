@@ -415,6 +415,11 @@ export interface PiWebStatusResponse extends PiWebVersionResponse {
    * absence says nothing about what runs.
    */
   runningSessions?: readonly string[];
+  /**
+   * The terminal shells open on the session daemon, which its restart closes; absent when the daemon
+   * did not answer and from a daemon older than the report.
+   */
+  openTerminals?: number;
   /** The machine's update modes; absent from a PI WEB older than them. */
   updateModes?: PiWebUpdateModes;
   /** The machine is a phone on mobile data now: an update would download over it. */

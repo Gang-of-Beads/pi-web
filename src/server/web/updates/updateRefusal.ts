@@ -1,4 +1,5 @@
 import type { PiWebStatusResponse } from "../../../shared/apiTypes.js";
+import { activityNames } from "../../shared/runningSessions.js";
 
 /**
  * Why the machine's state refuses an update a reader asked for, as Settings → Machines offers it
@@ -17,14 +18,15 @@ function windowsVersionRefusal(status: PiWebStatusResponse): string | undefined 
 
 /**
  * Windows stops PI WEB to update it (`windowsSelfUpdate.ts`), so an update starts there only while no
- * session runs (owner, 2026-12-01, D1b); a daemon that does not say what runs is not taken as idle.
+ * session runs (owner, 2026-12-01, D1b) and no terminal is open, which the stop would close (owner,
+ * 2026-12-02); a daemon that does not say what runs is not taken as idle.
  */
-export function windowsBusyRefusal(status: Partial<Pick<PiWebStatusResponse, "components" | "runningSessions">>): string | undefined {
+export function windowsBusyRefusal(status: Partial<Pick<PiWebStatusResponse, "components" | "runningSessions" | "openTerminals">>): string | undefined {
   if (status.components?.web.platform !== "win32") return undefined;
-  const running = status.runningSessions;
-  if (running === undefined) return "PI WEB stops while it updates on Windows, and the session daemon did not say whether a session is running";
+  const running = activityNames(status);
+  if (running === undefined) return "PI WEB stops while it updates on Windows, and the session daemon did not say whether a session is running or a terminal is open";
   if (running.length === 0) return undefined;
-  return `PI WEB stops while it updates on Windows; try again once ${running.join(", ")} ${running.length === 1 ? "has" : "have"} finished`;
+  return `PI WEB stops while it updates on Windows; try again once nothing runs there (now: ${running.join(", ")})`;
 }
 
 function stateRefusal(status: PiWebStatusResponse): string | undefined {

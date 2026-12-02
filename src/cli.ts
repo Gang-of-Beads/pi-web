@@ -28,7 +28,7 @@ import { checkNodePtyDarwinSpawnHelper, formatNodePtyDarwinSpawnHelperCheck } fr
 import { checkNodePtyNativeModule, formatNodePtyNativeModuleCheck, type NodePtyLoadFailureSeverity } from "./server/shared/diagnostics/nodePtyNativeModule.js";
 import { checkNpmAllowScripts, npmAllowScriptsFlag } from "./server/shared/npmAllowScripts.js";
 import { claimUpdateRun, endUpdateRun, updateRunFiles } from "./server/shared/updateRun.js";
-import { readRunningSessions } from "./server/shared/runningSessions.js";
+import { activityNames, readDaemonActivity } from "./server/shared/runningSessions.js";
 import { applyWindowsUpdate, windowsUpdatePorts } from "./windowsSelfUpdate.js";
 import { deploymentServiceEnvironment } from "./nativeServices/serviceEnvironment.js";
 import { launchdRuntimeDetails } from "./nativeServices/launchdPrint.js";
@@ -1349,7 +1349,7 @@ async function applyRecordedWindowsUpdate(): Promise<boolean> {
   let exit = 2;
   let cleanUp = (): Promise<void> => Promise.resolve();
   try {
-    const prepared = await windowsUpdatePorts({ cliPath: fileURLToPath(import.meta.url), logFile: files.log, allowScripts, running: () => readRunningSessions() });
+    const prepared = await windowsUpdatePorts({ cliPath: fileURLToPath(import.meta.url), logFile: files.log, allowScripts, running: async () => activityNames(await readDaemonActivity()) });
     cleanUp = prepared.cleanUp;
     exit = await applyWindowsUpdate({ version: run.version, previous: packageVersion(), allowScripts }, prepared.ports);
   } catch (error) {

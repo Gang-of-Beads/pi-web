@@ -21,7 +21,7 @@ import { nativeServiceBackendKind } from "../../nativeServices/serviceBackendKin
 import type { NativeServiceBackendKind } from "../../nativeServices/servicePlan.js";
 import { termuxRunScriptPath, termuxServiceActionArgs, termuxServiceDirectory } from "../../nativeServices/termuxServices.js";
 import { windowsServicesInstalled } from "../../nativeServices/windowsTaskScheduler.js";
-import { runningSessionsOf } from "./runningSessions.js";
+import { openTerminalsOf, runningSessionsOf, type DaemonActivity } from "./runningSessions.js";
 import { checkNpmAllowScripts, piWebGlobalInstallCommand, PI_WEB_PACKAGE_NAME, type NpmAllowScriptsVerdict } from "./npmAllowScripts.js";
 import { ownService } from "./ownService.js";
 import { SESSIOND_REQUIRED_VERSION } from "./sessiondRequired.js";
@@ -203,7 +203,7 @@ export async function getPiWebVersionStatus(daemon: PiWebStatusDaemon = new Sess
 /** When this process started, taken once: a clock read per status minus the uptime drifts with sleep and clock steps. */
 const WEB_STARTED_MS = Date.now();
 
-async function readPiWebVersionStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions): Promise<{ version: PiWebVersionResponse; sessiondOwnService: PiWebOwnService | undefined; runningSessions: string[] | undefined }> {
+async function readPiWebVersionStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions): Promise<{ version: PiWebVersionResponse; sessiondOwnService: PiWebOwnService | undefined; activity: DaemonActivity }> {
   const [web, sessiond] = await Promise.all([
     getPiWebComponentStatus("web", options),
     getSessiondComponentStatus(daemon, options),
@@ -215,12 +215,13 @@ async function readPiWebVersionStatus(daemon: PiWebStatusDaemon, options: PiWebS
       components: { web, sessiond: sessiond.status },
     },
     sessiondOwnService: sessiond.ownService,
-    runningSessions: sessiond.runningSessions,
+    activity: sessiond.activity ?? {},
   };
 }
 
 export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaemonClient(), options: PiWebStatusOptions = {}): Promise<PiWebStatusResponse> {
-  const { version: versionStatus, sessiondOwnService, runningSessions } = await readPiWebVersionStatus(daemon, options);
+  const { version: versionStatus, sessiondOwnService, activity } = await readPiWebVersionStatus(daemon, options);
+  const { runningSessions, openTerminals } = activity;
   const { web, sessiond } = versionStatus.components;
   const release = await getLatestReleaseStatus(web.installedVersion ?? web.runtimeVersion ?? DEFAULT_VERSION, options.forceReleaseCheck === true);
   const ownServices = { web: await (options.webOwnService ?? ownService)(), sessiond: sessiondOwnService };
@@ -257,7 +258,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
       canUpdateInBackground: commands.autoUpdate !== undefined,
       backgroundEnabled,
       unmetered: options.unmetered !== false,
-      busy: onWindows() && (runningSessions === undefined || runningSessions.length > 0),
+      busy: onWindows() && !(runningSessions?.length === 0 && openTerminals === 0),
       daemonRequired: SESSIOND_REQUIRED_VERSION,
       run: options.updateRun,
       webStartedMs: WEB_STARTED_MS,
@@ -267,6 +268,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
     }),
     ...(waiting.length === 0 ? {} : { waitingForDaemonRestart: [...waiting] }),
     ...(runningSessions === undefined ? {} : { runningSessions }),
+    ...(openTerminals === undefined ? {} : { openTerminals }),
     messages,
     ...(options.piPackages === undefined ? {} : { piPackages: options.piPackages }),
   };
@@ -439,7 +441,7 @@ function isSameOrWithin(parent: string, candidate: string): boolean {
 }
 
 /** The daemon's own runtime report, or why it could not be read. */
-type SessiondRuntimeRead = { kind: "read"; runtime: PiWebRuntimeComponent; runningSessions?: string[] } | { kind: "failed"; error: string };
+type SessiondRuntimeRead = { kind: "read"; runtime: PiWebRuntimeComponent; activity: DaemonActivity } | { kind: "failed"; error: string };
 
 async function readSessiondRuntime(daemon: PiWebStatusDaemon): Promise<SessiondRuntimeRead> {
   try {
@@ -448,7 +450,9 @@ async function readSessiondRuntime(daemon: PiWebStatusDaemon): Promise<SessiondR
     const parsed: unknown = upstream.body === "" ? undefined : JSON.parse(upstream.body);
     const runtime = parsePiWebRuntimeComponent(parsed);
     const runningSessions = runningSessionsOf(parsed);
-    return runtime === undefined ? { kind: "failed", error: "runtime response did not include valid runtime information" } : { kind: "read", runtime, ...(runningSessions === undefined ? {} : { runningSessions }) };
+    const openTerminals = openTerminalsOf(parsed);
+    const activity: DaemonActivity = { ...(runningSessions === undefined ? {} : { runningSessions }), ...(openTerminals === undefined ? {} : { openTerminals }) };
+    return runtime === undefined ? { kind: "failed", error: "runtime response did not include valid runtime information" } : { kind: "read", runtime, activity };
   } catch (error) {
     return { kind: "failed", error: error instanceof Error ? error.message : String(error) };
   }
@@ -460,7 +464,7 @@ async function getSessiondRuntimeComponent(daemon: PiWebStatusDaemon): Promise<P
 }
 
 /** The daemon's status, and the service it reported for its own process, absent from a daemon that predates the report. */
-async function getSessiondComponentStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions = {}): Promise<{ status: PiWebComponentStatus; ownService?: PiWebOwnService; runningSessions?: string[] }> {
+async function getSessiondComponentStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions = {}): Promise<{ status: PiWebComponentStatus; ownService?: PiWebOwnService; activity?: DaemonActivity }> {
   const read = await readSessiondRuntime(daemon);
   if (read.kind === "failed") return { status: unavailableSessiond(read.error) };
   const runtime = read.runtime;
@@ -477,7 +481,7 @@ async function getSessiondComponentStatus(daemon: PiWebStatusDaemon, options: Pi
     ...(runtime.piVersion === undefined ? {} : { piVersion: runtime.piVersion }),
     stale: isInstalledVersionNewer(status.installedVersion, runtimeVersion),
     available: true,
-  }, ...(runtime.ownService === undefined ? {} : { ownService: runtime.ownService }), ...(read.runningSessions === undefined ? {} : { runningSessions: read.runningSessions }) };
+  }, ...(runtime.ownService === undefined ? {} : { ownService: runtime.ownService }), activity: read.activity };
 }
 
 function unavailableSessiondRuntime(error: string): PiWebRuntimeComponent {

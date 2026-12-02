@@ -27,9 +27,9 @@ const MODE_LABEL: Readonly<Record<PiWebUpdateMode, string>> = { quiet: "Quiet", 
 export type ModeHost = "phone" | "windows" | "other";
 
 const PI_WEB_AUTO_WORDS: Readonly<Record<ModeHost, string>> = {
-  phone: "Installed in the background, on Wi-Fi. You restart when it suits you.",
-  windows: "Installed in the background once no session is running; PI WEB stops while it installs.",
-  other: "Installed in the background. You restart when it suits you.",
+  phone: "Installed in the background, on Wi-Fi.",
+  windows: "Installed in the background once no session is running and no terminal is open; PI WEB stops while it installs.",
+  other: "Installed in the background.",
 };
 
 const MODE_WORDS: Readonly<Record<UpdateSubject, Readonly<Record<PiWebUpdateMode, (host: ModeHost) => string>>>> = {
@@ -49,6 +49,7 @@ export interface ModeRowOptions {
   /** Why Auto cannot install this subject here; the option is then held and the reason said. */
   readonly autoRefusal: string | undefined;
   readonly host: ModeHost;
+  readonly autoDaemonRestart: boolean;
 }
 
 /** No row for a machine older than the modes: it would refuse the setting. A host older than the choice row draws the mode as the row's value. */
@@ -59,7 +60,10 @@ export function modeRow(subject: UpdateSubject, status: PiWebStatusResponse, act
   const refusal = options.autoRefusal === undefined ? undefined : `Auto is not possible here: ${options.autoRefusal}`;
   /** Auto saved where it cannot run is Ask in effect: say why, then what happens instead. */
   const said = selected === "auto" && refusal !== undefined ? [refusal, MODE_WORDS[subject].ask(options.host)] : [MODE_WORDS[subject][selected](options.host), refusal];
-  const detail = [actions.failed === subject ? "Could not save this." : undefined, ...said].filter((part) => part !== undefined).join(" ");
+  const restart = selected === "auto" && refusal === undefined && options.autoDaemonRestart
+    ? subject === "piWeb" ? "The session daemon restarts by itself once no session is running and no terminal is open." : "A plugin waiting only for the session daemon gets its restart once no session is running and no terminal is open."
+    : undefined;
+  const detail = [actions.failed === subject ? "Could not save this." : undefined, ...said, restart].filter((part) => part !== undefined).join(" ");
   const set = actions.set;
   const row: PluginListRow = { id: `mode:${subject}`, title: "New versions", value: MODE_LABEL[selected], detail };
   if (set === undefined) return row;

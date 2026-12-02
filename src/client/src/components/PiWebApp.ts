@@ -2146,7 +2146,8 @@ export class PiWebApp extends LitElement {
     try {
       if (process === "sessiond") {
         const running = (await piWebApi.piWebStatus(LOCAL_MACHINE_ID).catch(() => undefined))?.runningSessions;
-        if (!(await this.confirm({ title: "Restart the session daemon?", message: daemonRestartStops(running), confirmLabel: "Restart", tone: "danger" }))) return;
+        const sessions = running?.length === 0 ? "" : `${daemonRestartStops(running)} `;
+        if (!(await this.confirm({ title: "Restart the session daemon?", message: `${sessions}Restarting closes any open PI WEB terminals and stops their commands.`, confirmLabel: "Restart", tone: "danger" }))) return;
       }
       const waited = process === "sessiond" ? this.ownWaitingPlugins() : [];
       await piWebApi.restartPiWeb(process).catch((error: unknown) => { if (error instanceof HttpError) throw error; });

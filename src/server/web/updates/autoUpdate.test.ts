@@ -40,7 +40,7 @@ describe("when the background updater starts an update", () => {
       autoUpdateDecision(status({ kind: "failed", version: "2.0.0", at: "2027-01-01T09:00:00.000Z", reason: "x" }), NOW),
       autoUpdateDecision({ ...status({ kind: "failed", version: "2.0.0", at: "2026-11-28T09:00:00.000Z", reason: "x" }), onMobileData: true }, NOW),
       autoUpdateDecision({ ...status({ kind: "failed", version: "2.0.0", at: "2026-11-28T09:00:00.000Z", reason: "x" }), components: windowsComponents, runningSessions: ["api · fix"] }, NOW),
-      autoUpdateDecision({ ...status({ kind: "failed", version: "2.0.0", at: "2026-11-28T09:00:00.000Z", reason: "x" }), components: windowsComponents, runningSessions: [] }, NOW),
+      autoUpdateDecision({ ...status({ kind: "failed", version: "2.0.0", at: "2026-11-28T09:00:00.000Z", reason: "x" }), components: windowsComponents, runningSessions: [], openTerminals: 0 }, NOW),
     ]).toEqual(["wait", "start", "start", "wait", "wait", "start"]);
   });
 

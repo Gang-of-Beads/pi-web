@@ -60,6 +60,11 @@ export class TerminalService {
     private readonly folderHolds?: FolderHolds,
   ) {}
 
+  /** Shells still running: a restart of this daemon would close them (owner, 2026-12-02: an open terminal keeps the automatic restart waiting). */
+  openCount(): number {
+    return [...this.terminals.values()].filter((terminal) => !terminal.exited).length;
+  }
+
   list(cwd: string): TerminalInfo[] {
     return [...this.terminals.values()]
       .filter((terminal) => terminal.cwd === cwd)

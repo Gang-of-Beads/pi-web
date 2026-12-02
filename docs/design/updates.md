@@ -40,7 +40,11 @@ so its pages go missing. The status names those plugins in `waitingForDaemonRest
 whose `pluginRestartVerdict` is `daemon`), by the name their server half gave, else by their id made
 readable, and only while the daemon answers. The strip asks for the daemon's restart whatever the
 state, after an update under way, a failed one and the web process's own restart have been said: none
-of those restarts the daemon. The Updates page says it in its "Restart to finish" group. A
+of those restarts the daemon. The Updates page says it in its "Restart to finish" group. Where the
+subject that installed it is on Auto (PI WEB for `restart-daemon`, extensions for waiting plugins),
+the web process restarts the daemon itself once `runningSessions` is known and empty and
+`openTerminals` is 0 (`idleDaemonRestart.ts`: every five minutes, confirmed on a fresh status and
+on the daemon's own last answer; a refused restart is not retried for the same due state). A
 current copy that failed or refused its API is not waiting (the Plugins page reports it), nor is a
 plugin whose web process runs an older copy too, since a daemon restart alone would not bring it back.
 
