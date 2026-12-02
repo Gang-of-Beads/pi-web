@@ -38,10 +38,11 @@ interface Recorded {
   readonly updates: string[];
   readonly modes: [string, string][];
   readonly drawn: (readonly InfoLine[])[];
+  readonly logs: string[];
 }
 
 function actions(patch: Partial<UpdatesPageActions> = {}): { actions: UpdatesPageActions; recorded: Recorded } {
-  const recorded: Recorded = { restarts: [], updates: [], modes: [], drawn: [] };
+  const recorded: Recorded = { restarts: [], updates: [], modes: [], drawn: [], logs: [] };
   return {
     recorded,
     actions: {
@@ -50,6 +51,9 @@ function actions(patch: Partial<UpdatesPageActions> = {}): { actions: UpdatesPag
       update: (version) => { recorded.updates.push(version); },
       restart: (process) => { recorded.restarts.push(process); },
       restarting: false,
+      updateStarting: false,
+      log: { open: false, toggle: () => undefined },
+      drawLog: (text) => { recorded.logs.push(text); return text; },
       restartFailure: undefined,
       setUpdateCommand: () => undefined,
       copy: () => undefined,
@@ -101,10 +105,23 @@ describe("the Updates page's groups", () => {
       ["2.202612.0", "up to date", "Checked 10:11 · global npm package"],
       ["2.202612.1 is available", "available", "You have 2.202612.0"],
       ["2.202612.1 is available", "will install", "Installed in the background once this phone is on Wi-Fi."],
-      ["Updating to 2.202612.1…", "updating", "Started 10:12\nadded 3 packages"],
-      ["2.202612.1 did not install", "failed", "The update command failed (exit 1)\nnpm error code EBUSY"],
+      ["Updating to 2.202612.1…", "updating", "Started 10:12 · added 3 packages"],
+      ["2.202612.1 did not install", "failed", "10:12 · The update command failed (exit 1) · npm error code EBUSY"],
       ["2.202612.1", "installed", "The web server runs 2.202612.0 until it restarts."],
       ["2.202612.0", "unknown", "The session daemon did not answer, so its version is not known."],
+    ]);
+  });
+
+  it("opens a run's row on the command's last lines, and holds the key from the press until the run is seen", () => {
+    const failed = model(status({ update: { kind: "failed", version: "2.202612.1", at: "2026-12-01T10:12:00.000Z", reason: "The update command failed (exit 1)", tail: "pi-web-update: flake.nix has uncommitted changes" } }), { log: { open: true, toggle: () => undefined } });
+    const row = group(failed.page, "pi-web")?.rows[0];
+    row?.expansion?.body();
+    const current = group(model(status()).page, "pi-web")?.rows[0];
+    const starting = model(status({ update: { kind: "available", version: "2.202612.1" } }), { updateStarting: true });
+    const key = group(starting.page, "pi-web")?.actions?.find((action) => action.id === "update");
+    key?.run();
+    expect([row?.expansion?.expanded, failed.recorded.logs, current?.expansion, [key?.label, key?.busy, key?.disabled], starting.recorded.updates]).toEqual([
+      true, ["pi-web-update: flake.nix has uncommitted changes"], undefined, ["Starting…", true, true], [],
     ]);
   });
 

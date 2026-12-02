@@ -787,7 +787,7 @@ export class PiWebApp extends LitElement {
     },
     facts: { emit: (kind, fact) => { this.plugins.emitFact(kind, fact); } },
   });
-  private readonly plugins = createPluginRegistry({ showDialog: (dialog) => this.openPluginDialog(dialog) }, (machineId, options) => this.piWebStatusController.read(machineId, options), (pageId) => { this.goTo(pageId); }, this.pluginFleet);
+  private readonly plugins = createPluginRegistry({ showDialog: (dialog) => this.openPluginDialog(dialog) }, (machineId, options) => this.piWebStatusController.read(machineId, options), (pageId) => { this.goTo(pageId); }, this.pluginFleet, (machineId) => { this.followStartedUpdate(machineId); });
   /** What plugins add to the Navigate lists and the session search's sections (r145, r150). */
   private readonly listEntries = new ListEntryPort({
     registry: this.plugins,
@@ -1563,6 +1563,16 @@ export class PiWebApp extends LitElement {
   private localWorking(): boolean | undefined {
     const snapshot = this.state.machineStatusSnapshots[LOCAL_MACHINE_ID];
     return snapshot === undefined ? undefined : snapshot.machine[CORE_STATUS_FLAGS.working] === true;
+  }
+
+  /**
+   * An update a plugin started (the Updates page or its pop-up) is shown at once: the machine's
+   * status is read again, so the strip and the page say "updating" without waiting for the
+   * quarter-hour refresh (owner, 2026-12-02: after Try again nothing showed it was installing).
+   */
+  private followStartedUpdate(machineId: string): void {
+    if (selectedMachineId(this.state) !== machineId) return;
+    void this.piWebStatusController.refresh({ fresh: true }).catch(() => undefined);
   }
 
   /** The Updates page of a machine, by the id the plugin registry qualified it to, and only that machine's. */
@@ -7391,13 +7401,16 @@ const PLUGIN_DIALOG_CLASS: Record<NonNullable<PluginDialog["presentation"]>, str
   alert: "plugin-dialog plugin-dialog-alert",
 };
 
-function createPluginRegistry(dialogHost: PluginDialogHost, readPiWebStatus: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>, openPage: (pageId: QualifiedContributionId) => void, fleet: PluginFleetSource): PluginRegistry {
+function createPluginRegistry(dialogHost: PluginDialogHost, readPiWebStatus: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>, openPage: (pageId: QualifiedContributionId) => void, fleet: PluginFleetSource, updateStarted: (machineId: string) => void): PluginRegistry {
   const registry = new PluginRegistry({
     ui: createPluginHostUi(dialogHost),
     readPiWebStatus,
     savePiWebAutoUpdate: async (machineId, enabled) => { await configApi.saveConfig({ autoUpdate: enabled }, machineId); },
     savePiWebUpdateModes: async (machineId, modes) => { await configApi.saveConfig({ updates: modes }, machineId); },
-    applyPiWebUpdate: async (machineId) => { await fleetApi.start(machineId, "update"); },
+    applyPiWebUpdate: async (machineId) => {
+      await fleetApi.start(machineId, "update");
+      updateStarted(machineId);
+    },
     openPage,
     fleet,
     fetchJson: (path, init) => request<unknown>(path, (value) => value, {

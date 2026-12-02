@@ -60,10 +60,10 @@ describe("a tracked update run", () => {
   it("keeps only the last lines of a long log", async () => {
     const files = updateRunFiles(await dir());
     await startUpdateRun({ version: "2.0.0", by: "reader", command: "x", files, start: () => Promise.resolve() });
-    await (await import("node:fs/promises")).writeFile(files.log, Array.from({ length: 40 }, (_, index) => `line ${String(index)}`).join("\n"));
+    await (await import("node:fs/promises")).writeFile(files.log, Array.from({ length: 100 }, (_, index) => `line ${String(index)}`).join("\n"));
     const read = await readUpdateRun(files);
-    expect(read?.tail?.split("\n")).toHaveLength(12);
-    expect(read?.tail?.endsWith("line 39")).toBe(true);
+    expect(read?.tail?.split("\n")).toHaveLength(60);
+    expect(read?.tail?.endsWith("line 99")).toBe(true);
   });
 
   it("knows no run from a half-written record or an unknown author", async () => {

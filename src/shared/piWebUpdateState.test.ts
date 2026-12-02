@@ -52,6 +52,25 @@ describe("the machine's update state", () => {
     ]);
   });
 
+  it("drops a failure once its version runs in a web process started after it ended, and keeps one no restart followed or a git checkout's", () => {
+    const failedRun = run({ exitCode: 1, endedAt: new Date(NOW - 30_000).toISOString() });
+    const installedSince = { installed: "2.202611.11", webRunning: "2.202611.11", daemonRunning: "2.202611.11", latest: "2.202611.11" };
+    const ended = Date.parse(failedRun.endedAt ?? "");
+    expect([
+      piWebUpdateState(facts({ ...installedSince, run: failedRun, webStartedMs: ended + 60_000 })).kind,
+      piWebUpdateState(facts({ ...installedSince, run: failedRun, webStartedMs: ended - 10_000 })).kind,
+      piWebUpdateState(facts({ ...installedSince, run: failedRun })).kind,
+      piWebUpdateState(facts({ ...installedSince, run: run({ exitCode: 1 }), webStartedMs: NOW })).kind,
+      piWebUpdateState(facts({ ...installedSince, run: failedRun, webStartedMs: ended + 60_000, versionFollowsInstall: false })).kind,
+      piWebUpdateState(facts({ ...newerRelease, run: failedRun, webStartedMs: ended + 60_000 })).kind,
+    ]).toEqual(["current", "failed", "failed", "failed", "failed", "failed"]);
+  });
+
+  it("dates a failure by when its command ended", () => {
+    const state = piWebUpdateState(facts({ ...newerRelease, run: run({ exitCode: 1, endedAt: "2026-11-29T09:59:30.000Z" }) }));
+    expect(state.kind === "failed" ? state.at : state.kind).toBe("2026-11-29T09:59:30.000Z");
+  });
+
   it("takes a run that never said it ended as done once its version is installed (a reboot killed its shell)", () => {
     const longAgo = run({ startedAt: new Date(NOW - UPDATE_RUN_TIMEOUT_MS - 1).toISOString() });
     expect(piWebUpdateState(facts({ installed: "2.202611.11", webRunning: "2.202611.11", daemonRunning: "2.202611.11", latest: "2.202611.11", run: longAgo })).kind).toBe("current");
