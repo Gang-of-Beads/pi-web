@@ -55,6 +55,8 @@ function machineIdFromRuntimePluginId(runtimePluginId: string): string {
 }
 
 const PI_WEB_UPDATE_WARNING = "The update restarts PI WEB when it finishes; sessions running on this machine stop while it restarts.";
+/** Windows stops PI WEB for the whole install, and starts it only while no session runs (`windowsSelfUpdate.ts`). */
+const PI_WEB_UPDATE_WARNING_WINDOWS = "PI WEB on this machine stops while the update installs, for a minute or two, and then starts again.";
 /** Said before a download on a machine that is a phone on mobile data (owner, 2026-12-01: the machine's network, not the browser's). */
 const MOBILE_DATA_WARNING = "This machine is on mobile data, so the download uses its data allowance.";
 
@@ -95,6 +97,12 @@ interface UpdatesPluginState {
 
 function fieldOf(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+}
+
+/** What the Update confirm says, for the machine's own status: how its PI WEB restarts, and its mobile data. */
+function updateConfirmMessage(status: unknown): string {
+  const windows = fieldOf(fieldOf(fieldOf(status, "components"), "web"), "platform") === "win32";
+  return [windows ? PI_WEB_UPDATE_WARNING_WINDOWS : PI_WEB_UPDATE_WARNING, fieldOf(status, "onMobileData") === true ? MOBILE_DATA_WARNING : undefined].filter((part) => part !== undefined).join("\n\n");
 }
 
 function onMobileData(state: UpdatesPluginState, machineId: string): boolean {
@@ -318,7 +326,7 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
       });
     },
     update: confirm === undefined || apply === undefined ? undefined : (version) => {
-      const message = [PI_WEB_UPDATE_WARNING, status?.onMobileData === true ? MOBILE_DATA_WARNING : undefined].filter((part) => part !== undefined).join("\n\n");
+      const message = updateConfirmMessage(status);
       void confirm({ title: `Update PI WEB to ${version}?`, message, confirmLabel: "Update" }).then((confirmed) => {
         if (!confirmed) return;
         state.updateFailures.delete(machineId);
@@ -487,8 +495,9 @@ function offerUpdates(context: PluginActivationContext, state: UpdatesPluginStat
       ui,
       machineName: machineName(context, machineId),
       updater: updaterFor(state, context, machineId),
-      piWebAction: verdict.piWeb === undefined ? undefined : piWebLineAction(context, ui, verdict.piWeb, apply, onMobileData(state, machineId), (message) => { showPiWebUpdateNotice(context.html, ui, message, "error"); }),
+      piWebAction: verdict.piWeb === undefined ? undefined : piWebLineAction(context, ui, verdict.piWeb, apply, updateConfirmMessage(state.lastStatus.get(machineId)), (message) => { showPiWebUpdateNotice(context.html, ui, message, "error"); }),
       restartNote: servicesRestartNote(status),
+      stopsPiWeb: fieldOf(fieldOf(fieldOf(status, "components"), "web"), "platform") === "win32",
       record: async (writes) => {
         const answer = {
           ...(writes.remindAfter === undefined ? {} : { remindAfter: new Date(writes.remindAfter).toISOString() }),
@@ -533,7 +542,7 @@ function automaticFor(lines: UpdatesOfferLines, status: unknown, modes: PiWebUpd
   return () => save({ piWeb: piWeb ? "auto" : modes.piWeb, extensions: extensions ? "auto" : modes.extensions }, { ...(piWeb ? { piWeb: "auto" } : {}), ...(extensions ? { extensions: "auto" } : {}) });
 }
 
-function piWebLineAction(context: PluginActivationContext, ui: PluginHostUi, line: NonNullable<UpdatesOfferLines["piWeb"]>, apply: (() => Promise<void>) | undefined, mobileData: boolean, refused: (message: string) => void): PiWebLineAction | undefined {
+function piWebLineAction(context: PluginActivationContext, ui: PluginHostUi, line: NonNullable<UpdatesOfferLines["piWeb"]>, apply: (() => Promise<void>) | undefined, message: string, refused: (message: string) => void): PiWebLineAction | undefined {
   const version = line.latest;
   const copy = copyText(ui);
   if (line.by.kind === "hand" && line.by.command !== undefined && copy !== undefined) {
@@ -548,7 +557,6 @@ function piWebLineAction(context: PluginActivationContext, ui: PluginHostUi, lin
     await apply?.().catch((error: unknown) => { refused(`The PI WEB update did not start: ${ui.describeError(error)}`); });
   };
   if (line.by.kind === "hand" || apply === undefined || confirm === undefined) return { kind: "open-updates", run: (closeDialog) => { closeDialog(); open(); } };
-  const message = [PI_WEB_UPDATE_WARNING, mobileData ? MOBILE_DATA_WARNING : undefined].filter((part) => part !== undefined).join("\n\n");
   return {
     kind: "update",
     run: async (closeDialog) => {

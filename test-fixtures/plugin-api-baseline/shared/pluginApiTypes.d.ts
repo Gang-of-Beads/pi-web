@@ -356,7 +356,7 @@ export type PiWebUpdateState = {
 } | {
     readonly kind: "background";
     readonly version: string;
-    readonly waiting?: "wifi";
+    readonly waiting?: "wifi" | "idle";
 } | {
     readonly kind: "available";
     readonly version: string;

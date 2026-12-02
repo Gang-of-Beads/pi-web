@@ -61,7 +61,7 @@ import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/sel
 import { createUpdateOffer, registerUpdateOfferRoutes, updateOfferStorage, type UpdateOffer } from "./updates/updateOffer.js";
 import { trackPackageChanges } from "./updates/packageChanges.js";
 import { createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
-import { clearUpdateRun, readUpdateRun, startUpdateRun } from "./updates/updateRun.js";
+import { clearUpdateRun, readUpdateRun, startUpdateRun } from "../shared/updateRun.js";
 import { updateRefusal } from "./updates/updateRefusal.js";
 import { createPackagesUpdater, packagesUpdateFile, packagesUpdateMessages, readPackagesUpdate, withBackgroundRows } from "./updates/packagesUpdate.js";
 import { checkExtensionsLoad } from "./updates/extensionLoadProbe.js";
@@ -690,7 +690,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   // cannot drift into two different local behaviours.
   const installation = () => installationRestartCheck(sessionDaemon);
   const restartService = deps.restartService ?? createRestartService(app.log, installation);
-  const selfUpdateService = createSelfUpdateService(app.log);
+  const selfUpdateService = createSelfUpdateService(app.log, () => restartService.restart("all"));
   /**
    * Every update of this PI WEB, the reader's and the background's, is one tracked run
    * (`updateRun.ts`), so the machine's update state can say it is under way and how it ended.

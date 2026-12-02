@@ -1,6 +1,7 @@
 import { networkInterfaces } from "node:os";
 import type { PiWebStatusResponse } from "../../../shared/apiTypes.js";
 import type { NativeServiceBackendKind } from "../../../nativeServices/servicePlan.js";
+import { windowsBusyRefusal } from "./updateRefusal.js";
 
 /**
  * The background update (owner, 2026-11-28): with the machine's `autoUpdate` switch on, a new PI WEB
@@ -18,7 +19,7 @@ const FIRST_CHECK_MS = 2 * 60 * 1000;
 const CHECK_EVERY_MS = 60 * 60 * 1000;
 
 /** The parts of a status this reads, so a caller can hand it a literal. */
-export type AutoUpdateStatusFacts = Pick<PiWebStatusResponse, "update" | "autoUpdate" | "commands">;
+export type AutoUpdateStatusFacts = Pick<PiWebStatusResponse, "update" | "autoUpdate" | "commands"> & Partial<Pick<PiWebStatusResponse, "components" | "runningSessions" | "onMobileData">>;
 
 /** Whether the state asks for a background update now. */
 export function autoUpdateDecision(status: AutoUpdateStatusFacts, nowMs: number): AutoUpdateDecision {
@@ -27,6 +28,8 @@ export function autoUpdateDecision(status: AutoUpdateStatusFacts, nowMs: number)
   if (status.autoUpdate?.enabled !== true || command === undefined || command === "" || state === undefined) return "off";
   if (state.kind === "background") return state.waiting === undefined ? "start" : "wait";
   if (state.kind !== "failed") return "wait";
+  /** A retry waits as a first try does (`background`'s `waiting`): for Wi-Fi on a phone, for no session running on Windows. */
+  if (status.onMobileData === true || windowsBusyRefusal(status) !== undefined) return "wait";
   /** A stamp from the future (a clock since corrected) is no attempt, or it would hold the version back until the clock caught up. */
   const age = nowMs - Date.parse(state.at);
   return age >= 0 && age < AUTO_UPDATE_RETRY_MS ? "wait" : "start";

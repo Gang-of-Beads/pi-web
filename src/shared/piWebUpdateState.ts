@@ -25,6 +25,8 @@ export interface PiWebUpdateFacts {
   readonly backgroundEnabled: boolean;
   /** False on a phone that is not on Wi-Fi. */
   readonly unmetered: boolean;
+  /** The update stops the session daemon here (Windows) and work runs on it, or whether any does is not known. */
+  readonly busy?: boolean;
   /** The oldest session daemon build this web build works with; an older one must be restarted. */
   readonly daemonRequired: string | undefined;
   readonly run: PiWebUpdateRun | undefined;
@@ -78,6 +80,11 @@ function failureReason(run: PiWebUpdateRun): string {
   return run.exitCode === 0 ? "The update command finished, but the new version is not installed." : `The update command failed (exit ${String(run.exitCode)}).`;
 }
 
+function backgroundWait(facts: PiWebUpdateFacts): { waiting?: "wifi" | "idle" } {
+  if (!facts.unmetered) return { waiting: "wifi" };
+  return facts.busy === true ? { waiting: "idle" } : {};
+}
+
 export function piWebUpdateState(facts: PiWebUpdateFacts): PiWebUpdateState {
   const run = facts.run;
   const verdict = runVerdict(facts);
@@ -94,7 +101,7 @@ export function piWebUpdateState(facts: PiWebUpdateFacts): PiWebUpdateState {
   }
   /** A newer release needs no answer from the daemon: it is said before a silent daemon is. */
   if (facts.release === "newer" && facts.latest !== undefined) {
-    if (facts.canUpdateInBackground && facts.backgroundEnabled) return { kind: "background", version: facts.latest, ...(facts.unmetered ? {} : { waiting: "wifi" as const }) };
+    if (facts.canUpdateInBackground && facts.backgroundEnabled) return { kind: "background", version: facts.latest, ...backgroundWait(facts) };
     return facts.canUpdate ? { kind: "available", version: facts.latest } : { kind: "manual", version: facts.latest };
   }
   if (facts.release === "skipped") return { kind: "unknown", reason: "not-checked" };

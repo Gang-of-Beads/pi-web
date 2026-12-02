@@ -120,10 +120,14 @@ describe("the machine's update state", () => {
     expect([
       piWebUpdateState(facts({ ...newerRelease, canUpdateInBackground: true, backgroundEnabled: true })),
       piWebUpdateState(facts({ ...newerRelease, backgroundEnabled: true, unmetered: false })),
+      piWebUpdateState(facts({ ...newerRelease, backgroundEnabled: true, busy: true })),
+      piWebUpdateState(facts({ ...newerRelease, backgroundEnabled: true, busy: true, unmetered: false })),
       piWebUpdateState(facts(newerRelease)),
       piWebUpdateState(facts({ ...newerRelease, canUpdate: false })),
     ]).toEqual([
       { kind: "background", version: "2.202611.11" },
+      { kind: "background", version: "2.202611.11", waiting: "wifi" },
+      { kind: "background", version: "2.202611.11", waiting: "idle" },
       { kind: "background", version: "2.202611.11", waiting: "wifi" },
       { kind: "available", version: "2.202611.11" },
       { kind: "manual", version: "2.202611.11" },

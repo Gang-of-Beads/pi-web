@@ -105,6 +105,8 @@ export interface UpdatesOfferDialogPorts {
   readonly piWebAction: PiWebLineAction | undefined;
   /** Why the machine's services offer no restart (`servicesRestartNote`); the PI WEB line says it in place of the restart. */
   readonly restartNote: string | undefined;
+  /** The machine stops PI WEB for the install (Windows) rather than restarting its web process after it. */
+  readonly stopsPiWeb?: boolean;
   /** Records the reader's answer machine-wide. */
   readonly record: (writes: OfferAnswerWrites) => Promise<void>;
   readonly notify: (message: string, kind: "info" | "error") => void;
@@ -117,14 +119,15 @@ export interface UpdatesOfferDialogPorts {
 }
 
 const PI_WEB_LINE_SAYS = "Runs on the machine and restarts its web process; the Updates page follows it to the end.";
+const PI_WEB_LINE_SAYS_STOPPED = "Stops PI WEB on the machine while it installs, then starts it; the Updates page follows it to the end.";
 
 /**
  * What the PI WEB line says under its version: with an Update key, that the update restarts the web
  * process; installed by hand, the command to run on the machine; else, where the services offer no
  * restart, the Updates page's note.
  */
-function piWebLineSays(restartNote: string | undefined, action: PiWebLineAction | undefined): string | undefined {
-  if (action?.kind === "update") return PI_WEB_LINE_SAYS;
+function piWebLineSays(restartNote: string | undefined, action: PiWebLineAction | undefined, stopsPiWeb: boolean): string | undefined {
+  if (action?.kind === "update") return stopsPiWeb ? PI_WEB_LINE_SAYS_STOPPED : PI_WEB_LINE_SAYS;
   if (action?.kind === "copy") return `Run on the machine: ${action.command}`;
   return restartNote;
 }
@@ -201,7 +204,7 @@ export function showUpdatesOffer(lines: UpdatesOfferLines, ports: UpdatesOfferDi
   const piWebSection = () => {
     const piWeb = lines.piWeb;
     if (piWeb === undefined) return null;
-    const says = piWebLineSays(ports.restartNote, piWebAction);
+    const says = piWebLineSays(ports.restartNote, piWebAction, ports.stopsPiWeb === true);
     return html`<section class="offer-section">
       <h3>PI WEB</h3>
       <ul><li class="line">

@@ -6,6 +6,11 @@ import { autoUpdateDecision, unmeteredNetwork } from "./autoUpdate.js";
 
 const NOW = Date.parse("2026-11-29T10:00:00.000Z");
 
+const windowsComponents: PiWebStatusResponse["components"] = {
+  web: { component: "web", label: "Web/UI", stale: false, available: true, platform: "win32" },
+  sessiond: { component: "sessiond", label: "Session daemon", stale: false, available: true },
+};
+
 function status(update: PiWebStatusResponse["update"] | undefined, autoUpdate = { enabled: true }, command = "update-me"): AutoUpdateStatusFacts {
   return { ...(update === undefined ? {} : { update }), autoUpdate, commands: command === "" ? {} : { autoUpdate: command } };
 }
@@ -28,12 +33,15 @@ describe("when the background updater starts an update", () => {
     ]).toEqual(["wait", "wait", "off", "wait"]);
   });
 
-  it("tries a failed update again only after a day, and not while the clock says the attempt is ahead", () => {
+  it("tries a failed update again only after a day, not while the clock says the attempt is ahead, and only when a first try would start", () => {
     expect([
       autoUpdateDecision(status({ kind: "failed", version: "2.0.0", at: "2026-11-29T09:00:00.000Z", reason: "x" }), NOW),
       autoUpdateDecision(status({ kind: "failed", version: "2.0.0", at: "2026-11-28T09:00:00.000Z", reason: "x" }), NOW),
       autoUpdateDecision(status({ kind: "failed", version: "2.0.0", at: "2027-01-01T09:00:00.000Z", reason: "x" }), NOW),
-    ]).toEqual(["wait", "start", "start"]);
+      autoUpdateDecision({ ...status({ kind: "failed", version: "2.0.0", at: "2026-11-28T09:00:00.000Z", reason: "x" }), onMobileData: true }, NOW),
+      autoUpdateDecision({ ...status({ kind: "failed", version: "2.0.0", at: "2026-11-28T09:00:00.000Z", reason: "x" }), components: windowsComponents, runningSessions: ["api · fix"] }, NOW),
+      autoUpdateDecision({ ...status({ kind: "failed", version: "2.0.0", at: "2026-11-28T09:00:00.000Z", reason: "x" }), components: windowsComponents, runningSessions: [] }, NOW),
+    ]).toEqual(["wait", "start", "start", "wait", "wait", "start"]);
   });
 
   it("does nothing with the switch off, without a command, or without a state", () => {

@@ -1,7 +1,7 @@
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { piWebDataDir } from "../../../config.js";
-import { UPDATE_RUN_TIMEOUT_MS, type PiWebUpdateRun } from "../../../shared/piWebUpdateState.js";
+import { piWebDataDir } from "../../config.js";
+import { UPDATE_RUN_TIMEOUT_MS, type PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
 
 /**
  * The update this machine started, on disk: an update restarts the process that started it, so what
@@ -132,6 +132,33 @@ function exitFor(line: string, startedAt: string): number | undefined {
   const exit = Number.parseInt(code ?? "", 10);
   if (Number.isNaN(exit)) return undefined;
   return stamp === undefined || stamp === startedAt ? exit : undefined;
+}
+
+/**
+ * What a Windows restart finds: a run to apply, now claimed for it; a run another restart is applying
+ * (its log exists), which a restart must not cut into; or nothing to apply (no record, one that
+ * ended, or one older than the timeout). The claim creates the run's log exclusively, so two
+ * restarts cannot both apply it.
+ */
+export type UpdateRunClaim = { readonly kind: "claimed"; readonly run: PiWebUpdateRun } | { readonly kind: "applying"; readonly run: PiWebUpdateRun } | { readonly kind: "none" };
+
+export async function claimUpdateRun(files: UpdateRunFiles = updateRunFiles(), nowMs: number = Date.now()): Promise<UpdateRunClaim> {
+  const run = await readUpdateRun(files);
+  if (run === undefined || run.exitCode !== undefined) return { kind: "none" };
+  const age = nowMs - Date.parse(run.startedAt);
+  if (age >= UPDATE_RUN_TIMEOUT_MS) return { kind: "none" };
+  try {
+    await (await open(files.log, "wx")).close();
+  } catch {
+    return { kind: "applying", run };
+  }
+  return { kind: "claimed", run };
+}
+
+/** Ends a run its applier ran itself (not wrapped in a shell), unless a newer run has been recorded since. */
+export async function endUpdateRun(startedAt: string, exitCode: number, files: UpdateRunFiles = updateRunFiles()): Promise<void> {
+  if ((await readUpdateRun(files))?.startedAt !== startedAt) return;
+  await writeWhole(files.exit, `${String(exitCode)} ${startedAt}\n`);
 }
 
 /** Forget the run that started at `startedAt`; a newer run started meanwhile stays. */

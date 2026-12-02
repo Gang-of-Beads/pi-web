@@ -87,7 +87,7 @@ describe("self-update command mode", () => {
     withPlatform("linux");
     const spawnMock = vi.mocked(childProcess.spawn);
     spawnMock.mockClear();
-    const service = createSelfUpdateService(undefined);
+    const service = createSelfUpdateService(undefined, () => Promise.reject(new Error("no Windows here")));
     await service.start("/nix/store/xxx/bin/pi-web-autoupdate --force");
     expect(spawnMock).toHaveBeenCalledOnce();
     const [binary, args] = spawnMock.mock.calls[0] ?? [];
@@ -102,11 +102,21 @@ describe("self-update command mode", () => {
     withPlatform("darwin");
     const spawnMock = vi.mocked(childProcess.spawn);
     spawnMock.mockClear();
-    const service = createSelfUpdateService(undefined);
+    const service = createSelfUpdateService(undefined, () => Promise.reject(new Error("no Windows here")));
     await service.start("/opt/homebrew/bin/pi-web-autoupdate --force");
     expect(spawnMock).toHaveBeenCalledOnce();
     const [binary, args] = spawnMock.mock.calls[0] ?? [];
     expect(binary).toBe("/bin/bash");
     expect(args).toEqual(["-lc", "/opt/homebrew/bin/pi-web-autoupdate --force"]);
+  });
+
+  it("hands Windows to the restart task, which applies the recorded run, and runs no command", async () => {
+    withPlatform("win32");
+    const spawnMock = vi.mocked(childProcess.spawn);
+    spawnMock.mockClear();
+    const restart = vi.fn(() => Promise.resolve());
+    await createSelfUpdateService(undefined, restart).start("ignored");
+    expect(restart).toHaveBeenCalledOnce();
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 });

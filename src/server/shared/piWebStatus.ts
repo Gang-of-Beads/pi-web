@@ -20,6 +20,8 @@ import { supervisedByPiWebRun } from "../../environment.js";
 import { nativeServiceBackendKind } from "../../nativeServices/serviceBackendKind.js";
 import type { NativeServiceBackendKind } from "../../nativeServices/servicePlan.js";
 import { termuxRunScriptPath, termuxServiceActionArgs, termuxServiceDirectory } from "../../nativeServices/termuxServices.js";
+import { windowsServicesInstalled } from "../../nativeServices/windowsTaskScheduler.js";
+import { runningSessionsOf } from "./runningSessions.js";
 import { checkNpmAllowScripts, piWebGlobalInstallCommand, PI_WEB_PACKAGE_NAME, type NpmAllowScriptsVerdict } from "./npmAllowScripts.js";
 import { ownService } from "./ownService.js";
 import { SESSIOND_REQUIRED_VERSION } from "./sessiondRequired.js";
@@ -255,6 +257,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
       canUpdateInBackground: commands.autoUpdate !== undefined,
       backgroundEnabled,
       unmetered: options.unmetered !== false,
+      busy: onWindows() && (runningSessions === undefined || runningSessions.length > 0),
       daemonRequired: SESSIOND_REQUIRED_VERSION,
       run: options.updateRun,
       webStartedMs: WEB_STARTED_MS,
@@ -438,12 +441,6 @@ function isSameOrWithin(parent: string, candidate: string): boolean {
 /** The daemon's own runtime report, or why it could not be read. */
 type SessiondRuntimeRead = { kind: "read"; runtime: PiWebRuntimeComponent; runningSessions?: string[] } | { kind: "failed"; error: string };
 
-/** The names of the sessions a restart of the daemon would cut off; absent from a daemon older than the report. */
-function runningSessionsOf(answer: unknown): string[] | undefined {
-  const names: unknown = typeof answer === "object" && answer !== null ? Reflect.get(answer, "runningSessions") : undefined;
-  return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : undefined;
-}
-
 async function readSessiondRuntime(daemon: PiWebStatusDaemon): Promise<SessiondRuntimeRead> {
   try {
     const upstream = await daemon.request("GET", "/runtime", undefined, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
@@ -573,8 +570,8 @@ async function commandsFor(components: PiWebStatusResponse["components"], ownSer
   const restartWeb = serviceCommands.restartWeb;
   const restartSessiond = serviceCommands.restartSessiond ?? cliCommands.restart;
   const status = serviceCommands.status ?? cliCommands.status;
-  const update = browserUpdatesRefused() ? undefined : declaredUpdate ?? await updateCommandFor(installation, restart, options);
-  const autoUpdate = browserUpdatesRefused() ? undefined : await autoUpdateCommandFor(installation, declaredUpdate, restartWeb, options);
+  const update = onWindows() ? await windowsUpdateCommand(installation, restart, options) : declaredUpdate ?? await updateCommandFor(installation, restart, options);
+  const autoUpdate = onWindows() ? update : await autoUpdateCommandFor(installation, declaredUpdate, restartWeb, options);
 
   return {
     commands: {
@@ -695,14 +692,13 @@ function preferredInstallation(components: PiWebStatusResponse["components"]): P
 
 /**
  * Whether this PI WEB can start its update command itself, detached under its own service manager
- * (`selfUpdateRoutes.ts`); otherwise the command is the reader's to run (Docker, `pi-web run`,
- * Windows, a host without a service manager), and the state says so instead of offering a key that
- * is refused.
+ * (`selfUpdateRoutes.ts`), or on Windows through its restart task; otherwise the command is the
+ * reader's to run (Docker, `pi-web run`, a host without a service manager), and the state says so
+ * instead of offering a key that is refused.
  */
 function updateStartsHere(components: PiWebStatusResponse["components"]): boolean {
   if (preferredInstallation(components)?.kind === "docker" || supervisedByPiWebRun(process.env)) return false;
-  const backend = nativeServiceBackendKind(process.platform, process.env);
-  return backend !== undefined && backend !== "windows";
+  return nativeServiceBackendKind(process.platform, process.env) !== undefined;
 }
 
 function dockerCommands(installation: PiWebInstallationInfo, declaredUpdate: string | undefined): PiWebStatusResponse["commands"] {
@@ -731,13 +727,22 @@ function restartCommandFor(installation: PiWebInstallationInfo | undefined, serv
 }
 
 /**
- * Windows offers no update command from the browser, saved or computed, as the update route refuses
- * there: the commands below are POSIX shell, which a Windows PowerShell 5.1 terminal cannot parse,
- * and Windows keeps a loaded native module (node-pty) locked while the services run, so an update
- * run from a PI WEB terminal fails part-way and can leave the global package broken.
+ * Windows runs none of the commands below, saved or computed: they are POSIX shell, which Windows
+ * PowerShell 5.1 cannot parse, and Windows keeps a loaded native module (node-pty) locked while the
+ * services run, so an install under them fails part-way and can leave the global package broken.
  */
-function browserUpdatesRefused(): boolean {
+function onWindows(): boolean {
   return nativeServiceBackendKind(process.platform, process.env) === "windows";
+}
+
+/**
+ * What an update does on Windows, as PowerShell a reader could run outside PI WEB: the restart task
+ * stops the services, installs and starts them (`windowsSelfUpdate.ts`). Offered for an npm install
+ * whose scheduled tasks are installed and restarted by `pi-web restart`, which the update's hand-off is.
+ */
+async function windowsUpdateCommand(installation: PiWebInstallationInfo | undefined, restartCommand: string | undefined, options: Parameters<typeof updateCommandFor>[2]): Promise<string | undefined> {
+  if (installation?.kind !== "npm-global" || restartCommand === undefined || !windowsServicesInstalled(process.env, homedir()) || !(await options.hasCommand("npm"))) return undefined;
+  return `pi-web stop; ${piWebGlobalInstallCommand(await (options.npmAllowScripts ?? checkNpmAllowScripts)())}; pi-web start`;
 }
 
 /** The command that updates this installation and restarts it. */
@@ -994,8 +999,8 @@ function buildMessages(components: PiWebStatusResponse["components"], release: P
 }
 
 /**
- * How this machine is updated, said in the update-available message. Windows has no command on
- * purpose (`browserUpdatesRefused`): the services must be stopped first, from outside PI WEB. Under
+ * How this machine is updated, said in the update-available message. A Windows installation the
+ * restart task cannot update is told the steps to run outside PI WEB (`onWindows`). Under
  * `pi-web run` no service manager restarts PI WEB, so even a declared update command is followed by a
  * restart of the container or the `pi-web run` process.
  */
@@ -1004,7 +1009,7 @@ type UpdateAdviceKind = "update-command" | "pi-web-run-update-command" | "pi-web
 function updateAdviceKind(updateCommand: string | undefined): UpdateAdviceKind {
   if (supervisedByPiWebRun(process.env)) return updateCommand === undefined ? "pi-web-run" : "pi-web-run-update-command";
   if (updateCommand !== undefined) return "update-command";
-  return browserUpdatesRefused() ? "windows" : "manual";
+  return onWindows() ? "windows" : "manual";
 }
 
 /** Only the Windows advice names the npm command, so only it asks npm whether it knows `allow-scripts`. */

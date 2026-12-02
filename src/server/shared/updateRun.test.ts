@@ -2,7 +2,7 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { clearUpdateRun, readUpdateRun, recordedCommand, startUpdateRun, updateRunFiles } from "./updateRun.js";
+import { claimUpdateRun, clearUpdateRun, endUpdateRun, readUpdateRun, recordedCommand, startUpdateRun, updateRunFiles } from "./updateRun.js";
 
 async function dir(): Promise<string> {
   return mkdtemp(join(tmpdir(), "update-run-"));
@@ -76,6 +76,31 @@ describe("a tracked update run", () => {
     expect(await readUpdateRun(files)).toBeUndefined();
     await fs.writeFile(files.record, JSON.stringify({ version: "2.0.0", startedAt: new Date().toISOString(), by: "reader" }));
     expect((await readUpdateRun(files))?.version).toBe("2.0.0");
+  });
+
+  it("lets one Windows restart claim a recorded run, tells the other it is being applied, and ends only that run", async () => {
+    const files = updateRunFiles(await dir());
+    const now = Date.parse("2026-12-02T10:00:00.000Z");
+    expect(await claimUpdateRun(files, now)).toEqual({ kind: "none" });
+    await startUpdateRun({ version: "2.0.0", by: "reader", command: "x", files, now: () => now, start: () => Promise.resolve() });
+    const claims = await Promise.all([claimUpdateRun(files, now + 1000), claimUpdateRun(files, now + 1000)]);
+    expect(claims.map((claim) => claim.kind).sort()).toEqual(["applying", "claimed"]);
+    await endUpdateRun("2026-12-02T09:00:00.000Z", 0, files);
+    expect((await readUpdateRun(files))?.exitCode).toBeUndefined();
+    await endUpdateRun("2026-12-02T10:00:00.000Z", 1, files);
+    expect(await readUpdateRun(files)).toMatchObject({ exitCode: 1 });
+    expect(await claimUpdateRun(files, now + 2000)).toEqual({ kind: "none" });
+  });
+
+  it("claims no run that ended or outlived the timeout", async () => {
+    const ended = updateRunFiles(await dir());
+    const now = Date.parse("2026-12-02T10:00:00.000Z");
+    await startUpdateRun({ version: "2.0.0", by: "reader", command: "x", files: ended, now: () => now, start: () => Promise.resolve() });
+    await endUpdateRun("2026-12-02T10:00:00.000Z", 0, ended);
+    expect(await claimUpdateRun(ended, now)).toEqual({ kind: "none" });
+    const old = updateRunFiles(await dir());
+    await startUpdateRun({ version: "2.0.0", by: "reader", command: "x", files: old, now: () => now, start: () => Promise.resolve() });
+    expect(await claimUpdateRun(old, now + 31 * 60 * 1000)).toEqual({ kind: "none" });
   });
 
   it("leaves nothing behind when cleared", async () => {

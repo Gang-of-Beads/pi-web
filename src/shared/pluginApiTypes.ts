@@ -361,7 +361,7 @@ export type PiWebUpdateState =
   | { readonly kind: "failed"; readonly version: string; readonly at: string; readonly reason: string; readonly tail?: string }
   | { readonly kind: "restart-web"; readonly installed: string; readonly running: string }
   | { readonly kind: "restart-daemon"; readonly installed: string; readonly running: string; readonly required: boolean }
-  | { readonly kind: "background"; readonly version: string; readonly waiting?: "wifi" }
+  | { readonly kind: "background"; readonly version: string; readonly waiting?: "wifi" | "idle" }
   | { readonly kind: "available"; readonly version: string }
   | { readonly kind: "manual"; readonly version: string }
   | { readonly kind: "current" }

@@ -7,6 +7,27 @@ import type { PiWebStatusResponse } from "../../../shared/apiTypes.js";
  * nothing.
  */
 export function updateRefusal(status: PiWebStatusResponse): string | undefined {
+  return stateRefusal(status) ?? windowsBusyRefusal(status) ?? windowsVersionRefusal(status);
+}
+
+/** Windows installs exactly the version it was asked for (`windowsSelfUpdate.ts`): without a release check that named one, it would only reinstall the one it has. */
+function windowsVersionRefusal(status: PiWebStatusResponse): string | undefined {
+  return status.components.web.platform === "win32" && status.release.latestVersion === undefined ? "the newest release is not known; check for updates first" : undefined;
+}
+
+/**
+ * Windows stops PI WEB to update it (`windowsSelfUpdate.ts`), so an update starts there only while no
+ * session runs (owner, 2026-12-01, D1b); a daemon that does not say what runs is not taken as idle.
+ */
+export function windowsBusyRefusal(status: Partial<Pick<PiWebStatusResponse, "components" | "runningSessions">>): string | undefined {
+  if (status.components?.web.platform !== "win32") return undefined;
+  const running = status.runningSessions;
+  if (running === undefined) return "PI WEB stops while it updates on Windows, and the session daemon did not say whether a session is running";
+  if (running.length === 0) return undefined;
+  return `PI WEB stops while it updates on Windows; try again once ${running.join(", ")} ${running.length === 1 ? "has" : "have"} finished`;
+}
+
+function stateRefusal(status: PiWebStatusResponse): string | undefined {
   const update = status.update;
   if (update === undefined) return undefined;
   switch (update.kind) {

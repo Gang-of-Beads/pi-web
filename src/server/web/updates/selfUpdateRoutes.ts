@@ -18,9 +18,10 @@ import { currentNativeServiceBackendKind, startDetachedCommand, termuxLoginShell
  * child. It runs under `bash -lc` so its own PATH expectations hold (a
  * home-manager switch needs the nix profile on PATH). A command that cannot
  * even be started is refused, so the caller never reports an update that never
- * ran. Windows refuses outright: an update there has to stop the services
- * first (they keep node-pty's native module locked), and no runner does that
- * stop, update and start from outside their process trees.
+ * ran. Windows runs no command: an update there has to stop the services
+ * first (they keep node-pty's native module locked), so the run recorded for
+ * it is applied by the restart task this hands a restart to
+ * (`windowsSelfUpdate.ts`).
  */
 
 /** Starts an update command the status offered for this installation, detached; throws when it cannot. */
@@ -34,7 +35,7 @@ export interface SelfUpdateApply {
 }
 
 
-const selfUpdateRunners: Readonly<Record<NativeServiceBackendKind, (command: string) => DetachedCommand>> = {
+const selfUpdateRunners: Readonly<Record<Exclude<NativeServiceBackendKind, "windows">, (command: string) => DetachedCommand>> = {
   systemd: (command) => ({
     command: "systemd-run",
     args: ["--user", "--collect", "--unit=pi-web-self-update", "--", "/bin/bash", "-lc", command],
@@ -42,9 +43,6 @@ const selfUpdateRunners: Readonly<Record<NativeServiceBackendKind, (command: str
   }),
   launchd: (command) => ({ command: "/bin/bash", args: ["-lc", command], launcher: "bash" }),
   termux: (command) => ({ command: termuxLoginShell, args: ["-lc", command], launcher: termuxLoginShell }),
-  windows: () => {
-    throw new Error("applying an update from the browser is not available on Windows yet; see the Windows section of docs/install.md");
-  },
 };
 
 /**
@@ -55,12 +53,13 @@ const selfUpdateRunners: Readonly<Record<NativeServiceBackendKind, (command: str
 const supervisedUpdateRefusal = "the update command cannot be started detached under `pi-web run`, because no service manager runs these processes; update the image or package it runs from, then restart the container or the `pi-web run` process";
 
 /** Starts a command detached, the way this host's service manager lets a process restart its own service. */
-export function createSelfUpdateService(logger: { warn: (obj: unknown, msg: string) => void } | undefined): SelfUpdateStarter {
+export function createSelfUpdateService(logger: { warn: (obj: unknown, msg: string) => void } | undefined, windowsRestart: () => Promise<void>): SelfUpdateStarter {
   return {
     async start(command: string): Promise<void> {
       if (supervisedByPiWebRun(process.env)) throw new Error(supervisedUpdateRefusal);
       const backend = currentNativeServiceBackendKind();
       if (backend === undefined) throw new Error(`the update command cannot be started detached on ${process.platform}`);
+      if (backend === "windows") return windowsRestart();
       const runner = selfUpdateRunners[backend](command);
       await startDetachedCommand(runner, (error) => {
         logger?.warn({ err: error }, `${runner.launcher} failed to start command self-update`);
