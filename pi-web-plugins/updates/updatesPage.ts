@@ -1,7 +1,7 @@
 import { daemonRestartStops, pluginsWait, SERVICE_RESTART_NOTES, type PiWebComponentStatus, type PiWebInstallationInfo, type PiWebStatusMessage, type PiWebStatusResponse, type PiWebServiceRestartState, type PiWebStatusSeverity, type PiWebUpdateState, type PluginButton, type PluginListAction, type PluginListGroup, type PluginListModel, type PluginListRow, type PluginListTone } from "@gang-of-beads/pi-web/plugin-api";
 import { formatVersion, installationLabel } from "./updatesLogic.js";
 import { piPackagesGroup, type PiPackageGroupActions } from "./piPackageRows.js";
-import { modeRow, type ModesActions } from "./updateModesRow.js";
+import { modeRow, type ModeHost, type ModesActions } from "./updateModesRow.js";
 
 /**
  * The Updates page as the host draws it (owner, 2026-12-01: design v3.1, in today's look).
@@ -89,6 +89,12 @@ const lastLine = (text: string | undefined): string | undefined => text?.split("
 /** Docker and Windows cannot start an update detached; the machine's own state says so, an older status does not. */
 const updateStartsHere = (status: PiWebStatusResponse): boolean => status.components.web.installation?.kind !== "docker" && status.components.web.platform !== "win32";
 
+const BACKGROUND_WAIT: Readonly<Record<NonNullable<Extract<PiWebUpdateState, { kind: "background" }>["waiting"]> | "none", string>> = {
+  none: "Installed in the background at the next check.",
+  wifi: "Installed in the background once this phone is on Wi-Fi.",
+  idle: "Installed in the background once no session is running: PI WEB stops while it updates here.",
+};
+
 const UNKNOWN_REASON: Readonly<Record<Extract<PiWebUpdateState, { kind: "unknown" }>["reason"], string>> = {
   "not-checked": "This machine does not check for new releases.",
   "check-failed": "The release check failed.",
@@ -115,7 +121,7 @@ function versionRow(state: PiWebUpdateState, facts: VersionFacts): VersionRow {
     case "current": return { title: facts.has, status: { label: "up to date", tone: "good" }, ...detailOf(facts.checked) };
     case "available": return { title: `${state.version} is available`, status: { label: "available", tone: "attention" }, detail: `You have ${facts.has}` };
     case "manual": return { title: `${state.version} is available`, detail: hasText(facts.command) ? `Run on the machine: ${facts.command}` : joined(" ", `You have ${facts.has}.`, facts.advice ?? "Update it on the machine.") };
-    case "background": return { title: `${state.version} is available`, status: { label: "will install", tone: "neutral" }, detail: state.waiting === "wifi" ? "Installed in the background once this phone is on Wi-Fi." : "Installed in the background at the next check." };
+    case "background": return { title: `${state.version} is available`, status: { label: "will install", tone: "neutral" }, detail: BACKGROUND_WAIT[state.waiting ?? "none"] };
     case "updating": return { title: `Updating to ${state.version}…`, status: { label: "updating", tone: "neutral" }, detail: joined(" · ", `Started ${facts.clock(state.startedAt) ?? state.startedAt}`, lastLine(state.tail)) };
     case "failed": return { title: `${state.version} did not install`, status: { label: "failed", tone: "problem" }, detail: joined(" · ", facts.clock(state.at) ?? state.at, state.reason, lastLine(state.tail)) };
     case "restart-web": return { title: state.installed, status: { label: "installed", tone: "good" }, detail: `The web server runs ${state.running} until it restarts.` };
@@ -165,12 +171,16 @@ function checkAction(actions: UpdatesPageActions, id: string): PluginListAction 
   return check === undefined ? undefined : { id, label: actions.checking ? "Checking…" : "Check now", disabled: actions.checking || actions.updateStarting, run: check };
 }
 
+const MODE_HOSTS: Readonly<Partial<Record<NonNullable<PiWebStatusResponse["components"]["web"]["platform"]>, ModeHost>>> = { termux: "phone", win32: "windows" };
+
+const modeHost = (status: PiWebStatusResponse): ModeHost => MODE_HOSTS[status.components.web.platform ?? "linux"] ?? "other";
+
 /** Why Auto cannot install PI WEB here, in the order a reader can do something about it. */
 function piWebAutoRefusal(status: PiWebStatusResponse): string | undefined {
   if (hasText(status.commands.autoUpdate)) return undefined;
   const web = status.components.web;
   if (web.installation?.kind === "docker" || web.installation?.dockerMode !== undefined) return "a container cannot replace its own image.";
-  if (web.platform === "win32") return "Windows cannot replace PI WEB while it runs.";
+  if (web.platform === "win32") return "on Windows it needs an npm install run by PI WEB's scheduled tasks.";
   if (!hasText(status.commands.restartWeb)) return "PI WEB does not run under its own service here.";
   return "it needs an npm install or an update command.";
 }
@@ -194,7 +204,7 @@ function piWebGroup(status: PiWebStatusResponse, state: PiWebUpdateState, action
   const refusal: PluginListRow[] = refused !== undefined && (state.kind === "available" || state.kind === "failed") && state.version === refused.version
     ? [{ id: "update-failure", title: "The update did not start", status: { label: "failed", tone: "problem" }, detail: refused.words }]
     : [];
-  const mode = modeRow("piWeb", status, actions.modes, { autoRefusal: piWebAutoRefusal(status), phone: web.platform === "termux" });
+  const mode = modeRow("piWeb", status, actions.modes, { autoRefusal: piWebAutoRefusal(status), host: modeHost(status) });
   return {
     id: "pi-web",
     heading: "PI WEB",
@@ -398,7 +408,7 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
   const state = updateStateOf(status);
   const due = dueRestart(status, state, now);
   const packagesCheckedAt = status.piPackages?.checkedAt === undefined ? undefined : clock(status.piPackages.checkedAt);
-  const packages = piPackagesGroup(status, actions.piPackages, packagesCheckedAt, { mode: modeRow("extensions", status, actions.modes, { autoRefusal: undefined, phone: status.components.web.platform === "termux" }), check: checkAction(actions, "check-extensions"), drawLines: actions.drawLines });
+  const packages = piPackagesGroup(status, actions.piPackages, packagesCheckedAt, { mode: modeRow("extensions", status, actions.modes, { autoRefusal: undefined, host: modeHost(status) }), check: checkAction(actions, "check-extensions"), drawLines: actions.drawLines });
   return {
     read: "ready",
     words: PAGE_WORDS,

@@ -23,24 +23,32 @@ export const MODE_ORDER: readonly PiWebUpdateMode[] = ["quiet", "ask", "auto"];
 
 const MODE_LABEL: Readonly<Record<PiWebUpdateMode, string>> = { quiet: "Quiet", ask: "Ask", auto: "Auto" };
 
-const MODE_WORDS: Readonly<Record<UpdateSubject, Readonly<Record<PiWebUpdateMode, (phone: boolean) => string>>>> = {
+/** Where the machine runs, as far as its background installs differ: a phone waits for Wi-Fi, Windows for no session running. */
+export type ModeHost = "phone" | "windows" | "other";
+
+const PI_WEB_AUTO_WORDS: Readonly<Record<ModeHost, string>> = {
+  phone: "Installed in the background, on Wi-Fi. You restart when it suits you.",
+  windows: "Installed in the background once no session is running; PI WEB stops while it installs.",
+  other: "Installed in the background. You restart when it suits you.",
+};
+
+const MODE_WORDS: Readonly<Record<UpdateSubject, Readonly<Record<PiWebUpdateMode, (host: ModeHost) => string>>>> = {
   piWeb: {
     quiet: () => "New releases are listed here, without a pop-up or a badge.",
     ask: () => "A pop-up offers each new release once.",
-    auto: (phone) => `Installed in the background${phone ? ", on Wi-Fi" : ""}. You restart when it suits you.`,
+    auto: (host) => PI_WEB_AUTO_WORDS[host],
   },
   extensions: {
     quiet: () => "New versions are listed here, without a pop-up or a badge.",
     ask: () => "A pop-up offers each new version once.",
-    auto: (phone) => `Installed in the background${phone ? ", on Wi-Fi" : ""}; a version that does not load is put back. A git checkout with local changes is asked about.`,
+    auto: (host) => `Installed in the background${host === "phone" ? ", on Wi-Fi" : ""}; a version that does not load is put back. A git checkout with local changes is asked about.`,
   },
 };
 
 export interface ModeRowOptions {
   /** Why Auto cannot install this subject here; the option is then held and the reason said. */
   readonly autoRefusal: string | undefined;
-  /** A phone, whose background installs wait for Wi-Fi. */
-  readonly phone: boolean;
+  readonly host: ModeHost;
 }
 
 /** No row for a machine older than the modes: it would refuse the setting. A host older than the choice row draws the mode as the row's value. */
@@ -50,7 +58,7 @@ export function modeRow(subject: UpdateSubject, status: PiWebStatusResponse, act
   const selected = (actions.shown ?? stored)[subject];
   const refusal = options.autoRefusal === undefined ? undefined : `Auto is not possible here: ${options.autoRefusal}`;
   /** Auto saved where it cannot run is Ask in effect: say why, then what happens instead. */
-  const said = selected === "auto" && refusal !== undefined ? [refusal, MODE_WORDS[subject].ask(options.phone)] : [MODE_WORDS[subject][selected](options.phone), refusal];
+  const said = selected === "auto" && refusal !== undefined ? [refusal, MODE_WORDS[subject].ask(options.host)] : [MODE_WORDS[subject][selected](options.host), refusal];
   const detail = [actions.failed === subject ? "Could not save this." : undefined, ...said].filter((part) => part !== undefined).join(" ");
   const set = actions.set;
   const row: PluginListRow = { id: `mode:${subject}`, title: "New versions", value: MODE_LABEL[selected], detail };

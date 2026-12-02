@@ -177,7 +177,7 @@ describe("the New versions choice", () => {
       refused({}),
     ]).toEqual([
       [true, "A pop-up offers each new release once. Auto is not possible here: a container cannot replace its own image."],
-      [true, "A pop-up offers each new release once. Auto is not possible here: Windows cannot replace PI WEB while it runs."],
+      [true, "A pop-up offers each new release once. Auto is not possible here: on Windows it needs an npm install run by PI WEB's scheduled tasks."],
       [true, "A pop-up offers each new release once. Auto is not possible here: PI WEB does not run under its own service here."],
     ]);
   });

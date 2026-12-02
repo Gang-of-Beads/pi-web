@@ -30,7 +30,12 @@ function npmAllowScriptsVerdictOf(configGetOutput: string): NpmAllowScriptsVerdi
 
 /** The global install of PI WEB, with node-pty's install script allowed unless this npm does not know the option. */
 export function piWebGlobalInstallCommand(verdict: NpmAllowScriptsVerdict): string {
-  return `${PI_WEB_GLOBAL_INSTALL}${allowScriptsFlags[verdict]}`;
+  return `${PI_WEB_GLOBAL_INSTALL}${npmAllowScriptsFlag(verdict)}`;
+}
+
+/** The flag, with its leading space, that lets node-pty build when npm knows `allow-scripts`. */
+export function npmAllowScriptsFlag(verdict: NpmAllowScriptsVerdict): string {
+  return allowScriptsFlags[verdict];
 }
 
 /**

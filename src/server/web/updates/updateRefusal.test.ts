@@ -33,4 +33,24 @@ describe("whether the machine starts an update a reader asked for", () => {
       "this machine updates by hand",
     ]);
   });
+
+  it("starts one on Windows, which stops PI WEB to update, only while no session runs there, and not when that is unknown", () => {
+    const windows = (runningSessions: readonly string[] | undefined): PiWebStatusResponse => {
+      const base = status({ kind: "available", version: "2" });
+      return { ...base, release: { ...base.release, latestVersion: "2" }, components: { ...base.components, web: { ...base.components.web, platform: "win32" } }, ...(runningSessions === undefined ? {} : { runningSessions }) };
+    };
+    expect([windows([]), windows(["api · fix"]), windows(["a", "b"]), windows(undefined)].map(updateRefusal)).toEqual([
+      undefined,
+      "PI WEB stops while it updates on Windows; try again once api · fix has finished",
+      "PI WEB stops while it updates on Windows; try again once a, b have finished",
+      "PI WEB stops while it updates on Windows, and the session daemon did not say whether a session is running",
+    ]);
+    expect(updateRefusal({ ...windows(["a"]), update: { kind: "current" } })).toBe("there is nothing to install: this is the newest release");
+  });
+
+  it("starts none on Windows without a release check that named the version, which would only reinstall the one it has", () => {
+    const base = status({ kind: "unknown", reason: "check-failed" });
+    const windows: PiWebStatusResponse = { ...base, components: { ...base.components, web: { ...base.components.web, platform: "win32" } }, runningSessions: [] };
+    expect([updateRefusal(windows), updateRefusal({ ...windows, release: { ...windows.release, latestVersion: "2" } }), updateRefusal(base)]).toEqual(["the newest release is not known; check for updates first", undefined, undefined]);
+  });
 });

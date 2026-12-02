@@ -23,9 +23,9 @@ wins. Every surface reads it and nothing decides again.
 | `failed` | the run ended without installing its version | with the command's exit status and last lines |
 | `restart-web` | the installed build is newer than the web process | the package is in; the process is not |
 | `restart-daemon` | the installed build is newer than the daemon, and the web build's `SESSIOND_REQUIRED_VERSION` is newer than the daemon | as above, for the daemon, and the web build needs it |
-| `background` | a release is newer, the machine updates unattended, its switch is on | `waiting: wifi` on a phone off Wi-Fi |
+| `background` | a release is newer, the machine updates unattended, its switch is on | `waiting: wifi` on a phone off Wi-Fi; `waiting: idle` on Windows while a session runs |
 | `available` | a release is newer and the machine can start its update itself | offered by the pop-up with Update |
-| `manual` | a release is newer and the machine updates by hand (no command, or one it cannot start detached: Docker, `pi-web run`, Windows) | the command to run there, with Copy; no Update key |
+| `manual` | a release is newer and the machine updates by hand (no command, or one it cannot start detached: Docker, `pi-web run`, Windows without an npm install run by PI WEB's tasks) | the command to run there, with Copy; no Update key |
 | `current` | nothing else holds | |
 | `unknown` | nothing above holds and something is not known | `not-checked`, `check-failed`, `no-version`, `daemon-silent` (the session daemon did not answer; a newer release, and a release check that was skipped or failed, are said first) |
 
@@ -167,5 +167,6 @@ package's run does not).
 
 ## Not this
 
-Windows still updates by hand (its services must stop first). Docker and `pi-web run` have no
-background update.
+Docker and `pi-web run` have no background update. Windows updates only while no session runs:
+its services must stop for the install, so a reader's update is refused while one runs and the
+background update waits (`waiting: "idle"`).

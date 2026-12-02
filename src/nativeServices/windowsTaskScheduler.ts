@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LifecycleServiceRef, ServiceActionDeps, ServiceLifecycleAction } from "./serviceAction.js";
+import { nativeServiceManagerRefs } from "./servicePlan.js";
 import type {
   NativeServicePlan,
   NativeServicePlanService,
@@ -136,6 +137,12 @@ export function windowsCliHandOffTaskName(verb: WindowsCliHandOffVerb, userName:
 /** Where the service launchers live: per user, under the local application data folder. */
 export function windowsLauncherDirectory(env: Readonly<Record<string, string | undefined>>, home: string): string {
   return join(env["LOCALAPPDATA"] ?? join(home, "AppData", "Local"), "pi-web", "services");
+}
+
+/** PI WEB's tasks are installed when a launcher is: without one there is no task a restart or an update could hand off to. */
+export function windowsServicesInstalled(env: Readonly<Record<string, string | undefined>>, home: string): boolean {
+  const directory = windowsLauncherDirectory(env, home);
+  return Object.values(nativeServiceManagerRefs).some((ref) => existsSync(join(directory, ref.windowsLauncherName)));
 }
 
 const environmentKeyPattern = /^[A-Za-z_][A-Za-z0-9_]*$/u;
@@ -573,7 +580,7 @@ function windowsCliHandOffTask(input: WindowsCliHandOffInput, startMode: Windows
       startMode,
       startsAutomatically: false,
       powerShellArguments: windowsPowerShellArguments(command).join(" "),
-      executionTimeLimit: "PT10M",
+      executionTimeLimit: "PT30M",
       restartOnFailure: false,
     }),
   };

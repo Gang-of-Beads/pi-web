@@ -1746,12 +1746,14 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * The sessions a restart of this daemon would cut off, by the name a reader knows them by: the
-   * Updates page and the strip name them before asking for the restart (owner, 2026-12-01).
+   * Updates page and the strip name them before asking for the restart (owner, 2026-12-01). A session
+   * whose turn ended with background runs still going counts: the restart cuts those off too, and
+   * Windows updates only while nothing runs.
    */
   runningSessionNames(): string[] {
     return [...new Set(this.active.values())]
       .map((active) => active.runtime.session)
-      .filter((session) => this.hasRunWork(session))
+      .filter((session) => this.hasRunWork(session) || (this.backgroundRunCounts.get(session.sessionId) ?? 0) > 0)
       .map((session) => {
         try {
           return folderSessionLabel(session);

@@ -1,6 +1,5 @@
 import type { FastifyInstance } from "fastify";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,6 +14,7 @@ import {
   windowsLauncherDirectory,
   windowsPowerShell,
   windowsPowerShellArguments,
+  windowsServicesInstalled,
   windowsTaskStartModeInUse,
   windowsUserSidFromWhoami,
 } from "../../../nativeServices/windowsTaskScheduler.js";
@@ -112,18 +112,12 @@ export const detachedRestartRunners: Readonly<Record<NativeServiceBackendKind, (
   windows: windowsRestartHandOff,
 };
 
-/** PI WEB's tasks are installed when a launcher is: without one there is no task the hand-off could restart. */
-function windowsServicesInstalled(): boolean {
-  const directory = windowsLauncherDirectory(process.env, homedir());
-  return Object.values(nativeServiceManagerRefs).some((ref) => existsSync(join(directory, ref.windowsLauncherName)));
-}
-
 /** Why this host's service manager cannot restart PI WEB now, or undefined when it can. */
 const restartUnavailableReasons: Readonly<Record<NativeServiceBackendKind, () => string | undefined>> = {
   systemd: () => undefined,
   launchd: () => undefined,
   termux: () => undefined,
-  windows: () => windowsServicesInstalled() ? undefined : "PI WEB's scheduled tasks are not installed",
+  windows: () => windowsServicesInstalled(process.env, homedir()) ? undefined : "PI WEB's scheduled tasks are not installed",
 };
 
 type RestartAvailability =

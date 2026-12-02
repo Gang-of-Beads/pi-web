@@ -2516,7 +2516,7 @@ function lenientUpdateState(value: unknown): PiWebUpdateState | undefined {
     }
     case "background": {
       const version = text("version");
-      return version === undefined ? undefined : state({ kind, version, ...(value["waiting"] === "wifi" ? { waiting: "wifi" as const } : {}) });
+      return version === undefined ? undefined : state({ kind, version, ...(value["waiting"] === "wifi" || value["waiting"] === "idle" ? { waiting: value["waiting"] } : {}) });
     }
     case "available":
     case "manual": {

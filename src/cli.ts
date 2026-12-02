@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { environmentOutsideSession, hostingServiceId } from "./nativeServices/serviceEnvironment.js";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,10 @@ import {
 } from "./piWebVersionReport.js";
 import { checkNodePtyDarwinSpawnHelper, formatNodePtyDarwinSpawnHelperCheck } from "./server/shared/diagnostics/nodePtySpawnHelper.js";
 import { checkNodePtyNativeModule, formatNodePtyNativeModuleCheck, type NodePtyLoadFailureSeverity } from "./server/shared/diagnostics/nodePtyNativeModule.js";
-import { checkNpmAllowScripts } from "./server/shared/npmAllowScripts.js";
+import { checkNpmAllowScripts, npmAllowScriptsFlag } from "./server/shared/npmAllowScripts.js";
+import { claimUpdateRun, endUpdateRun, updateRunFiles } from "./server/shared/updateRun.js";
+import { readRunningSessions } from "./server/shared/runningSessions.js";
+import { applyWindowsUpdate, windowsUpdatePorts } from "./windowsSelfUpdate.js";
 import { deploymentServiceEnvironment } from "./nativeServices/serviceEnvironment.js";
 import { launchdRuntimeDetails } from "./nativeServices/launchdPrint.js";
 import {
@@ -1313,6 +1316,7 @@ async function performLifecycleServiceAction(
     handOffWindowsCommand("restart");
     return;
   }
+  if (backend.kind === "windows" && action === "restart" && await applyRecordedWindowsUpdate()) return;
   const input: ServiceActionInput = {
     backend,
     action,
@@ -1328,6 +1332,35 @@ async function performLifecycleServiceAction(
     console.log("  Check `pi-web status` and `pi-web logs` for details.");
     process.exitCode = 1;
   }
+}
+
+/**
+ * A restart that finds an update the web process recorded for it applies that update instead
+ * (`windowsSelfUpdate.ts`): stop, install, start, and the previous version back when that fails.
+ */
+async function applyRecordedWindowsUpdate(): Promise<boolean> {
+  const files = updateRunFiles();
+  const claim = await claimUpdateRun(files);
+  if (claim.kind === "none") return false;
+  /** A restart in the middle of an install would start the services on a half-replaced package. */
+  if (claim.kind === "applying") throw new Error(`PI WEB ${claim.run.version} is being installed; restart once it has finished (see the Updates page or ${files.log}).`);
+  const { run } = claim;
+  const allowScripts = npmAllowScriptsFlag(await checkNpmAllowScripts());
+  let exit = 2;
+  let cleanUp = (): Promise<void> => Promise.resolve();
+  try {
+    const prepared = await windowsUpdatePorts({ cliPath: fileURLToPath(import.meta.url), logFile: files.log, allowScripts, running: () => readRunningSessions() });
+    cleanUp = prepared.cleanUp;
+    exit = await applyWindowsUpdate({ version: run.version, previous: packageVersion(), allowScripts }, prepared.ports);
+  } catch (error) {
+    await appendFile(files.log, `The update could not be prepared: ${error instanceof Error ? error.message : String(error)}\n`).catch(() => undefined);
+    exit = 1;
+  } finally {
+    await endUpdateRun(run.startedAt, exit, files);
+    await cleanUp();
+  }
+  if (exit !== 0) process.exitCode = 1;
+  return true;
 }
 
 const handedOffCommandOutcomes: Readonly<Record<WindowsCliHandOffVerb, string>> = {
