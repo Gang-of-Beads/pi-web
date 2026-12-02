@@ -61,6 +61,8 @@ import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/sel
 import { createUpdateOffer, registerUpdateOfferRoutes, updateOfferStorage, type UpdateOffer } from "./updates/updateOffer.js";
 import { trackPackageChanges } from "./updates/packageChanges.js";
 import { createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
+import { createIdleDaemonRestarter } from "./updates/idleDaemonRestart.js";
+import { readDaemonActivity } from "../shared/runningSessions.js";
 import { clearUpdateRun, readUpdateRun, startUpdateRun } from "../shared/updateRun.js";
 import { updateRefusal } from "./updates/updateRefusal.js";
 import { createPackagesUpdater, packagesUpdateFile, packagesUpdateMessages, readPackagesUpdate, withBackgroundRows } from "./updates/packagesUpdate.js";
@@ -696,10 +698,14 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
    * (`updateRun.ts`), so the machine's update state can say it is under way and how it ended.
    */
   /** `updateRun.ts` keeps it to one run at a time, whoever starts it; the status is read again at once. */
+  /** Updates being started, until their run is on record: the idle daemon restart waits for them. */
+  let updatesStarting = 0;
   const startTrackedUpdate = async (version: string, by: PiWebUpdateRun["by"], command: string): Promise<void> => {
+    updatesStarting += 1;
     try {
       await startUpdateRun({ version, by, command, start: (recorded) => selfUpdateService.start(recorded) });
     } finally {
+      updatesStarting -= 1;
       piWebStatusCache.invalidate();
     }
   };
@@ -747,6 +753,22 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   };
   registerRestartRoutes(app, { restart: restartAndForgetStatus });
   registerRestartRoutes(app, { restart: restartAndForgetStatus }, "/api/machines/local");
+  if (deps.autoUpdate === true) {
+    const idleRestarter = createIdleDaemonRestarter({
+      enabled: () => {
+        const modes = machineUpdateModes(false);
+        return modes.piWeb === "auto" || modes.extensions === "auto";
+      },
+      status: () => piWebStatusCache.get(),
+      freshStatus: () => piWebStatusCache.refresh(),
+      activity: () => readDaemonActivity(sessionDaemon),
+      busy: () => packagesUpdating() || updatesStarting > 0,
+      restartSupported: () => restartService.restartSupported(),
+      restart: () => restartAndForgetStatus.restart("sessiond"),
+      log: app.log,
+    });
+    app.addHook("onClose", (_instance, done) => { idleRestarter.stop(); done(); });
+  }
   registerFleetRoutes(app, machines, { restart: restartService, selfUpdate: { apply: applyUpdate } });
 
   registerMachineProxyRoutes(app, machines);

@@ -162,7 +162,7 @@ describe("the New versions choice", () => {
     mode?.choice?.onSelect("ask");
     mode?.choice?.onSelect("auto");
     expect([mode?.value, mode?.choice?.selected, mode?.choice?.options.map((option) => option.label), mode?.detail, recorded.modes]).toEqual([
-      "Auto", "auto", ["Quiet", "Ask", "Auto"], "Installed in the background. You restart when it suits you.", [["piWeb", "ask"]],
+      "Auto", "auto", ["Quiet", "Ask", "Auto"], "Installed in the background.", [["piWeb", "ask"]],
     ]);
   });
 
@@ -211,8 +211,12 @@ describe("Restart to finish", () => {
     return { heading: found?.heading, rows: found?.rows.map((candidate) => [candidate.title, candidate.detail]), restarted: recorded.restarts, first: page.groups[0]?.id };
   };
 
-  it("is left out while nothing is due, a daemon one build behind included", () => {
-    expect(group(model(status({ update: { kind: "restart-daemon", installed: "2", running: "1", required: false } })).page, "restart")).toBeUndefined();
+  it("keeps manual Restart available while Auto waits for an open terminal", () => {
+    const behind = status({ update: { kind: "restart-daemon", installed: "2", running: "1", required: false } });
+    expect(group(model(behind).page, "restart")).toBeUndefined();
+    const pending = restartGroup({ ...behind, updateModes: { piWeb: "auto", extensions: "ask" }, runningSessions: [], openTerminals: 1 });
+    expect(pending.rows?.[0]?.[1]).toContain("Auto is waiting for open terminals to close.");
+    expect(pending.restarted).toEqual(["sessiond"]);
   });
 
   it("restarts only the web server for a web restart, which stops no session", () => {

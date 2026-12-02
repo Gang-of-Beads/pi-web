@@ -2239,6 +2239,7 @@ export function parsePiWebStatusResponse(value: unknown): PiWebStatusResponse {
     ...optionalField("update", lenientUpdateState(record["update"])),
     ...optionalField("waitingForDaemonRestart", lenientNames(record["waitingForDaemonRestart"])),
     ...optionalField("runningSessions", runningSessionNames(record["runningSessions"])),
+    ...optionalField("openTerminals", typeof record["openTerminals"] === "number" && Number.isInteger(record["openTerminals"]) && record["openTerminals"] >= 0 ? record["openTerminals"] : undefined),
     ...optionalField("updateModes", lenientUpdateModes(record["updateModes"])),
     ...(record["onMobileData"] === true ? { onMobileData: true as const } : {}),
     messages: arrayOf(parsePiWebStatusMessage)(record["messages"]),

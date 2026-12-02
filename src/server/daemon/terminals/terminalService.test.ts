@@ -45,6 +45,20 @@ describe.skipIf(process.platform === "win32")("TerminalService command runs", { 
     }
   });
 
+  it("counts the shells still open, which a restart of the daemon would close", () => {
+    const service = new TerminalService();
+    try {
+      expect(service.openCount()).toBe(0);
+      const first = service.create({ cwd: process.cwd() });
+      service.create({ cwd: process.cwd() });
+      expect(service.openCount()).toBe(2);
+      service.close(first.id);
+      expect(service.openCount()).toBe(1);
+    } finally {
+      service.dispose();
+    }
+  });
+
   it("runs a new interactive terminal's start command in the login shell with its profile's PATH entries", async () => {
     await withBashLoginProfile(async () => {
       const service = new TerminalService();

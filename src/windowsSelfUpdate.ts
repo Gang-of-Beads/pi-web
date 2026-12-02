@@ -56,10 +56,10 @@ export async function applyWindowsUpdate(update: WindowsUpdate, ports: WindowsUp
     ports.log(`The download failed, so PI WEB was not stopped: ${message(error)}`);
     return 1;
   }
-  /** The web process checked before it asked; a session may have started during the downloads. A daemon that does not say leaves that check standing. */
-  const running = await ports.running().catch(() => undefined) ?? [];
-  if (running.length > 0) {
-    ports.log(`${running.join(", ")} started meanwhile, so PI WEB was not stopped. Update again once no session is running.`);
+  const running = await ports.running().catch(() => undefined);
+  if (running === undefined || running.length > 0) {
+    const reason = running === undefined ? "The daemon did not confirm it was idle" : `Work is still open (${running.join(", ")})`;
+    ports.log(`${reason}, so PI WEB was not stopped. Update again once no session is running and no terminal is open.`);
     return 1;
   }
   try {

@@ -56,13 +56,14 @@ describe("a Windows update the restart task applies", () => {
     expect(lines.slice(-2)).toEqual(["PI WEB did not start again.", "From PowerShell opened as administrator, run `pi-web start`."]);
   });
 
-  it("stops nothing when a session started during the downloads, and goes on when the daemon does not say", async () => {
-    const busy = fakePorts({}, ["api · fix"]);
+  it("does not stop PI WEB when work starts during the downloads or the daemon cannot confirm it is idle", async () => {
+    const busy = fakePorts({}, ["1 open terminal"]);
     expect(await applyWindowsUpdate(update, busy.ports)).toBe(1);
     expect(busy.ran).toEqual(["pack 2.202701.0", "pack 2.202612.0"]);
-    expect(busy.lines.at(-1)).toBe("api · fix started meanwhile, so PI WEB was not stopped. Update again once no session is running.");
-    const silent = fakePorts({}, undefined);
-    expect(await applyWindowsUpdate(update, silent.ports)).toBe(0);
+    expect(busy.lines.at(-1)).toContain("Work is still open (1 open terminal)");
+    const silent = fakePorts();
+    expect(await applyWindowsUpdate(update, { ...silent.ports, running: () => Promise.resolve(undefined) })).toBe(1);
+    expect(silent.ran).toEqual(busy.ran);
   });
 
   it("puts the previous version back when the new one does not install", async () => {

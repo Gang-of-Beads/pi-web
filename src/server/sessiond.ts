@@ -602,7 +602,7 @@ function registerSessionDaemonRoutes({ eventHub, machineStatus, statusAttributio
     },
   }));
 
-  app.get("/runtime", async () => ({ ...runtimeComponent, ownService: await ownService.read(), runningSessions: sessions.runningSessionNames() }));
+  app.get("/runtime", async () => ({ ...runtimeComponent, ownService: await ownService.read(), runningSessions: sessions.runningSessionNames(), openTerminals: terminals.openCount() }));
 }
 
 /**

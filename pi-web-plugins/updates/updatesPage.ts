@@ -1,7 +1,7 @@
 import { daemonRestartStops, pluginsWait, SERVICE_RESTART_NOTES, type PiWebComponentStatus, type PiWebInstallationInfo, type PiWebStatusMessage, type PiWebStatusResponse, type PiWebServiceRestartState, type PiWebStatusSeverity, type PiWebUpdateState, type PluginButton, type PluginListAction, type PluginListGroup, type PluginListModel, type PluginListRow, type PluginListTone } from "@gang-of-beads/pi-web/plugin-api";
 import { formatVersion, installationLabel } from "./updatesLogic.js";
 import { piPackagesGroup, type PiPackageGroupActions } from "./piPackageRows.js";
-import { modeRow, type ModeHost, type ModesActions } from "./updateModesRow.js";
+import { modeRow, type ModeHost, type ModesActions, type UpdateSubject } from "./updateModesRow.js";
 
 /**
  * The Updates page as the host draws it (owner, 2026-12-01: design v3.1, in today's look).
@@ -92,7 +92,7 @@ const updateStartsHere = (status: PiWebStatusResponse): boolean => status.compon
 const BACKGROUND_WAIT: Readonly<Record<NonNullable<Extract<PiWebUpdateState, { kind: "background" }>["waiting"]> | "none", string>> = {
   none: "Installed in the background at the next check.",
   wifi: "Installed in the background once this phone is on Wi-Fi.",
-  idle: "Installed in the background once no session is running: PI WEB stops while it updates here.",
+  idle: "Installed in the background once no session is running and no terminal is open. PI WEB stops while it updates here.",
 };
 
 const UNKNOWN_REASON: Readonly<Record<Extract<PiWebUpdateState, { kind: "unknown" }>["reason"], string>> = {
@@ -111,6 +111,8 @@ interface VersionFacts {
   readonly command: string | undefined;
   /** How the machine says to update it by hand, from its `update-available` message. */
   readonly advice: string | undefined;
+  /** Said where Auto restarts the session daemon by itself. */
+  readonly selfRestarts?: string | undefined;
 }
 
 type VersionRow = { readonly title: string } & RowBody;
@@ -125,7 +127,7 @@ function versionRow(state: PiWebUpdateState, facts: VersionFacts): VersionRow {
     case "updating": return { title: `Updating to ${state.version}…`, status: { label: "updating", tone: "neutral" }, detail: joined(" · ", `Started ${facts.clock(state.startedAt) ?? state.startedAt}`, lastLine(state.tail)) };
     case "failed": return { title: `${state.version} did not install`, status: { label: "failed", tone: "problem" }, detail: joined(" · ", facts.clock(state.at) ?? state.at, state.reason, lastLine(state.tail)) };
     case "restart-web": return { title: state.installed, status: { label: "installed", tone: "good" }, detail: `The web server runs ${state.running} until it restarts.` };
-    case "restart-daemon": return { title: state.installed, status: { label: "installed", tone: "good" }, detail: `The session daemon runs ${state.running} until it restarts.` };
+    case "restart-daemon": return { title: state.installed, status: { label: "installed", tone: "good" }, detail: joined(" ", `The session daemon runs ${state.running} until it restarts.`, facts.selfRestarts) };
     case "unknown": return { title: facts.has, value: "unknown", detail: UNKNOWN_REASON[state.reason] };
   }
 }
@@ -195,6 +197,7 @@ function piWebGroup(status: PiWebStatusResponse, state: PiWebUpdateState, action
     clock,
     command,
     advice: status.messages.find((message) => message.id === "update-available")?.body,
+    selfRestarts: selfRestarting(status, "piWeb"),
   };
   const copy = copyKey(state, command, actions.copy);
   const log = runLog(state);
@@ -204,7 +207,7 @@ function piWebGroup(status: PiWebStatusResponse, state: PiWebUpdateState, action
   const refusal: PluginListRow[] = refused !== undefined && (state.kind === "available" || state.kind === "failed") && state.version === refused.version
     ? [{ id: "update-failure", title: "The update did not start", status: { label: "failed", tone: "problem" }, detail: refused.words }]
     : [];
-  const mode = modeRow("piWeb", status, actions.modes, { autoRefusal: piWebAutoRefusal(status), host: modeHost(status) });
+  const mode = modeRow("piWeb", status, actions.modes, { autoRefusal: piWebAutoRefusal(status), host: modeHost(status), autoDaemonRestart: canAutoRestartDaemon(status) });
   return {
     id: "pi-web",
     heading: "PI WEB",
@@ -229,6 +232,28 @@ export function freshRunningSessions(status: unknown, now: number): readonly str
   return names.filter((name): name is string => typeof name === "string");
 }
 
+export function restartConfirmation(status: unknown, now: number): string {
+  const running = freshRunningSessions(status, now);
+  const terminals = fieldOf(status, "openTerminals");
+  if (running?.length === 0 && terminals !== 0) return "Restarting closes any open PI WEB terminals and stops their commands.";
+  return `${daemonRestartStops(running)} Restarting also closes any open PI WEB terminals.`;
+}
+
+/**
+ * Auto restarts the daemon itself once nothing runs and no terminal is open (`idleDaemonRestart.ts`),
+ * for what its subject installed: said only where that can happen, by the server's own gates.
+ */
+function selfRestarting(status: PiWebStatusResponse, subject: UpdateSubject): string | undefined {
+  if (status.updateModes?.[subject] !== "auto" || !canAutoRestartDaemon(status)) return undefined;
+  if (subject === "piWeb" && !hasText(status.commands.autoUpdate)) return undefined;
+  if ((status.openTerminals ?? 0) > 0) return "Auto is waiting for open terminals to close. You can restart now; this closes them.";
+  return "With Auto it restarts by itself once no session is running and no terminal is open.";
+}
+
+function canAutoRestartDaemon(status: PiWebStatusResponse): boolean {
+  return status.components.web.platform !== "win32" && status.runningSessions !== undefined && status.openTerminals !== undefined && canRestart(status, "sessiond");
+}
+
 /** What a due restart restarts: the web process, the session daemon, or both. */
 interface DueRestart {
   readonly process: RestartProcess;
@@ -239,14 +264,16 @@ function dueRestart(status: PiWebStatusResponse, state: PiWebUpdateState, now: n
   const keyed = canRestart(status, "web");
   const waiting = status.waitingForDaemonRestart ?? [];
   const web = state.kind === "restart-web" ? state : undefined;
-  const daemon = state.kind === "restart-daemon" && state.required ? state : undefined;
+  const daemon = state.kind === "restart-daemon" && (state.required || selfRestarting(status, "piWeb") !== undefined) ? state : undefined;
   if (web === undefined && daemon === undefined && waiting.length === 0) return undefined;
   const daemonInvolved = daemon !== undefined || waiting.length > 0;
-  const stops = daemonRestartStops(freshRunningSessions(status, now));
+  const stops = (status.openTerminals ?? 0) > 0 ? restartConfirmation(status, now) : daemonRestartStops(freshRunningSessions(status, now));
+  const daemonStops = joined(" ", stops, selfRestarting(status, "piWeb"));
+  const pluginStops = joined(" ", stops, selfRestarting(status, "extensions"));
   const rows: PluginListRow[] = [];
   if (web !== undefined) rows.push({ id: "restart-web", title: `PI WEB ${web.installed} is installed`, status: { label: "restart", tone: "attention" }, detail: daemonInvolved || !keyed ? `The web server still runs ${web.running}.` : `The web server still runs ${web.running}. Restarting it does not stop sessions.` });
-  if (daemon !== undefined) rows.push({ id: "restart-daemon", title: `PI WEB ${daemon.installed} is installed`, status: { label: "restart", tone: "attention" }, detail: waiting.length > 0 ? `The session daemon still runs ${daemon.running}.` : `The session daemon still runs ${daemon.running}. ${stops}` });
-  if (waiting.length > 0) rows.push({ id: "plugins-waiting", title: `${pluginsWait(waiting)} for a restart`, status: { label: "restart", tone: "attention" }, detail: `${waiting.length === 1 ? "Its page is" : "Their pages are"} not shown until the session daemon restarts. ${stops}` });
+  if (daemon !== undefined) rows.push({ id: "restart-daemon", title: `PI WEB ${daemon.installed} is installed`, status: { label: "restart", tone: "attention" }, detail: waiting.length > 0 ? `The session daemon still runs ${daemon.running}.` : `The session daemon still runs ${daemon.running}. ${daemonStops}` });
+  if (waiting.length > 0) rows.push({ id: "plugins-waiting", title: `${pluginsWait(waiting)} for a restart`, status: { label: "restart", tone: "attention" }, detail: `${waiting.length === 1 ? "Its page is" : "Their pages are"} not shown until the session daemon restarts. ${pluginStops}` });
   return { process: web === undefined ? "sessiond" : daemonInvolved ? "all" : "web", rows };
 }
 
@@ -408,7 +435,7 @@ export function updatesPageModel(status: PiWebStatusResponse | undefined, action
   const state = updateStateOf(status);
   const due = dueRestart(status, state, now);
   const packagesCheckedAt = status.piPackages?.checkedAt === undefined ? undefined : clock(status.piPackages.checkedAt);
-  const packages = piPackagesGroup(status, actions.piPackages, packagesCheckedAt, { mode: modeRow("extensions", status, actions.modes, { autoRefusal: undefined, host: modeHost(status) }), check: checkAction(actions, "check-extensions"), drawLines: actions.drawLines });
+  const packages = piPackagesGroup(status, actions.piPackages, packagesCheckedAt, { mode: modeRow("extensions", status, actions.modes, { autoRefusal: undefined, host: modeHost(status), autoDaemonRestart: canAutoRestartDaemon(status) }), check: checkAction(actions, "check-extensions"), drawLines: actions.drawLines });
   return {
     read: "ready",
     words: PAGE_WORDS,

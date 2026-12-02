@@ -19,7 +19,7 @@ const FIRST_CHECK_MS = 2 * 60 * 1000;
 const CHECK_EVERY_MS = 60 * 60 * 1000;
 
 /** The parts of a status this reads, so a caller can hand it a literal. */
-export type AutoUpdateStatusFacts = Pick<PiWebStatusResponse, "update" | "autoUpdate" | "commands"> & Partial<Pick<PiWebStatusResponse, "components" | "runningSessions" | "onMobileData">>;
+export type AutoUpdateStatusFacts = Pick<PiWebStatusResponse, "update" | "autoUpdate" | "commands"> & Partial<Pick<PiWebStatusResponse, "components" | "runningSessions" | "openTerminals" | "onMobileData">>;
 
 /** Whether the state asks for a background update now. */
 export function autoUpdateDecision(status: AutoUpdateStatusFacts, nowMs: number): AutoUpdateDecision {

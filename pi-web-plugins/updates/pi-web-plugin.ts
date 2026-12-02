@@ -4,9 +4,9 @@ import { createPiPackageUpdater, type PiPackageUpdater } from "./piPackageUpdate
 import { showPiWebUpdateNotice, showUpdatesOffer, type PiWebLineAction } from "./updateOfferDialog.js";
 import { extensionsModeOf, piPackagesFrom, updatesOffer, updatesOfferMemoryFrom, type PiPackageUpdateFact, type UpdatesOfferMemory, type UpdatesOfferLines } from "./updatesOffer.js";
 import { packageNaming } from "./piPackageRows.js";
-import { daemonRestartStops, type GlobalPanelContext, type HtmlTemplateTag, type PiWebPlugin, type PiWebUpdateModes, type PluginActivationContext, type PluginHostUi } from "@gang-of-beads/pi-web/plugin-api";
+import type { GlobalPanelContext, HtmlTemplateTag, PiWebPlugin, PiWebUpdateModes, PluginActivationContext, PluginHostUi } from "@gang-of-beads/pi-web/plugin-api";
 import { badgeCount, fallbackDockerStatus, shouldShowUpdatesPanel, statusFor, type UpdatesRuntimeHint } from "./updatesLogic.js";
-import { freshRunningSessions, servicesRestartNote, updatesPageModel, type ClockTime, type InfoLine, type RestartProcess, type UpdatesPageActions } from "./updatesPage.js";
+import { restartConfirmation, servicesRestartNote, updatesPageModel, type ClockTime, type InfoLine, type RestartProcess, type UpdatesPageActions } from "./updatesPage.js";
 import type { UpdateSubject } from "./updateModesRow.js";
 
 /** A package update's failure in words a reader can act on: the link, the machine's refusal, or the command's own line. */
@@ -250,7 +250,7 @@ function restartMachine(state: UpdatesPluginState, activation: PluginActivationC
   }
   void (activation.readPiWebStatus?.({ fresh: true }) ?? Promise.resolve(undefined))
     .catch(() => undefined)
-    .then((status) => confirm({ title: RESTART_TITLE[process], message: daemonRestartStops(freshRunningSessions(status, Date.now())), confirmLabel: "Restart", tone: "danger" }))
+    .then((status) => confirm({ title: RESTART_TITLE[process], message: restartConfirmation(status, Date.now()), confirmLabel: "Restart", tone: "danger" }))
     .then((confirmed) => { if (confirmed) go(); else release(); }, release);
 }
 
