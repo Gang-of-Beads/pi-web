@@ -198,6 +198,9 @@ export async function getPiWebVersionStatus(daemon: PiWebStatusDaemon = new Sess
   return (await readPiWebVersionStatus(daemon, options)).version;
 }
 
+/** When this process started, taken once: a clock read per status minus the uptime drifts with sleep and clock steps. */
+const WEB_STARTED_MS = Date.now();
+
 async function readPiWebVersionStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions): Promise<{ version: PiWebVersionResponse; sessiondOwnService: PiWebOwnService | undefined; runningSessions: string[] | undefined }> {
   const [web, sessiond] = await Promise.all([
     getPiWebComponentStatus("web", options),
@@ -254,6 +257,8 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
       unmetered: options.unmetered !== false,
       daemonRequired: SESSIOND_REQUIRED_VERSION,
       run: options.updateRun,
+      webStartedMs: WEB_STARTED_MS,
+      versionFollowsInstall: web.installation?.kind !== "local",
       nowMs: Date.now(),
       newer: isNewerPackageVersion,
     }),

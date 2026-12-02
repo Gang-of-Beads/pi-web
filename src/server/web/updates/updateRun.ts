@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { piWebDataDir } from "../../../config.js";
 import { UPDATE_RUN_TIMEOUT_MS, type PiWebUpdateRun } from "../../../shared/piWebUpdateState.js";
@@ -26,8 +26,8 @@ function underRunLock<T>(operation: () => Promise<T>): Promise<T> {
   return next;
 }
 
-const TAIL_BYTES = 4_096;
-const TAIL_LINES = 12;
+const TAIL_BYTES = 16_384;
+const TAIL_LINES = 60;
 
 export interface UpdateRunFiles {
   readonly record: string;
@@ -121,8 +121,9 @@ export async function readUpdateRun(files: UpdateRunFiles = updateRunFiles()): P
   const by: unknown = Reflect.get(parsed, "by");
   if (typeof version !== "string" || typeof startedAt !== "string" || Number.isNaN(Date.parse(startedAt)) || (by !== "background" && by !== "reader")) return undefined;
   const exit = exitFor(await readFile(files.exit, "utf8").catch(() => ""), startedAt);
+  const endedAt = exit === undefined ? undefined : await stat(files.exit).then((written) => written.mtime.toISOString(), () => undefined);
   const tail = await tailOf(files.log);
-  return { version, startedAt, by, ...(exit === undefined ? {} : { exitCode: exit }), ...(tail === undefined ? {} : { tail }) };
+  return { version, startedAt, by, ...(exit === undefined ? {} : { exitCode: exit }), ...(endedAt === undefined ? {} : { endedAt }), ...(tail === undefined ? {} : { tail }) };
 }
 
 /** The exit status the file holds for this run; one stamped for another run is none. A status with no stamp is from a build before the stamp. */

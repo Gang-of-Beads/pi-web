@@ -38,6 +38,11 @@ export interface UpdatesPageActions {
   readonly checking: boolean;
   /** Start PI WEB's update to a version, asking first; absent when this page cannot. */
   readonly update: ((version: string) => void) | undefined;
+  /** An update the reader confirmed is being started: the machine has not said it runs yet. */
+  readonly updateStarting: boolean;
+  /** The row of an update run opens to the command's last lines. */
+  readonly log: Opening;
+  readonly drawLog: (text: string) => unknown;
   /** Why the reader's latest Update did not start, and the version it was for: told while that version is still the one to install. */
   readonly updateFailure?: { readonly words: string; readonly version: string } | undefined;
   /** Restart what has to restart, asking first when that stops sessions; absent when this page cannot. */
@@ -79,6 +84,8 @@ function updateStateOf(status: PiWebStatusResponse): PiWebUpdateState {
 
 const hasText = (value: string | undefined): value is string => value !== undefined && value !== "";
 
+const lastLine = (text: string | undefined): string | undefined => text?.split("\n").filter((line) => line.trim() !== "").at(-1);
+
 /** Docker and Windows cannot start an update detached; the machine's own state says so, an older status does not. */
 const updateStartsHere = (status: PiWebStatusResponse): boolean => status.components.web.installation?.kind !== "docker" && status.components.web.platform !== "win32";
 
@@ -109,12 +116,21 @@ function versionRow(state: PiWebUpdateState, facts: VersionFacts): VersionRow {
     case "available": return { title: `${state.version} is available`, status: { label: "available", tone: "attention" }, detail: `You have ${facts.has}` };
     case "manual": return { title: `${state.version} is available`, detail: hasText(facts.command) ? `Run on the machine: ${facts.command}` : joined(" ", `You have ${facts.has}.`, facts.advice ?? "Update it on the machine.") };
     case "background": return { title: `${state.version} is available`, status: { label: "will install", tone: "neutral" }, detail: state.waiting === "wifi" ? "Installed in the background once this phone is on Wi-Fi." : "Installed in the background at the next check." };
-    case "updating": return { title: `Updating to ${state.version}…`, status: { label: "updating", tone: "neutral" }, detail: joined("\n", `Started ${facts.clock(state.startedAt) ?? state.startedAt}`, state.tail) };
-    case "failed": return { title: `${state.version} did not install`, status: { label: "failed", tone: "problem" }, ...detailOf(joined("\n", state.reason, state.tail)) };
+    case "updating": return { title: `Updating to ${state.version}…`, status: { label: "updating", tone: "neutral" }, detail: joined(" · ", `Started ${facts.clock(state.startedAt) ?? state.startedAt}`, lastLine(state.tail)) };
+    case "failed": return { title: `${state.version} did not install`, status: { label: "failed", tone: "problem" }, detail: joined(" · ", facts.clock(state.at) ?? state.at, state.reason, lastLine(state.tail)) };
     case "restart-web": return { title: state.installed, status: { label: "installed", tone: "good" }, detail: `The web server runs ${state.running} until it restarts.` };
     case "restart-daemon": return { title: state.installed, status: { label: "installed", tone: "good" }, detail: `The session daemon runs ${state.running} until it restarts.` };
     case "unknown": return { title: facts.has, value: "unknown", detail: UNKNOWN_REASON[state.reason] };
   }
+}
+
+/**
+ * What an update run wrote, for the row that opens on it (owner, 2026-12-02: "a failed update
+ * should open to show why"): the command's last lines while it runs and after it failed.
+ */
+function runLog(state: PiWebUpdateState): string | undefined {
+  if (state.kind !== "updating" && state.kind !== "failed") return undefined;
+  return hasText(state.tail) ? state.tail : undefined;
 }
 
 /** A machine that updates by hand gets the command to copy, beside the row that names it. */
@@ -131,6 +147,8 @@ function updateAction(state: PiWebUpdateState, command: string | undefined, acti
   const update = actions.update;
   if (update === undefined || !hasText(command) || (state.kind !== "available" && state.kind !== "failed")) return undefined;
   const version = state.version;
+  /** From the press until the machine's status says the run started, the key itself says so: the row moves only then. */
+  if (actions.updateStarting) return { id: "update", label: "Starting…", primary: true, busy: true, disabled: true, run: () => undefined };
   return { id: "update", label: state.kind === "failed" ? "Try again" : "Update", primary: true, disabled: actions.piPackages.updater?.busy() === true, run: () => { update(version); } };
 }
 
@@ -141,9 +159,10 @@ function setCommandAction(state: PiWebUpdateState, status: PiWebStatusResponse, 
   return { id: "set-command", label: "Set an update command", run: open };
 }
 
+/** Held while an update starts too: a check begun then would answer from before the run and end "Starting…" early. */
 function checkAction(actions: UpdatesPageActions, id: string): PluginListAction | undefined {
   const check = actions.check;
-  return check === undefined ? undefined : { id, label: actions.checking ? "Checking…" : "Check now", disabled: actions.checking, run: check };
+  return check === undefined ? undefined : { id, label: actions.checking ? "Checking…" : "Check now", disabled: actions.checking || actions.updateStarting, run: check };
 }
 
 /** Why Auto cannot install PI WEB here, in the order a reader can do something about it. */
@@ -168,7 +187,9 @@ function piWebGroup(status: PiWebStatusResponse, state: PiWebUpdateState, action
     advice: status.messages.find((message) => message.id === "update-available")?.body,
   };
   const copy = copyKey(state, command, actions.copy);
-  const first: PluginListRow = { id: "version", ...versionRow(state, facts), ...(copy === undefined ? {} : { action: copy }) };
+  const log = runLog(state);
+  const opens = log === undefined ? {} : { expansion: { expanded: actions.log.open, onToggle: actions.log.toggle, body: () => actions.drawLog(log) } };
+  const first: PluginListRow = { id: "version", ...versionRow(state, facts), ...(copy === undefined ? opens : { action: copy }) };
   const refused = actions.updateFailure;
   const refusal: PluginListRow[] = refused !== undefined && (state.kind === "available" || state.kind === "failed") && state.version === refused.version
     ? [{ id: "update-failure", title: "The update did not start", status: { label: "failed", tone: "problem" }, detail: refused.words }]

@@ -62,6 +62,7 @@ import { createUpdateOffer, registerUpdateOfferRoutes, updateOfferStorage, type 
 import { trackPackageChanges } from "./updates/packageChanges.js";
 import { createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
 import { clearUpdateRun, readUpdateRun, startUpdateRun } from "./updates/updateRun.js";
+import { updateRefusal } from "./updates/updateRefusal.js";
 import { createPackagesUpdater, packagesUpdateFile, packagesUpdateMessages, readPackagesUpdate, withBackgroundRows } from "./updates/packagesUpdate.js";
 import { checkExtensionsLoad } from "./updates/extensionLoadProbe.js";
 import type { PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
@@ -292,6 +293,7 @@ const PACKAGES_FIRST_CHECK_MS = 3 * 60 * 1000;
 const FIRST_PACKAGE_CHECK_DELAY_MS = 60_000;
 
 /** The machine's update modes, its config read each time they are asked: one that cannot be read reads as Ask. */
+
 function machineUpdateModes(extensionsPopupOff: boolean): UpdateModes {
   try {
     return updateModesOf(loadPiWebConfig().config, extensionsPopupOff);
@@ -705,6 +707,9 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     const status = await piWebStatusCache.refresh();
     const command = status.commands.update;
     if (command === undefined || command === "") throw new Error(missingUpdateCommandWords());
+    /** A page read before the version was installed another way must not start a reinstall nobody asked for. */
+    const refusal = updateRefusal(status);
+    if (refusal !== undefined) throw new Error(refusal);
     /** The update restarts this process, which would cut a background package install off in the middle. */
     if (packagesUpdating()) throw new Error("a pi package update is under way; try again in a minute");
     await startTrackedUpdate(status.release.latestVersion ?? status.components.web.installedVersion ?? "the newest release", "reader", command);

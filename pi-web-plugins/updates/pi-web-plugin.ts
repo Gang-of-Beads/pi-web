@@ -78,6 +78,10 @@ interface UpdatesPluginState {
   readonly modesSaved: Map<string, { readonly modes: PiWebUpdateModes; readonly at: number }>;
   readonly modesFailed: Map<string, UpdateSubject>;
   readonly restarting: Set<string>;
+  /** Machines whose PI WEB update the reader confirmed, until the machine's status has been read again. */
+  readonly updateStarting: Set<string>;
+  /** Machines whose update run row is open on its log. */
+  readonly logOpen: Set<string>;
   readonly restartFailures: Map<string, string>;
   /** Machines whose "About this machine" row and whose settled extensions are open. */
   readonly aboutOpen: Set<string>;
@@ -250,6 +254,11 @@ function copyText(ui: PluginHostUi | undefined): ((text: string) => void) | unde
   };
 }
 
+/** An update run's last lines in the host's output view; a host without one draws no opening rows either. */
+function drawLog(ui: PluginHostUi | undefined, text: string): unknown {
+  return ui?.renderOutput?.({ label: "The update's last lines", read: "ready", text, words: { empty: "The update wrote nothing.", reading: "Reading…", failed: "Could not read the update's output.", stale: "Could not refresh - showing the last read." } }) ?? null;
+}
+
 /** An opened row's lines in the list row's anatomy: title and its value, status or key on one line, the detail below. */
 function drawLines(html: HtmlTemplateTag, ui: PluginHostUi, lines: readonly InfoLine[]): TemplateResult {
   return html`
@@ -313,15 +322,26 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
       void confirm({ title: `Update PI WEB to ${version}?`, message, confirmLabel: "Update" }).then((confirmed) => {
         if (!confirmed) return;
         state.updateFailures.delete(machineId);
+        state.updateStarting.add(machineId);
+        state.rerenderPage?.();
         void apply()
-          .catch((error: unknown) => { state.updateFailures.set(machineId, { words: ui?.describeError(error) ?? String(error), version }); })
+          .catch((error: unknown) => {
+            state.updateFailures.set(machineId, { words: ui?.describeError(error) ?? String(error), version });
+            state.updateStarting.delete(machineId);
+            state.rerenderPage?.();
+          })
+          .then(() => check?.())
+          .catch(() => undefined)
           .finally(() => {
-            void check?.().catch(() => undefined);
+            state.updateStarting.delete(machineId);
             state.rerenderPage?.();
           });
       });
     },
     updateFailure: state.updateFailures.get(machineId),
+    updateStarting: state.updateStarting.has(machineId),
+    log: { open: state.logOpen.has(machineId), toggle: toggleIn(state.logOpen, machineId, rerender) },
+    drawLog: (text) => drawLog(ui, text),
     restart: activation.fetchJson === undefined || confirm === undefined ? undefined : (process) => { restartMachine(state, activation, machineId, process, () => { void check?.().catch(() => undefined); }); },
     restarting: state.restarting.has(machineId),
     restartFailure: state.restartFailures.get(machineId),
@@ -354,6 +374,8 @@ function renderUpdatesPanel(html: HtmlTemplateTag, activation: PluginActivationC
   const machineStatus = statusFor(context.state);
   if (machineStatus !== undefined) {
     state.lastStatus.set(context.machine.id, machineStatus);
+    /** A refusal is about one press: once the machine runs that version's update, it is over. */
+    if (machineStatus.update?.kind === "updating" && state.updateFailures.get(context.machine.id)?.version === machineStatus.update.version) state.updateFailures.delete(context.machine.id);
     state.considerOffer?.(machineStatus);
   }
   const status = machineStatus ?? fallbackDockerStatus(runtimeHint);
@@ -542,7 +564,7 @@ const plugin: PiWebPlugin = {
   name: "Updates",
   activate: (context) => {
     const { html, svg } = context;
-    const state: UpdatesPluginState = { checking: new Set(), updateFailures: new Map(), updaters: new Map(), modesSaving: new Map(), modesSaved: new Map(), modesFailed: new Map(), restarting: new Set(), restartFailures: new Map(), aboutOpen: new Set(), restOpen: new Set(), lastStatus: new Map(), rerenderPage: undefined, considerOffer: undefined };
+    const state: UpdatesPluginState = { checking: new Set(), updateFailures: new Map(), updaters: new Map(), modesSaving: new Map(), modesSaved: new Map(), modesFailed: new Map(), restarting: new Set(), updateStarting: new Set(), logOpen: new Set(), restartFailures: new Map(), aboutOpen: new Set(), restOpen: new Set(), lastStatus: new Map(), rerenderPage: undefined, considerOffer: undefined };
     const stopOffering = offerUpdates(context, state);
     return {
     dispose: stopOffering,

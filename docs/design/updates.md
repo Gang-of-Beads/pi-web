@@ -84,11 +84,17 @@ background's alike:
 - No exit status for 30 minutes is a timeout and a failure.
 - A run is under way until its status file says it ended. A successful restart cannot end it early,
   and a non-zero status is a failure whatever the versions are: a same version can be reinstalled.
+  A failure is over once its version runs in a web process started after the run ended (installed
+  another way; never for a git checkout, whose version moves with the pull before the build).
   The status carries the run's start stamp, so a command that outlived its record cannot answer for
   the next run. A run with no status after 30 minutes whose version is installed did install (its
   shell died with a reboot).
-- A run that installed its version is forgotten; a failed one stays until a newer release appears or
-  a retry (the reader's, or the background updater's once a version a day). A command that could
+- A run that installed its version is forgotten; a failed one stays until a newer release appears,
+  a retry (the reader's, or the background updater's once a version a day), or the version runs as
+  above. A reader's start is refused where the state has nothing to install (one under way, a
+  version waiting for its restart, a machine that updates by hand, the newest release already),
+  as Settings → Machines offers it, so a page read before an install elsewhere cannot start a
+  reinstall. A command that could
   not be started is kept as a failed run with the reason.
 - Starting and forgetting runs wait for each other in the web process, so two starts cannot both
   pass the one-run check and a forget never removes a record a start has just written.
@@ -121,7 +127,7 @@ background's alike:
   package of the user's scope with a newer version, while extensions are on Auto) comes marked
   `background` in the status and is left out of the pop-up. The Updates page still lists it, with its key.
 - Updates page: "Restart to finish" while a restart is due, then PI WEB (the state on its first row,
-  with its reason and the command's last lines, and the mode), Extensions (new versions first, the
+  with its reason; a run's row opens on the command's last 60 lines; the mode), Extensions (new versions first, the
   rest in one row that opens, and the mode), and This machine (what has no other row, and About this
   machine with the install, the update command, the services and a manual restart).
 - Settings → Machines: the state in a word; the fleet Update skips a machine that is updating.

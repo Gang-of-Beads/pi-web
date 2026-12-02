@@ -327,6 +327,8 @@ export interface PiWebUpdateRun {
     readonly by: "background" | "reader";
     /** The command's exit status, once it ended. */
     readonly exitCode?: number;
+    /** When the command ended, once it did (the time its exit status was written). */
+    readonly endedAt?: string;
     /** The last lines the command wrote. */
     readonly tail?: string;
 }

@@ -28,6 +28,10 @@ export interface PiWebUpdateFacts {
   /** The oldest session daemon build this web build works with; an older one must be restarted. */
   readonly daemonRequired: string | undefined;
   readonly run: PiWebUpdateRun | undefined;
+  /** When the web process that answers started (epoch ms, taken once at its start): a failure that ended before it, for the version it runs, is over. */
+  readonly webStartedMs?: number;
+  /** A git checkout's version moves with `git pull`, before its build: a version there says nothing about an install finishing. */
+  readonly versionFollowsInstall?: boolean;
   readonly nowMs: number;
   readonly newer: (left: string, right: string) => boolean;
 }
@@ -45,13 +49,28 @@ type RunVerdict = "none" | "running" | "failed" | "installed";
 function runVerdict(facts: PiWebUpdateFacts): RunVerdict {
   const run = facts.run;
   if (run === undefined) return "none";
-  /** A command that said it failed failed, whatever the versions look like: the same version can be reinstalled. */
-  if (run.exitCode !== undefined) return run.exitCode === 0 && facts.installed !== undefined && !facts.newer(run.version, facts.installed) ? "installed" : "failed";
+  /** A command that said it failed failed, until its version runs in a web process started after it ended (`supersededFailure`). */
+  if (run.exitCode !== undefined) return run.exitCode === 0 && facts.installed !== undefined && !facts.newer(run.version, facts.installed) ? "installed" : supersededFailure(facts, run);
   /** A stamp from the future (a corrected clock) is no timeout: the run may well be going. */
   const age = facts.nowMs - Date.parse(run.startedAt);
   if (age < 0 || age < UPDATE_RUN_TIMEOUT_MS) return "running";
   /** A run whose shell died before it could write its status (a reboot) may still have installed its version. */
   return facts.installed !== undefined && !facts.newer(run.version, facts.installed) ? "installed" : "failed";
+}
+
+/**
+ * A failed run is over once its version runs in a web process started after the run ended (owner,
+ * 2026-12-02: the page kept "did not install" beside the version it named, installed by hand
+ * since). A failed reinstall of the version already running still reads as failed: no restart
+ * followed it. A git checkout never: its version moves with the pull, before the build that can
+ * still fail.
+ */
+function supersededFailure(facts: PiWebUpdateFacts, run: PiWebUpdateRun): RunVerdict {
+  const started = facts.webStartedMs;
+  const running = facts.webRunning;
+  const ended = run.endedAt === undefined ? Number.NaN : Date.parse(run.endedAt);
+  if (facts.versionFollowsInstall === false || started === undefined || running === undefined || Number.isNaN(ended) || facts.newer(run.version, running)) return "failed";
+  return started > ended ? "installed" : "failed";
 }
 
 function failureReason(run: PiWebUpdateRun): string {
@@ -65,7 +84,7 @@ export function piWebUpdateState(facts: PiWebUpdateFacts): PiWebUpdateState {
   if (run !== undefined && verdict === "running") return { kind: "updating", version: run.version, startedAt: run.startedAt, by: run.by, ...(run.tail === undefined ? {} : { tail: run.tail }) };
   /** A failure is about the newest release: once a newer one is out, that one is what there is to say. */
   if (run !== undefined && verdict === "failed" && (facts.latest === undefined || !facts.newer(facts.latest, run.version))) {
-    return { kind: "failed", version: run.version, at: run.startedAt, reason: failureReason(run), ...(run.tail === undefined ? {} : { tail: run.tail }) };
+    return { kind: "failed", version: run.version, at: run.endedAt ?? run.startedAt, reason: failureReason(run), ...(run.tail === undefined ? {} : { tail: run.tail }) };
   }
   const installed = facts.installed;
   if (installed === undefined) return { kind: "unknown", reason: "no-version" };
