@@ -147,17 +147,20 @@ function copyKey(state: PiWebUpdateState, command: string | undefined, copy: ((t
   return { label: "Copy", run: () => { copy(command); } };
 }
 
+/** Auto installs at its next hourly check; the reader can have it now (owner, 2026-12-05). */
+const UPDATE_LABEL = { available: "Update", failed: "Try again", background: "Update now" } as const;
+
 /**
  * PI WEB's update restarts the web process, which would cut a package update short, so it waits
  * while one runs; and it is offered only where the machine's state says the machine can run it.
  */
 function updateAction(state: PiWebUpdateState, command: string | undefined, actions: UpdatesPageActions): PluginListAction | undefined {
   const update = actions.update;
-  if (update === undefined || !hasText(command) || (state.kind !== "available" && state.kind !== "failed")) return undefined;
+  if (update === undefined || !hasText(command) || (state.kind !== "available" && state.kind !== "failed" && state.kind !== "background")) return undefined;
   const version = state.version;
   /** From the press until the machine's status says the run started, the key itself says so: the row moves only then. */
   if (actions.updateStarting) return { id: "update", label: "Starting…", primary: true, busy: true, disabled: true, run: () => undefined };
-  return { id: "update", label: state.kind === "failed" ? "Try again" : "Update", primary: true, disabled: actions.piPackages.updater?.busy() === true, run: () => { update(version); } };
+  return { id: "update", label: UPDATE_LABEL[state.kind], primary: true, disabled: actions.piPackages.updater?.busy() === true, run: () => { update(version); } };
 }
 
 /** A managed install with no update command links to the Settings field that can hold one (owner, 2026-10-07). */
@@ -204,7 +207,7 @@ function piWebGroup(status: PiWebStatusResponse, state: PiWebUpdateState, action
   const opens = log === undefined ? {} : { expansion: { expanded: actions.log.open, onToggle: actions.log.toggle, body: () => actions.drawLog(log) } };
   const first: PluginListRow = { id: "version", ...versionRow(state, facts), ...(copy === undefined ? opens : { action: copy }) };
   const refused = actions.updateFailure;
-  const refusal: PluginListRow[] = refused !== undefined && (state.kind === "available" || state.kind === "failed") && state.version === refused.version
+  const refusal: PluginListRow[] = refused !== undefined && (state.kind === "available" || state.kind === "failed" || state.kind === "background") && state.version === refused.version
     ? [{ id: "update-failure", title: "The update did not start", status: { label: "failed", tone: "problem" }, detail: refused.words }]
     : [];
   const mode = modeRow("piWeb", status, actions.modes, { autoRefusal: piWebAutoRefusal(status), host: modeHost(status), autoDaemonRestart: canAutoRestartDaemon(status) });

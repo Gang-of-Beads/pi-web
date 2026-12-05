@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PiWebComponentStatus, PiWebStatusResponse, PiWebUpdateState, PluginListGroup, PluginListModel, PluginListRow, PluginRuntimeState } from "@gang-of-beads/pi-web/plugin-api";
 import type { PiPackageUpdateFact } from "./updatesOffer";
 import { updatesPageModel, type InfoLine, type RestartProcess, type UpdatesPageActions } from "./updatesPage";
@@ -134,6 +134,21 @@ describe("the Updates page's groups", () => {
       group(failed.page, "pi-web")?.actions?.map((action) => action.label),
       available.recorded.updates,
     ]).toEqual([["Update", "Check now"], ["Try again", "Check now"], ["2.202612.1"]]);
+  });
+
+  it("offers Update now where Auto would install the release at its next check", () => {
+    const waiting = model(status({ update: { kind: "background", version: "2.202612.1" }, updateModes: { piWeb: "auto", extensions: "ask" } }));
+    group(waiting.page, "pi-web")?.actions?.find((action) => action.id === "update")?.run();
+    expect([group(waiting.page, "pi-web")?.actions?.map((action) => action.label), waiting.recorded.updates]).toEqual([["Update now", "Check now"], ["2.202612.1"]]);
+  });
+
+  it("keeps the Update key on an extension Auto will install by itself", () => {
+    const update = vi.fn(() => Promise.resolve());
+    const updater = { busy: () => false, outcome: () => undefined, update, updateAll: () => Promise.resolve(), onChange: () => () => undefined };
+    const { page } = model(status({ piPackages: listed([pkg("b", "newer", { background: true })]), updateModes: { piWeb: "ask", extensions: "auto" } }), { piPackages: { updater, rowControls: true, rest: { open: false, toggle: () => undefined } } });
+    const key = group(page, "pi-packages")?.rows.find((candidate) => candidate.id === "package:npm:b")?.action;
+    key?.run();
+    expect([key?.label, update.mock.calls.length]).toEqual(["Update", 1]);
   });
 
   it("names the command with Copy on a machine that updates by hand, or asks for one", () => {
