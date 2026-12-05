@@ -185,10 +185,10 @@ describe("PiSessionService", () => {
       });
 
       await service.start("/workspace");
-      const result = await service.spawnSubsession({ spawningCwd: "/workspace", parentSessionId: "parent-1", parentSessionFile: "/tmp/parent-1.jsonl", prompt: "do the slice", modelSpec: "anthropic/claude-sonnet-4-5-20250929" });
+      const result = await service.spawnSubsession({ spawningCwd: "/workspace", parentSessionId: "parent-1", parentSessionFile: "/tmp/parent-1.jsonl", prompt: "do the slice", modelSpec: "anthropic/claude-haiku-4-5-20251001" });
 
       expect(initialModels[1]).toBe(scoped);
-      expect(result).toEqual({ sessionId: "child-1", cwd: "/workspace", model: "anthropic/claude-sonnet-4-5-20250929" });
+      expect(result).toEqual({ sessionId: "child-1", cwd: "/workspace", model: "anthropic/claude-haiku-4-5-20251001" });
       await service.dispose();
     });
 

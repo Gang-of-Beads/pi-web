@@ -217,6 +217,8 @@ describe("Restart to finish", () => {
     const pending = restartGroup({ ...behind, updateModes: { piWeb: "auto", extensions: "ask" }, runningSessions: [], openTerminals: 1 });
     expect(pending.rows?.[0]?.[1]).toContain("Auto is waiting for open terminals to close.");
     expect(pending.restarted).toEqual(["sessiond"]);
+    const olderDaemon = restartGroup({ ...behind, updateModes: { piWeb: "auto", extensions: "ask" } });
+    expect([olderDaemon.rows?.[0]?.[1], olderDaemon.restarted]).toEqual(["The session daemon still runs 1. Sessions running on this machine stop while the session daemon restarts. Auto cannot restart this session daemon by itself: it is too old to say whether a terminal is open. Restart it once.", ["sessiond"]]);
   });
 
   it("restarts only the web server for a web restart, which stops no session", () => {

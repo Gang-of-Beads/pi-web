@@ -184,7 +184,7 @@ const RESTART_READ_MS = 5_000;
 /**
  * Whether a status of any shape says the process restarted is back and current: the web process no
  * longer behind (another restart may be due next: the daemon's, which the page then offers), the
- * daemon answering with nothing waiting for it, or both.
+ * daemon answering on the installed version with nothing waiting for it, or both.
  */
 export function restartLanded(status: unknown, process: RestartProcess): boolean {
   const update = fieldOf(status, "update");
@@ -192,7 +192,8 @@ export function restartLanded(status: unknown, process: RestartProcess): boolean
   const waiting = fieldOf(status, "waitingForDaemonRestart");
   const daemonAnswers = fieldOf(fieldOf(fieldOf(status, "components"), "sessiond"), "available") === true;
   const web = kind !== "restart-web";
-  const daemon = daemonAnswers && !(kind === "restart-daemon" && fieldOf(update, "required") === true) && !(Array.isArray(waiting) && waiting.length > 0);
+  /** A daemon still behind has not restarted yet (it may be draining a turn): the key stays held rather than offer a second restart. */
+  const daemon = daemonAnswers && kind !== "restart-daemon" && !(Array.isArray(waiting) && waiting.length > 0);
   if (status === undefined) return false;
   return process === "web" ? web && daemonAnswers : process === "sessiond" ? daemon : web && daemon;
 }
