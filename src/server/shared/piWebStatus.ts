@@ -921,7 +921,8 @@ function parseNixProfile(value: unknown): NixProfileElements | undefined {
 
 function hasCommand(command: string): Promise<boolean> {
   if (process.platform === "win32") return commandSucceeds("where.exe", ["/q", command]);
-  return commandSucceeds("/usr/bin/env", ["sh", "-c", `command -v ${shellQuote(command)}`]);
+  /** `sh` from PATH: Termux has no `/usr/bin/env` unless termux-exec rewrites the path, and a service's process is not promised that. */
+  return commandSucceeds("sh", ["-c", `command -v ${shellQuote(command)}`]);
 }
 
 async function commandSucceeds(command: string, args: string[]): Promise<boolean> {

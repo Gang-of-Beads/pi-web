@@ -4,7 +4,7 @@ import type { SpawnTargetDecision } from "./spawnTargetResolver.js";
 import { CapturingSessionEventHub, fakeRuntime, fakeSessionManager, runtimeCreator, sessionGateway, testModel, testModelRuntime, type RuntimeCreator, directHandoffOptions } from "./piSessionService.testSupport.js";
 
 const TEST_AGENT_DIR = "/tmp/pi-web-test-agent";
-const TEST_MODEL_SPEC = "anthropic/claude-sonnet-4-5-20250929";
+const TEST_MODEL_SPEC = "anthropic/claude-haiku-4-5-20251001";
 
 describe("PiSessionService", () => {
   describe("spawnSession", () => {
@@ -207,7 +207,7 @@ describe("PiSessionService", () => {
 
         const result = await service.spawnSession({ spawningCwd: "/workspace", spawningSessionId: "spawner-1", prompt: "go", cwd: "/workspace-feature", modelSpec: TEST_MODEL_SPEC });
 
-        expect(initialModels[1]).toMatchObject({ provider: "anthropic", id: "claude-sonnet-4-5-20250929" });
+        expect(initialModels[1]).toMatchObject({ provider: "anthropic", id: "claude-haiku-4-5-20251001" });
         expect(result).toEqual({ sessionId: "spawned-2", cwd: "/workspace-feature", model: TEST_MODEL_SPEC });
         await service.dispose();
       });

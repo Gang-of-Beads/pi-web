@@ -730,7 +730,7 @@ describe("session routes", () => {
     const routeService = new CapturingRouteSessionService();
     routeService.modelCatalogResponse = [
       { provider: "anthropic", id: "claude-opus-4-6", name: "Claude Opus", contextWindow: 200_000, enabled: true },
-      { provider: "anthropic", id: "claude-sonnet-4-5", enabled: false },
+      { provider: "anthropic", id: "claude-sonnet-4-6", enabled: false },
     ];
     registerSessionRoutes(routeApp, routeService, eventHub);
 

@@ -12,7 +12,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit (finalAttrs) pname version src;
     pnpm = pnpm_12;
     fetcherVersion = 4;
-    hash = "sha256-JhIQCxfqCpWZRsRywcw61V76bYKT+G26X93n46uFh+4=";
+    hash = "sha256-6GA0c3aBEu0uzctL2eQ39Y4BvfjvBcZ8ZauErqRRCNs=";
     preFixup = ''
       rm -rf "$storePath/v11/links"
     '';

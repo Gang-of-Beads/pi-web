@@ -20,14 +20,15 @@ describe("whether a page restart landed", () => {
     ]).toEqual([false, true, false]);
   });
 
-  it("takes the daemon back once it answers with nothing waiting and no required restart", () => {
+  it("takes the daemon back once it answers on the installed version with nothing waiting", () => {
     expect([
       restartLanded(status({ update: { kind: "current" }, waitingForDaemonRestart: ["Goal"] }), "sessiond"),
       restartLanded(status({ update: { kind: "restart-daemon", required: true } }), "sessiond"),
       restartLanded(status({ update: { kind: "restart-daemon", required: false } }), "sessiond"),
       restartLanded(status({ update: { kind: "current" } }, silent), "sessiond"),
       restartLanded(undefined, "sessiond"),
-    ]).toEqual([false, false, true, false, false]);
+      restartLanded(status({ update: { kind: "current" } }), "sessiond"),
+    ]).toEqual([false, false, false, false, false, true]);
   });
 
   it("takes both back only when both are", () => {

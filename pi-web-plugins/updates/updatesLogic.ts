@@ -32,7 +32,9 @@ export function badgeCount(state: PluginRuntimeState | undefined): number {
   const modes = status.updateModes ?? ASK_FIRST;
   const said = new Set(status.messages.map((message) => message.id));
   const failures = [update.kind === "failed", said.has("pi-packages-update-failed"), said.has("sessiond-unavailable")].filter(Boolean).length;
-  const restartDue = update.kind === "restart-web" || (update.kind === "restart-daemon" && update.required) || (status.waitingForDaemonRestart?.length ?? 0) > 0;
+  /** Auto cannot finish on a daemon that does not say what runs (one from before the report): its restart is the reader's, once. */
+  const autoNeedsReader = modes.piWeb === "auto" && (status.commands.autoUpdate ?? "") !== "" && (status.commands.restartSessiond ?? "") !== "" && status.components.web.platform !== "win32" && (status.runningSessions === undefined || status.openTerminals === undefined);
+  const restartDue = update.kind === "restart-web" || (update.kind === "restart-daemon" && (update.required || autoNeedsReader)) || (status.waitingForDaemonRestart?.length ?? 0) > 0;
   const piWebNew = modes.piWeb !== "quiet" && (update.kind === "available" || update.kind === "manual");
   const extensionsNew = modes.extensions !== "quiet" && (status.piPackages?.packages ?? []).some((entry) => entry.state === "newer" && entry.background !== true);
   return failures + [restartDue, piWebNew, extensionsNew].filter(Boolean).length;
