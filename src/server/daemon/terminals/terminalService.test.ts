@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RealtimeEvent, TerminalInfo } from "../../../shared/apiTypes.js";
 import type { WorkspaceActivityService } from "../activity/workspaceActivityService.js";
 import { SessionEventHub } from "../realtime/sessionEventHub.js";
-import { interactiveShellArgs, TerminalService } from "./terminalService";
+import { interactiveShellArgs, terminalShell, TerminalService } from "./terminalService";
 
 describe("interactive shell arguments", () => {
   it.each([
@@ -19,6 +19,29 @@ describe("interactive shell arguments", () => {
     { shell: "cmd.exe", expected: [] },
   ])("uses login mode only for a supported shell: $shell", ({ shell, expected }) => {
     expect(interactiveShellArgs(shell)).toEqual(expected);
+  });
+});
+
+describe("the shell a terminal runs", () => {
+  const termux = { TERMUX_VERSION: "0.119", PREFIX: "/data/data/com.termux/files/usr" };
+  const bash = "/data/data/com.termux/files/usr/bin/bash";
+  const none = (): boolean => false;
+
+  it("is Termux's own bash on a phone, where /bin/bash exists only through termux-exec, unless SHELL names a real file", () => {
+    expect([
+      terminalShell(termux, "android", none, none),
+      terminalShell({ ...termux, SHELL: "/bin/bash" }, "linux", none, none),
+      terminalShell({ ...termux, SHELL: "/data/data/com.termux/files/usr/bin/zsh" }, "android", none, () => true),
+    ]).toEqual([bash, bash, "/data/data/com.termux/files/usr/bin/zsh"]);
+  });
+
+  it("is SHELL elsewhere, else bash, and PowerShell on Windows", () => {
+    expect([
+      terminalShell({ SHELL: "/usr/bin/fish" }, "linux", none, none),
+      terminalShell({}, "darwin", none, none),
+      terminalShell({}, "win32", () => true, none),
+      terminalShell({}, "win32", none, none),
+    ]).toEqual(["/usr/bin/fish", "/bin/bash", "pwsh.exe", "powershell.exe"]);
   });
 });
 
