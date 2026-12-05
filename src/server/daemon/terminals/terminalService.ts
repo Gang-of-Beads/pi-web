@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import type * as NodePty from "node-pty";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { delimiter, join } from "node:path";
+import { delimiter, join, posix } from "node:path";
+import { isTermuxEnvironment, TERMUX_PREFIX } from "../../../nativeServices/termuxServices.js";
 import { ensureSpawnHelperExecutable, spawnHelperFailureReason } from "./nodePtySpawnHelper.js";
 import { terminalEnvironment } from "../piVersionChecks.js";
 import type { TerminalCommandRun, TerminalCommandRunFilter, TerminalCommandRunStatus, TerminalUiEvent } from "../../../shared/apiTypes.js";
@@ -398,10 +399,15 @@ function trimReplayBuffer(buffer: string): string {
 /**
  * The shell a terminal runs: an explicit `SHELL` wins; otherwise bash on
  * POSIX, and on Windows, which has neither `SHELL` nor bash, PowerShell 7
- * (`pwsh.exe`) when it is installed and Windows PowerShell otherwise.
+ * (`pwsh.exe`) when it is installed and Windows PowerShell otherwise. Termux
+ * has `/bin/bash` only through termux-exec's path rewriting, which a service's
+ * process is not promised (a phone's terminals ended at once with "execvp(3)
+ * failed"): there the shell is Termux's own bash, also for a `SHELL` that is
+ * not a file.
  */
-export function terminalShell(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, isOnPath: (executable: string) => boolean): string {
+export function terminalShell(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, isOnPath: (executable: string) => boolean, exists: (path: string) => boolean = existsSync): string {
   const configured = env["SHELL"];
+  if (isTermuxEnvironment(env)) return configured !== undefined && exists(configured) ? configured : posix.join(TERMUX_PREFIX, "bin", "bash");
   if (configured !== undefined) return configured;
   if (platform !== "win32") return "/bin/bash";
   return isOnPath("pwsh.exe") ? "pwsh.exe" : "powershell.exe";
