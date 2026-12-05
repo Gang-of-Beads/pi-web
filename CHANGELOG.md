@@ -1,5 +1,13 @@
 # @gang-of-beads/pi-web
 
+## 2.202612.2
+
+### Patch Changes
+
+- 54a6576: Updates on Auto now finish by themselves: after a background update leaves the session daemon on the old version, or an extension update leaves a plugin waiting only for it, PI WEB restarts the session daemon itself once nothing would be cut off: no session running (no turn, no background run, none opening) and no PI WEB terminal open, since a restart closes the terminals. It checks every five minutes and again right before the restart; until then the Updates page asks for the restart as before. On Windows, where an update stops PI WEB, an update now also waits until no terminal is open. A session still opening (for example waiting on a question its extension asks at start) now counts as running wherever PI WEB names the sessions a restart would stop.
+- f9e17a9: Termux: the Updates page offers Restart and Update again where PI WEB's services could not find `/usr/bin/env`, which exists on Android only through termux-exec; without it the page said "This page cannot restart it here" and Auto was refused. PI WEB is now built and tested against pi 1.8.0. With PI WEB on Auto, a session daemon too old to say what is running (the first update into this behaviour) now gets a Restart to finish row and counts on the Updates badge, instead of waiting unseen; and the Restart key stays held until the daemon is back on the installed version, so a restart that is still draining a turn cannot be started twice.
+- dddbaff: Termux: PI WEB's terminals and the commands it runs in them start again. They ended at once with "execvp(3) failed: No such file or directory" when `SHELL` was not set for the services, because `/bin/bash` exists on Android only through termux-exec; the shell is now Termux's own bash.
+
 ## 2.202612.1
 
 ### Patch Changes
