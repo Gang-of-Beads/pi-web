@@ -8285,7 +8285,7 @@ function transcriptPage(entries: readonly unknown[], page?: { before?: number; l
     const message = withDeferredUserImages(sent, entryId);
     return withEntryId(drawing === undefined ? message : withDisplayText(withToolDrawing(withDrawing(message, drawing, entryId), drawing, argsByCall), drawing.renderers), entryId);
   });
-  return { ...paged, messages, head: transcriptHead(rows) };
+  return { ...paged, messages, head: transcriptHead(rows), ...(drawing === undefined ? { undrawn: true as const } : {}) };
 }
 
 /** A live message with its transformed markdown, as the same message read from history carries it. */

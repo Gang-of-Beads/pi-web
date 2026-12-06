@@ -67,11 +67,12 @@ describe("the first transcript page, without waiting for the runtime (P2 slice c
 
     const tail = await service.transcriptTail({ id: "s1", cwd: "/workspace" }, { limit: 50 });
 
-    expect({ texts: texts(tail.page), total: tail.page.total, partial: tail.stream.partial, opened: createAgentRuntime.mock.calls.length }).toEqual({
+    expect({ texts: texts(tail.page), total: tail.page.total, partial: tail.stream.partial, opened: createAgentRuntime.mock.calls.length, undrawn: tail.page.undrawn }).toEqual({
       texts: ["hello", SUMMARY_ROW, "the answer in use"],
       total: 3,
       partial: null,
       opened: 0,
+      undrawn: true,
     });
   });
 
@@ -93,7 +94,7 @@ describe("the first transcript page, without waiting for the runtime (P2 slice c
 
     const tail = await service.transcriptTail({ id: "s1", cwd: "/workspace" });
 
-    expect({ total: tail.page.total, hasSeq: typeof tail.stream.seq === "number", partial: tail.stream.partial }).toEqual({ total: 0, hasSeq: true, partial: null });
+    expect({ total: tail.page.total, hasSeq: typeof tail.stream.seq === "number", partial: tail.stream.partial, undrawn: tail.page.undrawn }).toEqual({ total: 0, hasSeq: true, partial: null, undrawn: undefined });
   });
 
   it("finds an open session by the start of its id, and answers it from memory", async () => {
