@@ -5528,11 +5528,18 @@ export class PiWebApp extends LitElement {
     if (session === undefined || sessionLocationVerdict(session.cwd, workspace.path) !== "described") return undefined;
     const declared = binding.sessionCommands;
     return {
+      ...this.pluginSessionOf(session, machineId, binding.sourcePluginId),
+      ...(declared === undefined ? {} : { runCommand: (request) => this.sessions.runPluginCommand(machineId, declared, request) }),
+    };
+  }
+
+  /** What every plugin is told of a session: who it is, and its bus as `pluginId` holds it. */
+  private pluginSessionOf(session: SessionInfo, machineId: string, pluginId: string): PluginPanelSession {
+    return {
       id: session.id,
       cwd: session.cwd,
       ...(session.path === "" ? {} : { path: session.path }),
-      ...(declared === undefined ? {} : { runCommand: (request) => this.sessions.runPluginCommand(machineId, declared, request) }),
-      bus: this.sessionBus.handle({ machineId, sessionId: session.id, cwd: session.cwd }, binding.sourcePluginId),
+      bus: this.sessionBus.handle({ machineId, sessionId: session.id, cwd: session.cwd }, pluginId),
     };
   }
 
@@ -5543,13 +5550,7 @@ export class PiWebApp extends LitElement {
    */
   private rendererSession(pluginId: string): PluginPanelSession | undefined {
     const session = this.state.selectedSession;
-    if (session === undefined) return undefined;
-    return {
-      id: session.id,
-      cwd: session.cwd,
-      ...(session.path === "" ? {} : { path: session.path }),
-      bus: this.sessionBus.handle({ machineId: selectedMachineId(this.state), sessionId: session.id, cwd: session.cwd }, pluginId),
-    };
+    return session === undefined ? undefined : this.pluginSessionOf(session, selectedMachineId(this.state), pluginId);
   }
 
   /** The draft and Send of the session on screen for any page, bound to that session; none with no session open or an archived one, which has no composer. */

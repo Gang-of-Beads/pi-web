@@ -449,9 +449,14 @@ const FILE_RELAYS = new Map<string, (remotePath: string) => RemoteFileRelay>([
   [SESSION_BUS_RESOURCE_ROUTE_PATH, resourceRelay],
 ]);
 
+/** Whether a file route's query asks for a download, as the remote reads it. */
+function downloadAsked(url: URL): boolean {
+  const value = url.searchParams.get("download");
+  return value === "1" || value === "true";
+}
+
 function resourceRelay(remotePath: string): RemoteFileRelay {
-  const download = new URL(remotePath, "http://pi-web.local").searchParams.get("download");
-  return { kind: "resource", download: download === "1" || download === "true" };
+  return { kind: "resource", download: downloadAsked(new URL(remotePath, "http://pi-web.local")) };
 }
 
 /** The leaf name a remote's resource answer carries, or undefined when it carries none PI WEB can use. */
@@ -467,11 +472,12 @@ function resourceName(headers: Record<string, string | string[] | undefined>): s
   return name === "" || name.includes("/") || name.includes("\\") || name.includes("\0") ? undefined : name;
 }
 
-function resourcePolicy(file: Extract<RemoteFileRelay, { kind: "resource" }>, headers: Record<string, string | string[] | undefined>): WorkspaceFilePreviewResponsePolicy | "refuse" {
+/** A successful resource answer's headers and how its body is read, both from the one name it carries; `refuse` relays none of it. */
+function resourceAnswer(file: Extract<RemoteFileRelay, { kind: "resource" }>, headers: Record<string, string | string[] | undefined>): { readonly policy: WorkspaceFilePreviewResponsePolicy; readonly body: BodyRelay } | "refuse" {
   const name = resourceName(headers);
   if (name === undefined) return "refuse";
   try {
-    return workspaceFilePreviewResponsePolicy(name, { download: file.download });
+    return { policy: workspaceFilePreviewResponsePolicy(name, { download: file.download }), body: previewBodyRelay(name, file.download) };
   } catch {
     return "refuse";
   }
@@ -486,8 +492,7 @@ function previewRelay(remotePath: string): RemoteFileRelay {
   const url = new URL(remotePath, "http://pi-web.local");
   const path = url.searchParams.get("path");
   if (path === null || path === "") throw new Error("path query parameter is required");
-  const downloadValue = url.searchParams.get("download");
-  const download = downloadValue === "1" || downloadValue === "true";
+  const download = downloadAsked(url);
   return { kind: "preview", policy: workspaceFilePreviewResponsePolicy(path, { download }), success: previewBodyRelay(path, download) };
 }
 
@@ -507,7 +512,10 @@ function fileResponsePolicy(file: RemoteFileRelay, statusCode: number, headers: 
   if (statusCode === 304) return undefined;
   if (!isSuccessfulStatus(statusCode)) return workspaceFilePreviewErrorResponsePolicy();
   if (file.kind === "preview") return file.policy;
-  if (file.kind === "resource") return resourcePolicy(file, headers);
+  if (file.kind === "resource") {
+    const answer = resourceAnswer(file, headers);
+    return answer === "refuse" ? "refuse" : answer.policy;
+  }
   return workspaceFileStageResponsePolicy(firstHeaderValue(headers["content-type"])) ?? "refuse";
 }
 
@@ -522,9 +530,9 @@ type BodyRelay = { readonly read: "whole"; readonly maxBytes: number } | { reado
 function bodyRelay(spec: FederatedHttpRouteSpec, file: RemoteFileRelay | undefined, statusCode: number, headers: Record<string, string | string[] | undefined>): BodyRelay {
   if (file?.kind === "preview" && isSuccessfulStatus(statusCode)) return file.success;
   if (file?.kind === "resource" && isSuccessfulStatus(statusCode)) {
-    const name = resourceName(headers);
-    // A name PI WEB cannot show is refused below; nothing of its body is relayed.
-    return name === undefined ? { read: "stream", maxBytes: 0 } : previewBodyRelay(name, file.download);
+    const answer = resourceAnswer(file, headers);
+    // An answer refused below relays nothing of its body.
+    return answer === "refuse" ? { read: "stream", maxBytes: 0 } : answer.body;
   }
   return spec.responseBodyLimit === undefined ? { read: "stream", maxBytes: undefined } : { read: "whole", maxBytes: spec.responseBodyLimit };
 }
