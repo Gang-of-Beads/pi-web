@@ -108,7 +108,8 @@ describe("plugin message renderers in the transcript", () => {
 });
 
 describe("the session a transcript renderer is handed", () => {
-  const session = (pluginId: string): PluginPanelSession => ({ id: "session-1", cwd: "/repo", bus: { state: () => ({ known: false }), onState: () => () => undefined, on: () => () => undefined, request: () => Promise.resolve(pluginId), resourceUrl: (channel) => `${pluginId}:${channel}` } });
+  // The URL says which plugin's bus built it and from what, so a test can tell the handle was the right one.
+  const session = (pluginId: string): PluginPanelSession => ({ id: "session-1", cwd: "/repo", bus: { state: () => ({ known: false }), onState: () => () => undefined, on: () => () => undefined, request: () => Promise.resolve(pluginId), resourceUrl: (channel, input) => `${pluginId}:${channel}:${JSON.stringify(input)}` } });
 
   it("hands a message renderer the session's bus read as its package's plugin", async () => {
     const render = vi.fn<QualifiedMessageRendererContribution["render"]>(() => html`<div class="poll-body">Ship it?</div>`);
@@ -122,7 +123,8 @@ describe("the session a transcript renderer is handed", () => {
     await view.updateComplete;
 
     expect(asked).toContain("polls");
-    expect(render.mock.calls[0]?.[0].session?.bus?.resourceUrl?.("files:show")).toBe("polls:files:show");
+    expect(render).toHaveBeenCalled();
+    expect(render.mock.calls[0]?.[0].session?.bus?.resourceUrl?.("files:show", { id: "a1" })).toBe("polls:files:show:{\"id\":\"a1\"}");
   });
 
   it("hands a tool renderer the session, and nothing where the host offers none", () => {
@@ -139,13 +141,15 @@ describe("the session a transcript renderer is handed", () => {
     const bare = new ChatView();
     bare.findToolRenderer = () => tool;
     draw(bare);
-    expect(render.mock.calls.at(-1)?.[0].session).toBeUndefined();
+    expect(render).toHaveBeenCalledTimes(1);
+    expect(render.mock.calls[0]?.[0]).not.toHaveProperty("session");
 
     const wired = new ChatView();
     wired.findToolRenderer = () => tool;
     wired.rendererSession = session;
     draw(wired);
-    expect(render.mock.calls.at(-1)?.[0].session?.cwd).toBe("/repo");
-    expect(render.mock.calls.at(-1)?.[0].session?.bus?.resourceUrl?.("files:show", { id: "a1" })).toBe("files:files:show");
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(render.mock.calls[1]?.[0].session?.cwd).toBe("/repo");
+    expect(render.mock.calls[1]?.[0].session?.bus?.resourceUrl?.("files:show", { id: "a1" })).toBe("files:files:show:{\"id\":\"a1\"}");
   });
 });

@@ -713,7 +713,8 @@ export interface PluginMessageField {
 /**
  * The session on screen as a workspace page may read and act on it (`WorkspacePanelContext.session`):
  * present for every page of the session's workspace while a session is open, so a page keys its
- * reads by the session it shows without reading the host's state.
+ * reads by the session it shows without reading the host's state. Transcript tool and message
+ * renderers get it too (`ToolRendererViewModel.session`), without `runCommand`.
  */
 export interface PluginPanelSession {
     readonly id: string;
