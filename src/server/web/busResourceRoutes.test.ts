@@ -127,4 +127,25 @@ describe("the file a session's extension names on a resource channel", () => {
     expect(response.statusCode).toBe(404);
     expect(response.json()).toEqual({ error: "Session not found" });
   });
+
+  it("opens nothing for a relative or nameless path, nor for an answer that is not JSON", async () => {
+    names("shot.png");
+    const relative = await app.inject({ method: "GET", url: url({}) });
+    expect(relative.statusCode).toBe(502);
+    expect(relative.json()).toMatchObject({ error: "The session daemon answered without an absolute path" });
+
+    names(`${folder}/`);
+    const nameless = await app.inject({ method: "GET", url: url({ download: "1" }) });
+    expect(nameless.statusCode).toBe(422);
+    expect(nameless.json()).toMatchObject({ code: "not-a-file" });
+
+    const garbled = daemonAnswering(() => answer);
+    garbled.request = () => Promise.resolve({ statusCode: 500, headers: { "content-type": "text/html" }, body: "<html>proxy error</html>" });
+    const other = Fastify({ logger: false });
+    registerBusResourceRoutes(other, garbled, "/api/machines/local");
+    const page = await other.inject({ method: "GET", url: url({}) });
+    await other.close();
+    expect(page.statusCode).toBe(502);
+    expect(page.json()).toMatchObject({ error: "The session daemon answered 500 with something other than JSON" });
+  });
 });

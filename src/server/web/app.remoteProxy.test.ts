@@ -508,18 +508,20 @@ describe("buildApp remote machine proxy routes", () => {
     appTestContext.remoteClient = fakeRemoteClient({ request });
     const resource = (download: boolean): string => `/api/machines/${remote.id}/sessions/s1/bus/resource?cwd=%2Frepo&channel=files%3Ashow&pluginId=files${download ? "&download=1" : ""}`;
 
-    for (const candidate of [undefined, "run.sh", "..%2Fetc%2Fpasswd"]) {
+    for (const candidate of [undefined, "run.sh", "..%2Fetc%2Fpasswd", "..%2F..%2Fx.png", "x%5C..%5Cy.png"]) {
       name = candidate;
       const response = await appTestContext.app.inject({ method: "GET", url: resource(false) });
       expect(response.statusCode).toBe(502);
       expect(response.headers["x-content-type-options"]).toBe("nosniff");
+      expect(response.body).not.toBe("bytes");
+      expect(response.headers["content-type"]).not.toBe("image/png");
     }
 
     name = "run.sh";
     const download = await appTestContext.app.inject({ method: "GET", url: resource(true) });
     expect(download.statusCode).toBe(200);
     expect(download.headers["content-type"]).toBe("application/octet-stream");
-    expect(download.headers["content-disposition"]).toContain("attachment");
+    expect(download.headers["content-disposition"]).toBe(workspaceFilePreviewResponsePolicy("run.sh", { download: true }).contentDisposition);
     expect(download.body).toBe("bytes");
   });
 

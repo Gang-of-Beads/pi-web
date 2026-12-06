@@ -1,4 +1,5 @@
 import { open, type FileHandle } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { parseBusRequestAnswer, type BusRequestErrorCode } from "../../shared/extensionBusFrames.js";
 import { BUS_RESOURCE_NAME_HEADER } from "../../shared/federatedRoutes.js";
@@ -85,7 +86,12 @@ async function resolvedPath(daemon: SessionProxyDaemon, reply: FastifyReply, ses
   if (outcome.kind === "client-gone") return undefined;
   if (outcome.kind === "deadline") throw new ResourceRefusal(504, "The session daemon did not answer in time", "timeout");
   const answered = outcome.value;
-  const body: unknown = answered.body === "" ? undefined : JSON.parse(answered.body);
+  let body: unknown;
+  try {
+    body = answered.body === "" ? undefined : JSON.parse(answered.body);
+  } catch {
+    throw new ResourceRefusal(502, `The session daemon answered ${String(answered.statusCode)} with something other than JSON`);
+  }
   if (answered.statusCode < 200 || answered.statusCode >= 300) {
     const said = isRecord(body) ? body["error"] : undefined;
     throw new ResourceRefusal(answered.statusCode, typeof said === "string" && said !== "" ? said : `The session daemon answered ${String(answered.statusCode)}`);
@@ -93,7 +99,8 @@ async function resolvedPath(daemon: SessionProxyDaemon, reply: FastifyReply, ses
   const answer = parseBusRequestAnswer(body);
   if ("error" in answer) throw new ResourceRefusal(ERROR_STATUS[answer.error.code], answer.error.message, answer.error.code);
   const path = isRecord(answer.result) ? answer.result["path"] : undefined;
-  if (typeof path !== "string" || path === "") throw new ResourceRefusal(502, "The session daemon answered without a path");
+  // The daemon checks this too; an older or foreign daemon must not make this process open a path relative to its own directory.
+  if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) throw new ResourceRefusal(502, "The session daemon answered without an absolute path");
   return path;
 }
 
@@ -134,6 +141,7 @@ export function registerBusResourceRoutes(app: FastifyInstance, daemon: SessionP
         return;
       }
       const name = workspaceFileName(path);
+      if (name === "") throw new ResourceRefusal(422, "What the extension named is not a file", "not-a-file");
       let policy: ReturnType<typeof workspaceFilePreviewResponsePolicy>;
       try {
         policy = workspaceFilePreviewResponsePolicy(name, { download: query.download });
