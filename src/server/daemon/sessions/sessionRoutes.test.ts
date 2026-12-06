@@ -1380,6 +1380,10 @@ class CapturingRouteSessionService implements SessionRouteService {
   extensionBusRequest(): Promise<{ result: unknown }> {
     return Promise.resolve({ result: null });
   }
+  extensionBusResolveResource(): Promise<{ result: unknown }> {
+    return Promise.resolve({ result: { path: "/tmp/resource.png" } });
+  }
+
 
   answerDialog(lookup: SessionRouteRef, dialogId: string, value: ExtensionDialogAnswer): Promise<ExtensionDialogCloseResponse> {
     if (this.dialogError !== undefined) return Promise.reject(this.dialogError);

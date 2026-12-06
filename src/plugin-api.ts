@@ -734,6 +734,8 @@ export interface MessageRendererViewModel {
    * or draw the row its own way.
    */
   readonly drawn?: readonly string[] | undefined;
+  /** The session the row belongs to, with its extension bus read as this plugin, as a tool row gets it. Absent on older hosts. */
+  readonly session?: PluginPanelSession | undefined;
 }
 
 export interface MessageRendererContribution {
@@ -754,6 +756,12 @@ export interface ToolRendererViewModel {
   readonly details: unknown;
   /** The result's text, for a failure the details do not explain. */
   readonly resultText: string | undefined;
+  /**
+   * The session the row belongs to, with its extension bus read as this plugin: a row can follow what
+   * its extension publishes, ask it, and load the files it names on `resource` channels
+   * (`session.bus.resourceUrl`). No `runCommand`: a row draws, a page acts. Absent on older hosts.
+   */
+  readonly session?: PluginPanelSession | undefined;
 }
 
 /**

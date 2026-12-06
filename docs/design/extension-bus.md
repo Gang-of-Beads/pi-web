@@ -195,10 +195,42 @@ A channel is declared by the package of the extension that emits on it. A plugin
 extension it does not own (one published by someone else) therefore sees none of its channels unless
 that package declares them.
 
+## Resources
+
+Status: built. Owner, 2026-12-02: an extension should know which files exist and decide, through the
+bus, when to give the page what; previews of what the agent shows (a video, a photo, a PDF) must load
+the way the browser loads any file, lazily and with seeking.
+
+A JSON value cannot feed a `<video>`: a media element needs a URL it can ask byte ranges of. So a
+fourth kind, `resource`, is a request whose answer names a file, and the bytes travel the session's
+HTTP path rather than its stream.
+
+- **The extension decides.** It answers `{ id, result: { path } }` on `<channel>:response` to each
+  `{ id, input }` on `<channel>:request`, exactly as a request; `path` is absolute, on its machine,
+  anywhere the extension can read (an output in `/tmp`, not only the workspace). The page never names
+  a path: it hands the extension an input, typically an id the extension gave out.
+- **The page gets a URL, not an answer.** `bus.resourceUrl(channel, input, { download? })` builds
+  `sessions/:id/bus/resource?cwd&channel&pluginId&input[&download]` under the machine's prefix; nothing
+  is asked until the browser loads it, and every load asks again, so what is served is the
+  extension's answer of now.
+- **The web process serves.** It asks the daemon (`POST sessions/:id/bus/resolve`, the daemon's
+  request machinery with the answer checked for an absolute path), opens the file, checks it is a
+  regular file and answers with the host's file reply: one byte range, `Last-Modified`, exact length.
+  How it may be shown is PI WEB's rule by the file's extension, shared with the workspace file
+  preview: inline under that type's Content Security Policy, or only as a download.
+- **Through the gateway** the route is relayed like a workspace file preview, with the range headers
+  passed on. The remote names the file in `x-pi-web-resource-name`, and the gateway applies the policy
+  of that name, never the remote's own headers; a name it cannot show is refused.
+- **Access** is a request's: `own` channels for the package's plugins, a session that is not open
+  answers `no-runtime` (503), an extension that does not answer in 20 s `timeout` (504).
+
+Transcript rows can use it too: a tool renderer and a message renderer are handed `session`, the
+session the row belongs to with its bus read as that plugin.
+
 ### Not in this step
 
-Reading another session's bus; a retained event; streaming or binary values; a server part's access
-to the bus (it has `operations`).
+Reading another session's bus; a retained event; streaming values on the session's stream (a file
+travels as a resource instead); a server part's access to the bus (it has `operations`).
 
 ## What changes for existing plugins
 
@@ -211,5 +243,5 @@ to the bus (it has `operations`).
 ## Not in this proposal
 
 - Extension-to-extension calls across sessions or machines.
-- Binary payloads or streams.
+- Binary payloads or streams on the session's stream (files travel as resources).
 - Persisting bus state in PI WEB.

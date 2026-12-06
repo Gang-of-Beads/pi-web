@@ -8,7 +8,11 @@
 
 import { isRecord } from "./unknownValues.js";
 
-export type BusChannelKind = "state" | "event" | "request";
+/**
+ * `resource` is a request whose answer names a file on the session's machine (`{ path }`); the page
+ * never sees the answer, it gets a URL the web process serves that file at, with byte ranges.
+ */
+export type BusChannelKind = "state" | "event" | "request" | "resource";
 export type BusChannelAccess = "own" | "public";
 
 export interface BusChannelDeclaration {
@@ -17,7 +21,7 @@ export interface BusChannelDeclaration {
   readonly access: BusChannelAccess;
 }
 
-const KINDS: Readonly<Record<BusChannelKind, true>> = { state: true, event: true, request: true };
+const KINDS: Readonly<Record<BusChannelKind, true>> = { state: true, event: true, request: true, resource: true };
 const ACCESS: Readonly<Record<BusChannelAccess, true>> = { own: true, public: true };
 
 function isKind(value: unknown): value is BusChannelKind {
@@ -54,7 +58,7 @@ function parseDeclaration(channel: string, value: unknown): BusChannelDeclaratio
   if (RESERVED_OWNERS.has(busChannelOwner(channel)) || reservedPiWebChannel(channel)) throw new Error(`piWeb.bus channel "${channel}" is under a reserved owner`);
   if (!isRecord(value)) throw new Error(`piWeb.bus channel "${channel}" needs { kind }`);
   const { kind, access } = value;
-  if (!isKind(kind)) throw new Error(`piWeb.bus channel "${channel}" needs kind: state, event or request`);
+  if (!isKind(kind)) throw new Error(`piWeb.bus channel "${channel}" needs kind: state, event, request or resource`);
   if (access !== undefined && !isAccess(access)) throw new Error(`piWeb.bus channel "${channel}" has an access that is neither own nor public`);
   return { channel, kind, access: access ?? "own" };
 }

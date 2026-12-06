@@ -670,7 +670,8 @@ The view carries `sessionId`, `messageId`, `tag`, `payload` (the extension's dat
 - `followingUserTexts`: the reader's later messages in the loaded transcript, oldest first, so a card can tell it was answered;
 - `followingRows`: the later custom rows (`tag`, `kind`, `payload`), so a card can tell what became of what it shows;
 - `insertIntoComposer(text)`: put text in the composer for the reader to edit and send;
-- `sendMessage(text)`: send text to the session as the reader, exactly as typing it would.
+- `sendMessage(text)`: send text to the session as the reader, exactly as typing it would;
+- `session`: the session the row belongs to, `{ id, cwd, path?, bus }`, with the [extension bus](#reading-the-sessions-extensions) read as this plugin; absent on older hosts.
 
 The host draws the card chrome around `render`'s output. An unclaimed type is drawn by the extension's own renderer or as Pi's default. One plugin claims a tag per machine; a second claim fails registration ("Message tag … is already rendered by …").
 
@@ -680,11 +681,11 @@ The host draws the card chrome around `render`'s output. An unclaimed type is dr
 interface ToolRendererContribution {
   id: string;
   toolName: string;
-  render: (view: { toolName: string; status: "running" | "success" | "error" | "interrupted"; args: unknown; details: unknown; resultText: string | undefined }) => TemplateResult | undefined;
+  render: (view: { toolName: string; status: "running" | "success" | "error" | "interrupted"; args: unknown; details: unknown; resultText: string | undefined; session?: PluginPanelSession }) => TemplateResult | undefined;
 }
 ```
 
-A tool renderer draws one tool's calls in the transcript, claiming the tool by the name the agent calls it. `details` is what the tool's last update or its result carried, so the drawing follows the call live; read it defensively. `interrupted` is a call the turn left unfinished. Return `undefined` for a call you cannot draw yet, and the host's tool card draws it; a `render` that throws does the same and is logged, so a tool row is never empty. One plugin claims a tool name per machine; a second claim fails registration. [pi-web-workflows](https://github.com/Gang-of-Beads/pi-web-workflows) draws the pi-dynamic-workflows `workflow` tool this way.
+A tool renderer draws one tool's calls in the transcript, claiming the tool by the name the agent calls it. `details` is what the tool's last update or its result carried, so the drawing follows the call live; read it defensively. `session` is the session the row belongs to, with its [extension bus](#reading-the-sessions-extensions) read as this plugin: a row can follow what its extension publishes, ask it, and load the files it names with `session.bus.resourceUrl`. It has no `runCommand` (a row draws, a page acts) and is absent on older hosts. `interrupted` is a call the turn left unfinished. Return `undefined` for a call you cannot draw yet, and the host's tool card draws it; a `render` that throws does the same and is logged, so a tool row is never empty. One plugin claims a tool name per machine; a second claim fails registration. [pi-web-workflows](https://github.com/Gang-of-Beads/pi-web-workflows) draws the pi-dynamic-workflows `workflow` tool this way.
 
 ### Code-fence renderers
 
@@ -825,7 +826,7 @@ The declaration and the checks are a contract the host keeps and shows, not a sa
 A page reads what the Pi extensions of the session on screen publish, and asks them, through `context.session.bus`. The extension's package declares each channel in its `package.json` and uses `pi.events`, which costs nothing in the terminal:
 
 ```json
-{ "piWeb": { "bus": { "deploy:runs": { "kind": "state" }, "deploy:done": { "kind": "event" }, "deploy:stop": { "kind": "request" } } } }
+{ "piWeb": { "bus": { "deploy:runs": { "kind": "state" }, "deploy:done": { "kind": "event" }, "deploy:stop": { "kind": "request" }, "deploy:log": { "kind": "resource" } } } }
 ```
 
 ```ts
@@ -845,6 +846,7 @@ await bus?.request("deploy:stop", { id });
 | `state` | emits the whole value on each change; PI WEB keeps the last one while the session is open | `state(channel)` answers `{ known: true, value }` or `{ known: false }`; `onState(channel, listener)` hears each change |
 | `event` | emits; nothing is kept | `on(channel, listener)` hears `(value, dropped)`; at most 20 a second are carried, and `dropped` counts the ones that were not since the last one that was; a burst with nothing after it is not reported |
 | `request` | answers `{ id, result }` or `{ id, error }` on `<channel>:response` to each `{ id, input }` on `<channel>:request` | `request(channel, input)` resolves with `result`, or rejects with an `Error` whose `code` says why |
+| `resource` | answers a request the same way, with `result: { path }`, an absolute path of a file on its machine | `resourceUrl(channel, input, { download? })` gives a URL to load the file from; see below |
 
 - A channel is `<owner>:<name>` in lower case. By default only the plugins declared in the same `package.json` may read or ask it; `"access": "public"` opens it to every plugin.
 - `{ known: false }` is not empty: nothing was published since the session was opened or its extensions were reloaded, the page's first read has not answered yet, the session is not open on its machine, the machine's PI WEB is older than the bus, or the channel is not this plugin's. The host draws the page again when a state changes, and `onState` hears it.
@@ -855,6 +857,30 @@ await bus?.request("deploy:stop", { id });
 - Access is a contract the host keeps, not a sandbox: a request names the plugin that asks.
 - Values are not stored: after a session-daemon restart the extension publishes again when its session starts.
 - `bus` is absent on a host older than this contract.
+
+#### Files an extension names
+
+A `resource` channel lets an extension serve a file without the page ever naming a path: the extension decides which file an input means and when, and PI WEB serves it the way it serves a workspace file.
+
+```ts
+// In the Pi extension: only what it chose to show, by an id it gave out
+pi.events.on("deploy:log:request", ({ id, input }) => {
+  const path = logs.get(input?.run);
+  pi.events.emit("deploy:log:response", path === undefined ? { id, error: "No such run" } : { id, result: { path } });
+});
+
+// In the page
+const url = bus?.resourceUrl?.("deploy:log", { run: "r1" });              // nothing is asked yet
+html`<video src=${url} preload="none" controls></video>`;               // asked when the browser loads it
+html`<a href=${bus?.resourceUrl?.("deploy:log", { run: "r1" }, { download: true })}>Download</a>`;
+```
+
+- Nothing is asked until the browser loads the URL, and every load asks again, so the file served is the extension's answer of now: a video that seeks asks once per range.
+- The file streams with byte ranges and `Last-Modified`; `Cache-Control: private, no-cache`. Put a version in the input when the file changes under one name.
+- What may be drawn is PI WEB's rule, by the file's extension, as for a workspace file preview: images, audio, video, PDF and sandboxed HTML inline, under the same Content Security Policy. Any other type answers 415 `{ code: "download-only" }` inline and is served only with `download`.
+- The input is JSON of at most 8 KiB, in the URL. Refusals answer with a status a loader can act on: 404 `not-declared` or a missing file, 403 `not-allowed`, 503 `no-runtime`, 504 `timeout`, 422 `extension-error` or not a regular file.
+- The URL names its session, so unlike `request` it keeps working once another session is on screen. Through the gateway a remote machine's file streams under the limits of a workspace file preview (512 MiB for audio and video, 10 MiB for other inline types, none for a download).
+- `resourceUrl` is absent on a host older than resource channels.
 
 ### Writing the draft and sending from a page
 

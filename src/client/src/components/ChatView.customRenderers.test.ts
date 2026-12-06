@@ -3,8 +3,9 @@
 import { html } from "lit";
 import { describe, expect, it, vi } from "vitest";
 import { ChatView } from "./ChatView";
-import type { ChatLine } from "./shared";
-import type { QualifiedMessageRendererContribution } from "../plugins/types";
+import type { ChatLine, ToolExecutionPart } from "./shared";
+import type { QualifiedMessageRendererContribution, QualifiedToolRendererContribution } from "../plugins/types";
+import type { PluginPanelSession } from "../../../shared/pluginApiTypes";
 
 function customLine(tag: string, payload: unknown = { question: "Ship it?" }): ChatLine {
   return { role: "assistant", parts: [{ type: "custom", tag, payload, kind: "message" }] };
@@ -103,5 +104,48 @@ describe("plugin message renderers in the transcript", () => {
     const body = view.shadowRoot?.querySelector(".poll-body");
 
     expect(body?.closest(".custom-card")).not.toBeNull();
+  });
+});
+
+describe("the session a transcript renderer is handed", () => {
+  const session = (pluginId: string): PluginPanelSession => ({ id: "session-1", cwd: "/repo", bus: { state: () => ({ known: false }), onState: () => () => undefined, on: () => () => undefined, request: () => Promise.resolve(pluginId), resourceUrl: (channel) => `${pluginId}:${channel}` } });
+
+  it("hands a message renderer the session's bus read as its package's plugin", async () => {
+    const render = vi.fn<QualifiedMessageRendererContribution["render"]>(() => html`<div class="poll-body">Ship it?</div>`);
+    const asked: string[] = [];
+    const view = new ChatView();
+    view.sessionId = "session-1";
+    view.messages = [customLine("poll")];
+    view.findMessageRenderer = () => renderer({ pluginId: "polls@remote", sourcePluginId: "polls", render });
+    view.rendererSession = (pluginId) => { asked.push(pluginId); return session(pluginId); };
+    document.body.append(view);
+    await view.updateComplete;
+
+    expect(asked).toContain("polls");
+    expect(render.mock.calls[0]?.[0].session?.bus?.resourceUrl?.("files:show")).toBe("polls:files:show");
+  });
+
+  it("hands a tool renderer the session, and nothing where the host offers none", () => {
+    const render = vi.fn<QualifiedToolRendererContribution["render"]>(() => html`<div class="shown">file</div>`);
+    const tool: QualifiedToolRendererContribution = { id: "files:show", pluginId: "files", localId: "show", toolName: "show_file", render };
+    const part: ToolExecutionPart = { type: "toolExecution", toolName: "show_file", summary: "clip.mp4", status: "success", args: { path: "clip.mp4" }, details: { id: "a1" } };
+    // Tool rows live in event groups that draw their bodies when opened; the row itself is what is under test.
+    const draw = (view: ChatView): unknown => {
+      const method: unknown = Reflect.get(view, "renderToolExecution");
+      if (typeof method !== "function") throw new Error("ChatView.renderToolExecution is not callable");
+      return Reflect.apply(method, view, [part, "row", 0]);
+    };
+
+    const bare = new ChatView();
+    bare.findToolRenderer = () => tool;
+    draw(bare);
+    expect(render.mock.calls.at(-1)?.[0].session).toBeUndefined();
+
+    const wired = new ChatView();
+    wired.findToolRenderer = () => tool;
+    wired.rendererSession = session;
+    draw(wired);
+    expect(render.mock.calls.at(-1)?.[0].session?.cwd).toBe("/repo");
+    expect(render.mock.calls.at(-1)?.[0].session?.bus?.resourceUrl?.("files:show", { id: "a1" })).toBe("files:files:show");
   });
 });

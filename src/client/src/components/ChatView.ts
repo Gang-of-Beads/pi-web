@@ -42,6 +42,7 @@ import { isSessionActive } from "../../../shared/activity";
 import type { ChatLine, ChatPart, MessageDelivery, ToolExecutionPart } from "./shared";
 import { attachmentZoomStyles, pageScrollerStyles, toolExecutionDisplayStatus, visibleViewportDialogBox } from "./shared";
 import { fixedContainingBox } from "../fixedContainingBox";
+import type { PluginPanelSession } from "../../../shared/pluginApiTypes";
 import type { FollowingCustomRow, QualifiedActivityNoteContribution, QualifiedMessageActionContribution, QualifiedMessageRendererContribution, QualifiedCodeFenceRendererContribution, QualifiedToolRendererContribution } from "../plugins/types";
 import { messageActionRole, renderPluginMessageActions } from "./pluginMessageActions";
 import { askPlugin, askPluginOr } from "../plugins/pluginContainment";
@@ -662,6 +663,8 @@ export class ChatView extends LitElement {
   @property({ attribute: false }) findCodeFenceRenderer?: (language: string) => QualifiedCodeFenceRendererContribution | undefined;
   /** The plugin that draws a tool's rows, by tool name; the host's tool card otherwise. */
   @property({ attribute: false }) findToolRenderer?: (toolName: string) => QualifiedToolRendererContribution | undefined;
+  /** The session on screen as a renderer of the plugin named sees it; absent on a host that offers none. */
+  @property({ attribute: false }) rendererSession?: (pluginId: string) => PluginPanelSession | undefined;
   /** Plugin buttons drawn beside Copy; see `MessageActionContribution`. */
   @property({ attribute: false }) messageActions: readonly QualifiedMessageActionContribution[] = [];
   /** A plugin button's run threw or rejected: the reader is told. */
@@ -2262,14 +2265,26 @@ export class ChatView extends LitElement {
     ></tool-execution-view>`;
     const renderer = this.findToolRenderer?.(part.toolName);
     if (renderer === undefined) return card;
+    const session = this.rendererSessionFor(renderer);
     const drawn = askPlugin(renderer, "render", "the host's card draws the row", () => renderer.render({
       toolName: part.toolName,
       status: toolExecutionDisplayStatus(part.status, streaming),
       args: part.args,
       details: part.details,
       resultText: part.resultText,
+      ...(session === undefined ? {} : { session }),
     }));
     return drawn === undefined ? card : html`<div class="part tool-claimed">${drawn}</div>`;
+  }
+
+  /** A renderer reads the bus as its package's plugin, the identity its channels are declared for. */
+  private rendererSessionFor(renderer: { readonly pluginId: string; readonly sourcePluginId?: string | undefined }): PluginPanelSession | undefined {
+    return this.rendererSession?.(renderer.sourcePluginId ?? renderer.pluginId);
+  }
+
+  private sessionField(renderer: { readonly pluginId: string; readonly sourcePluginId?: string | undefined }): { session?: PluginPanelSession } {
+    const session = this.rendererSessionFor(renderer);
+    return session === undefined ? {} : { session };
   }
 
   private renderCustomBody(renderer: QualifiedMessageRendererContribution, part: Extract<ChatPart, { type: "custom" }>) {
@@ -2287,6 +2302,7 @@ export class ChatView extends LitElement {
       followingRows: this.followingRows(part),
       kind: part.kind,
       ...(part.drawn === undefined ? {} : { drawn: part.drawn }),
+      ...this.sessionField(renderer),
     }), failed);
   }
 

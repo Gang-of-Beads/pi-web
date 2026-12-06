@@ -835,6 +835,15 @@ export interface PluginSessionBus {
   on(channel: string, listener: (value: unknown, dropped: number) => void): () => void;
   /** Resolves with the extension's answer; rejects with an `Error` whose `code` says why (`timeout`, `not-declared`, `not-allowed`, `no-runtime`, `too-large`, `not-json`, `extension-error`, `unreachable`, `session-changed`). */
   request(channel: string, input?: unknown): Promise<unknown>;
+  /**
+   * A browser-ready URL for the file this session's extension names on a `resource` channel for
+   * `input` (JSON, at most 8 KiB). Nothing is asked until the browser loads the URL: each load asks
+   * the extension again, then the file streams with byte ranges, so an `<img>`, a seeking `<video>`
+   * or a download use it directly. A type the browser may draw is served inline under PI WEB's
+   * sandbox; any other only with `download`. The URL names this session, so it keeps working after
+   * another session comes on screen. Absent on hosts older than resource channels.
+   */
+  readonly resourceUrl?: (channel: string, input?: unknown, options?: { readonly download?: boolean }) => string;
 }
 
 /** What `ComposerRuntimeContext.send` did. May gain members: treat an unknown value as not sent. */

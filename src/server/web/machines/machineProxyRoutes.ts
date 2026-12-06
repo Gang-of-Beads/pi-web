@@ -6,7 +6,9 @@ import type { MachineClient, MachineJsonResponse, MachineRequestOptions } from "
 import { DEFAULT_REMOTE_REQUEST_TIMEOUT_MS, RemoteMachineRequestError } from "../../../server-plugin-api.js";
 import {
   FEDERATED_HTTP_ROUTES,
+  BUS_RESOURCE_NAME_HEADER,
   FEDERATED_WEBSOCKET_ROUTES,
+  SESSION_BUS_RESOURCE_ROUTE_PATH,
   WORKSPACE_FILE_PREVIEW_ROUTE_PATH,
   WORKSPACE_FILE_STAGE_ROUTE_PATH,
   WORKSPACE_LISTING_ROUTE_PATH,
@@ -197,7 +199,7 @@ async function proxyHttpRequest(
     const gateCheck = await readRemoteGateRefusal(upstream, remainingResponseTimeout(startedAt, spec.timeoutMs), signal);
     if (gateCheck.refusal !== undefined) return await sendRemoteGateRefusal(reply, machineId, gateCheck.refusal);
     const relayed = gateCheck.body ?? upstream.body;
-    const relay = bodyRelay(spec, file, upstream.statusCode);
+    const relay = bodyRelay(spec, file, upstream.statusCode, upstream.headers);
     const responseBody = relayed === undefined || Buffer.isBuffer(relayed)
       ? relayed
       : relay.read === "whole"
@@ -214,8 +216,9 @@ async function proxyHttpRequest(
     }
     const filePolicy = file === undefined ? undefined : fileResponsePolicy(file, upstream.statusCode, upstream.headers);
     if (filePolicy === "refuse") {
+      if (responseBody !== undefined && !Buffer.isBuffer(responseBody)) destroyRemoteBody(responseBody);
       applyWorkspaceFilePreviewErrorResponsePolicy(reply);
-      return await reply.code(502).send({ error: "Remote machine sent a preview stage PI WEB cannot use", machineId, statusCode: 502 });
+      return await reply.code(502).send({ error: file?.kind === "resource" ? "Remote machine sent a resource PI WEB cannot show" : "Remote machine sent a preview stage PI WEB cannot use", machineId, statusCode: 502 });
     }
     reply.code(upstream.statusCode);
     applySafeHeaders(reply, upstream.headers);
@@ -436,12 +439,48 @@ function remoteApiPath(machineId: string, requestUrl: string): string {
  */
 type RemoteFileRelay =
   | { readonly kind: "preview"; readonly policy: WorkspaceFilePreviewResponsePolicy; readonly success: BodyRelay }
-  | { readonly kind: "stage" };
+  | { readonly kind: "stage" }
+  /** An extension's resource: which file it is, the remote says only by name, and the gateway shows it by that name's type. */
+  | { readonly kind: "resource"; readonly download: boolean };
 
 const FILE_RELAYS = new Map<string, (remotePath: string) => RemoteFileRelay>([
   [WORKSPACE_FILE_PREVIEW_ROUTE_PATH, previewRelay],
   [WORKSPACE_FILE_STAGE_ROUTE_PATH, () => ({ kind: "stage" })],
+  [SESSION_BUS_RESOURCE_ROUTE_PATH, resourceRelay],
 ]);
+
+function resourceRelay(remotePath: string): RemoteFileRelay {
+  const download = new URL(remotePath, "http://pi-web.local").searchParams.get("download");
+  return { kind: "resource", download: download === "1" || download === "true" };
+}
+
+/** The leaf name a remote's resource answer carries, or undefined when it carries none PI WEB can use. */
+function resourceName(headers: Record<string, string | string[] | undefined>): string | undefined {
+  const raw = firstHeaderValue(headers[BUS_RESOURCE_NAME_HEADER]);
+  if (raw === undefined || raw === "") return undefined;
+  let name: string;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    return undefined;
+  }
+  return name === "" || name.includes("/") || name.includes("\\") || name.includes("\0") ? undefined : name;
+}
+
+function resourcePolicy(file: Extract<RemoteFileRelay, { kind: "resource" }>, headers: Record<string, string | string[] | undefined>): WorkspaceFilePreviewResponsePolicy | "refuse" {
+  const name = resourceName(headers);
+  if (name === undefined) return "refuse";
+  try {
+    return workspaceFilePreviewResponsePolicy(name, { download: file.download });
+  } catch {
+    return "refuse";
+  }
+}
+
+function destroyRemoteBody(body: NodeJS.ReadableStream): void {
+  const destroy: unknown = Reflect.get(body, "destroy");
+  if (typeof destroy === "function") Reflect.apply(destroy, body, []);
+}
 
 function previewRelay(remotePath: string): RemoteFileRelay {
   const url = new URL(remotePath, "http://pi-web.local");
@@ -466,6 +505,7 @@ function fileResponsePolicy(file: RemoteFileRelay, statusCode: number, headers: 
   if (statusCode === 304) return undefined;
   if (!isSuccessfulStatus(statusCode)) return workspaceFilePreviewErrorResponsePolicy();
   if (file.kind === "preview") return file.policy;
+  if (file.kind === "resource") return resourcePolicy(file, headers);
   return workspaceFileStageResponsePolicy(firstHeaderValue(headers["content-type"])) ?? "refuse";
 }
 
@@ -477,8 +517,13 @@ function fileResponsePolicy(file: RemoteFileRelay, statusCode: number, headers: 
  */
 type BodyRelay = { readonly read: "whole"; readonly maxBytes: number } | { readonly read: "stream"; readonly maxBytes: number | undefined };
 
-function bodyRelay(spec: FederatedHttpRouteSpec, file: RemoteFileRelay | undefined, statusCode: number): BodyRelay {
+function bodyRelay(spec: FederatedHttpRouteSpec, file: RemoteFileRelay | undefined, statusCode: number, headers: Record<string, string | string[] | undefined>): BodyRelay {
   if (file?.kind === "preview" && isSuccessfulStatus(statusCode)) return file.success;
+  if (file?.kind === "resource" && isSuccessfulStatus(statusCode)) {
+    const name = resourceName(headers);
+    // A name PI WEB cannot show is refused below; nothing of its body is relayed.
+    return name === undefined ? { read: "stream", maxBytes: 0 } : previewBodyRelay(name, file.download);
+  }
   return spec.responseBodyLimit === undefined ? { read: "stream", maxBytes: undefined } : { read: "whole", maxBytes: spec.responseBodyLimit };
 }
 

@@ -100,6 +100,8 @@ export interface SessionRouteService {
   answerDialog(ref: SessionRouteRef, dialogId: string, value: ExtensionDialogAnswer): Promise<ExtensionDialogCloseResponse>;
   extensionBusSnapshot(ref: SessionRouteRef): ExtensionBusSnapshot | undefined;
   extensionBusRequest(ref: SessionRouteRef, channel: string, input: unknown, pluginId: string): Promise<BusRequestAnswer>;
+  /** Which file a `resource` channel names: `{ result: { path } }`, or why not. */
+  extensionBusResolveResource(ref: SessionRouteRef, channel: string, input: unknown, pluginId: string): Promise<BusRequestAnswer>;
   cancelDialog(ref: SessionRouteRef, dialogId: string): Promise<ExtensionDialogCloseResponse>;
   dismissWarning(ref: SessionRouteRef, dismissId: string): Promise<ClientSessionStatus>;
   availableModels(ref: SessionRouteRef): Promise<ClientSessionModel[]>;
