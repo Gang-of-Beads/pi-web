@@ -12,22 +12,24 @@ import { defaultApi, EmitSocket, oldSession, status, workspace, type AppState, t
 const user = { role: "user", content: "show me", timestamp: 1, entryId: "e1" };
 const preview = { role: "custom", source: "entry", customType: "file-preview", details: { files: [] }, entryId: "e2" };
 
-function opening(tails: MessagePage[]) {
+function opening(tails: MessagePage[], statusFails = false) {
   const asked = { tail: 0, status: 0 };
+  const calls: string[] = [];
   const api: typeof defaultApi = {
     ...defaultApi,
     transcriptTail: () => {
       const page = tails[Math.min(asked.tail, tails.length - 1)];
       asked.tail += 1;
+      calls.push("tail");
       if (page === undefined) throw new Error("no tail to answer");
       return Promise.resolve({ kind: "answered", value: { page, stream: { seq: 5, partial: null, epoch: "e1" } } });
     },
-    status: () => { asked.status += 1; return Promise.resolve({ ...status(oldSession.id), streamPosition: { seq: 5, epoch: "e1" } }); },
+    status: () => { asked.status += 1; calls.push("status"); if (statusFails) return Promise.reject(new Error("the runtime did not open")); return Promise.resolve({ ...status(oldSession.id), streamPosition: { seq: 5, epoch: "e1" } }); },
     thinkingLevels: () => Promise.resolve({ levels: [] }),
   };
   let state: AppState = { ...initialAppState(), selectedWorkspace: workspace, sessions: [oldSession] };
   const controller = new SessionController(() => state, (patch) => { state = { ...state, ...patch }; }, () => undefined, undefined, { api, socket: new EmitSocket() });
-  return { controller, asked, state: () => state };
+  return { controller, asked, calls, state: () => state };
 }
 
 const turns = async (count: number) => { for (let index = 0; index < count; index += 1) await new Promise((resolve) => { setTimeout(resolve, 0); }); };
@@ -39,7 +41,7 @@ describe("a tail read without the runtime", () => {
     await run.controller.selectSession(oldSession, { updateUrl: false });
     await turns(10);
 
-    expect(run.asked.tail).toBe(2);
+    expect(run.calls).toEqual(["tail", "status", "tail", "status"]);
     expect(roles(run.state())).toEqual(["user", "system"]);
   });
 
@@ -50,6 +52,14 @@ describe("a tail read without the runtime", () => {
 
     expect(run.asked.tail).toBe(2);
     expect(roles(run.state())).toEqual(["user"]);
+  });
+
+  it("is not read again when the status read failed, as the runtime did not open", async () => {
+    const run = opening([{ messages: [user], start: 0, total: 1, undrawn: true }], true);
+    await run.controller.selectSession(oldSession, { updateUrl: false });
+    await turns(10);
+
+    expect(run.asked.tail).toBe(1);
   });
 
   it("is not read again when the runtime drew it", async () => {

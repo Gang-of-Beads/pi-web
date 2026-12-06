@@ -199,7 +199,8 @@ async function proxyHttpRequest(
     const gateCheck = await readRemoteGateRefusal(upstream, remainingResponseTimeout(startedAt, spec.timeoutMs), signal);
     if (gateCheck.refusal !== undefined) return await sendRemoteGateRefusal(reply, machineId, gateCheck.refusal);
     const relayed = gateCheck.body ?? upstream.body;
-    const relay = bodyRelay(spec, file, upstream.statusCode, upstream.headers);
+    const shown = file?.kind === "resource" && isSuccessfulStatus(upstream.statusCode) ? resourceAnswer(file, upstream.headers) : file;
+    const relay = bodyRelay(spec, shown, upstream.statusCode);
     const responseBody = relayed === undefined || Buffer.isBuffer(relayed)
       ? relayed
       : relay.read === "whole"
@@ -214,7 +215,7 @@ async function proxyHttpRequest(
         detail: "The remote machine does not support workspace provider backend requests. Update and restart PI WEB on the remote machine.",
       });
     }
-    const filePolicy = file === undefined ? undefined : fileResponsePolicy(file, upstream.statusCode, upstream.headers);
+    const filePolicy = shown === undefined ? undefined : fileResponsePolicy(shown, upstream.statusCode, upstream.headers);
     if (filePolicy === "refuse") {
       if (responseBody !== undefined && !Buffer.isBuffer(responseBody)) destroyRemoteBody(responseBody);
       applyWorkspaceFilePreviewErrorResponsePolicy(reply);
@@ -441,7 +442,9 @@ type RemoteFileRelay =
   | { readonly kind: "preview"; readonly policy: WorkspaceFilePreviewResponsePolicy; readonly success: BodyRelay }
   | { readonly kind: "stage" }
   /** An extension's resource: which file it is, the remote says only by name, and the gateway shows it by that name's type. */
-  | { readonly kind: "resource"; readonly download: boolean };
+  | { readonly kind: "resource"; readonly download: boolean }
+  /** A resource answer whose name PI WEB cannot show: none of it is relayed. */
+  | { readonly kind: "refused" };
 
 const FILE_RELAYS = new Map<string, (remotePath: string) => RemoteFileRelay>([
   [WORKSPACE_FILE_PREVIEW_ROUTE_PATH, previewRelay],
@@ -472,14 +475,14 @@ function resourceName(headers: Record<string, string | string[] | undefined>): s
   return name === "" || name.includes("/") || name.includes("\\") || name.includes("\0") ? undefined : name;
 }
 
-/** A successful resource answer's headers and how its body is read, both from the one name it carries; `refuse` relays none of it. */
-function resourceAnswer(file: Extract<RemoteFileRelay, { kind: "resource" }>, headers: Record<string, string | string[] | undefined>): { readonly policy: WorkspaceFilePreviewResponsePolicy; readonly body: BodyRelay } | "refuse" {
+/** A successful resource answer relayed as a preview of the one name it carries, or refused when PI WEB cannot show that name. */
+function resourceAnswer(file: Extract<RemoteFileRelay, { kind: "resource" }>, headers: Record<string, string | string[] | undefined>): RemoteFileRelay {
   const name = resourceName(headers);
-  if (name === undefined) return "refuse";
+  if (name === undefined) return { kind: "refused" };
   try {
-    return { policy: workspaceFilePreviewResponsePolicy(name, { download: file.download }), body: previewBodyRelay(name, file.download) };
+    return { kind: "preview", policy: workspaceFilePreviewResponsePolicy(name, { download: file.download }), success: previewBodyRelay(name, file.download) };
   } catch {
-    return "refuse";
+    return { kind: "refused" };
   }
 }
 
@@ -512,10 +515,8 @@ function fileResponsePolicy(file: RemoteFileRelay, statusCode: number, headers: 
   if (statusCode === 304) return undefined;
   if (!isSuccessfulStatus(statusCode)) return workspaceFilePreviewErrorResponsePolicy();
   if (file.kind === "preview") return file.policy;
-  if (file.kind === "resource") {
-    const answer = resourceAnswer(file, headers);
-    return answer === "refuse" ? "refuse" : answer.policy;
-  }
+  // A successful resource answer is a preview or refused by now (`resourceAnswer`).
+  if (file.kind === "refused" || file.kind === "resource") return "refuse";
   return workspaceFileStageResponsePolicy(firstHeaderValue(headers["content-type"])) ?? "refuse";
 }
 
@@ -527,13 +528,9 @@ function fileResponsePolicy(file: RemoteFileRelay, statusCode: number, headers: 
  */
 type BodyRelay = { readonly read: "whole"; readonly maxBytes: number } | { readonly read: "stream"; readonly maxBytes: number | undefined };
 
-function bodyRelay(spec: FederatedHttpRouteSpec, file: RemoteFileRelay | undefined, statusCode: number, headers: Record<string, string | string[] | undefined>): BodyRelay {
+function bodyRelay(spec: FederatedHttpRouteSpec, file: RemoteFileRelay | undefined, statusCode: number): BodyRelay {
   if (file?.kind === "preview" && isSuccessfulStatus(statusCode)) return file.success;
-  if (file?.kind === "resource" && isSuccessfulStatus(statusCode)) {
-    const answer = resourceAnswer(file, headers);
-    // An answer refused below relays nothing of its body.
-    return answer === "refuse" ? { read: "stream", maxBytes: 0 } : answer.body;
-  }
+  if (file?.kind === "refused") return { read: "stream", maxBytes: 0 };
   return spec.responseBodyLimit === undefined ? { read: "stream", maxBytes: undefined } : { read: "whole", maxBytes: spec.responseBodyLimit };
 }
 
