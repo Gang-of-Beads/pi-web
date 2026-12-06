@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isAbsolute } from "node:path";
 import { createEventBus, type EventBus } from "@earendil-works/pi-coding-agent";
 import { parseDeclaredStates, SESSION_STATES_CHANNEL_PREFIX, type DeclaredSessionState } from "../../../shared/declaredSessionStates.js";
 import type { BusRequestAnswer, BusRequestErrorCode, ExtensionBusFrame, ExtensionBusSnapshot } from "../../../shared/extensionBusFrames.js";
@@ -164,8 +165,25 @@ export class SessionExtensionBus {
    * or `{ id, error }` on `<channel>:response` with that id is the answer, as pi-subagents does it.
    */
   request(channel: string, input: unknown, pluginId: string): Promise<BusRequestAnswer> {
+    return this.ask(channel, input, pluginId, "request");
+  }
+
+  /**
+   * Ask an extension which file a `resource` channel names for `input`, the way `request` asks: its
+   * answer is `{ path }`, an absolute path on this machine. Whether the file exists and what it is,
+   * the web process that serves it finds out; an answer of any other shape is the extension's error.
+   */
+  async resolveResource(channel: string, input: unknown, pluginId: string): Promise<BusRequestAnswer> {
+    const answer = await this.ask(channel, input, pluginId, "resource");
+    if ("error" in answer) return answer;
+    const path = isRecord(answer.result) ? answer.result["path"] : undefined;
+    if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) return refusedAnswer("extension-error", `What the extension answered on ${channel} is not { path } with an absolute path.`);
+    return { result: { path } };
+  }
+
+  private ask(channel: string, input: unknown, pluginId: string, kind: "request" | "resource"): Promise<BusRequestAnswer> {
     const declaration = this.declared.get(channel);
-    if (declaration?.kind !== "request") return Promise.resolve(refusedAnswer("not-declared", `No loaded extension declares ${channel} as a request channel.`));
+    if (declaration?.kind !== kind) return Promise.resolve(refusedAnswer("not-declared", `No loaded extension declares ${channel} as a ${kind} channel.`));
     if (declaration.access !== "public" && !declaration.ownPlugins.includes(pluginId)) return Promise.resolve(refusedAnswer("not-allowed", `${channel} is for its own package's plugins.`));
     const sent = carried(input ?? null);
     if ("refusal" in sent) return Promise.resolve(refusedAnswer(sent.refusal, `What was asked on ${channel} ${REFUSAL_WORDS[sent.refusal]}.`));
@@ -189,7 +207,7 @@ export class SessionExtensionBus {
 
   private observe(channel: string, data: unknown): void {
     const declaration = this.declared.get(channel);
-    if (declaration === undefined || declaration.kind === "request") return;
+    if (declaration === undefined || declaration.kind === "request" || declaration.kind === "resource") return;
     const value = carried(data);
     if ("refusal" in value) { this.refuse(channel, REFUSAL_WORDS[value.refusal]); return; }
     if (declaration.kind === "event") { this.carryEvent(declaration, value.json); return; }

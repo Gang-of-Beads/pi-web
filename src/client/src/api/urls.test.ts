@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { workspaceFilePreviewPath, workspaceFilePreviewUrl } from "./urls";
+import { busResourcePath, workspaceFilePreviewPath, workspaceFilePreviewUrl } from "./urls";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -32,5 +32,13 @@ describe("workspace file preview URLs", () => {
     });
 
     expect(url).toBe("https://pi.example.test/nested/pi-web/api/machines/remote%20%2F%3F/projects/project%20%2F%3F/workspaces/workspace%20%2F%3F/file/preview?path=docs%2Freport+%231.html&download=1");
+  });
+});
+
+describe("extension resource URLs", () => {
+  it("carries the session, the channel, the plugin and the input as JSON, each encoded once", () => {
+    expect(busResourcePath({ id: "s /1", cwd: "/repo a" }, "files:show", { id: "a&1" }, "files", "remote /m", { download: true }))
+      .toBe("api/machines/remote%20%2Fm/sessions/s%20%2F1/bus/resource?cwd=%2Frepo+a&channel=files%3Ashow&pluginId=files&input=%7B%22id%22%3A%22a%261%22%7D&download=1");
+    expect(busResourcePath({ id: "s1", cwd: "/repo" }, "files:show", undefined, "files", "local")).toBe("api/machines/local/sessions/s1/bus/resource?cwd=%2Frepo&channel=files%3Ashow&pluginId=files");
   });
 });

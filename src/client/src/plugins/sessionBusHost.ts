@@ -18,6 +18,8 @@ export interface SessionBusHostDependencies {
    */
   read(scope: SessionBusScope): Promise<ExtensionBusSnapshot | undefined>;
   ask(scope: SessionBusScope, channel: string, input: unknown, pluginId: string): Promise<BusRequestAnswer>;
+  /** Where the file a `resource` channel names is loaded from; absent where the host serves none. */
+  readonly resourceUrl?: (scope: SessionBusScope, channel: string, input: unknown, pluginId: string, options?: { readonly download?: boolean }) => string;
   /** A state a page may be drawing changed. */
   changed(): void;
 }
@@ -94,6 +96,7 @@ export class SessionBusHost {
       this.listeners.add(listener);
       return () => { this.listeners.delete(listener); };
     };
+    const resourceUrl = this.deps.resourceUrl;
     return {
       state: (channel) => (onScreen() ? this.stateOf(channel, pluginId) : UNKNOWN),
       onState: (channel, listener) => listen(channel, { state: listener }),
@@ -106,6 +109,8 @@ export class SessionBusHost {
         if ("error" in answer) throw new SessionBusRequestError(answer.error.code, answer.error.message);
         return answer.result;
       },
+      // The URL names its session, so unlike a request it stays usable once another session is on screen.
+      ...(resourceUrl === undefined ? {} : { resourceUrl: (channel: string, input?: unknown, options?: { readonly download?: boolean }) => resourceUrl(scope, channel, input, pluginId, options) }),
     };
   }
 

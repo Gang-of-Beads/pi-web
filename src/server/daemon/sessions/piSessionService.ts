@@ -2245,6 +2245,13 @@ export class PiSessionService implements SessionRouteService {
     return bus.request(channel, input, pluginId);
   }
 
+  /** Which file a `resource` channel names, for the web process to serve; asked like a request. */
+  extensionBusResolveResource(ref: PiSessionRef, channel: string, input: unknown, pluginId: string): Promise<BusRequestAnswer> {
+    const bus = this.openExtensionBus(ref);
+    if (bus === undefined) return Promise.resolve({ error: { code: "no-runtime", message: "The session is not open on its machine, so its extensions cannot be asked." } });
+    return bus.resolveResource(channel, input, pluginId);
+  }
+
   async answerDialog(ref: PiSessionRef, dialogId: string, value: ExtensionDialogAnswer): Promise<ExtensionDialogCloseResponse> {
     await this.assertWritable(ref);
     const session = await this.sessionForStatusOrDialogClose(ref);
@@ -8278,7 +8285,7 @@ function transcriptPage(entries: readonly unknown[], page?: { before?: number; l
     const message = withDeferredUserImages(sent, entryId);
     return withEntryId(drawing === undefined ? message : withDisplayText(withToolDrawing(withDrawing(message, drawing, entryId), drawing, argsByCall), drawing.renderers), entryId);
   });
-  return { ...paged, messages, head: transcriptHead(rows) };
+  return { ...paged, messages, head: transcriptHead(rows), ...(drawing === undefined ? { undrawn: true as const } : {}) };
 }
 
 /** A live message with its transformed markdown, as the same message read from history carries it. */

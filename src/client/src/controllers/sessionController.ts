@@ -412,6 +412,8 @@ export class SessionController {
   private selectionSeq = 0;
   /** The selection whose opening transcript read has not landed yet, and how it lands (`openingRead`, `resyncLanding`). */
   private openingReadOwed: { readonly seq: number; readonly read: TailRead } | undefined;
+  /** The selection whose undrawn tail was read again once its runtime opened (`readDrawnTranscript`). */
+  private drawnReadSeq: number | undefined;
   /**
    * The open session (machine-scoped) whose opening read has landed. Selecting it again, as a retry
    * after a failed status read does, is not an opening: its next tail read is a resync, which keeps
@@ -2869,9 +2871,24 @@ export class SessionController {
         this.openedSessionKey = key;
       }
       this.readiness.settle(selectionScope(target), "transcript", "answered");
-      this.settleStatusRead(target, await statusRead, framesAtRequest);
+      const status = await statusRead;
+      this.settleStatusRead(target, status, framesAtRequest);
       if (this.isCurrentRefreshTarget(target) && this.gapRepair?.holding !== true) this.syncTranscript({ type: "checked", key });
+      if (page.undrawn === true && status.kind === "answered") this.readDrawnTranscript(target, key);
     });
+  }
+
+  /**
+   * The tail was read from the file without the runtime, so its extensions drew nothing; the status
+   * read has opened the runtime since. Read once more, from scratch, so the custom entries they show
+   * and the rows they draw appear without the reader reloading (pi-insertion-points.md, slice 1).
+   * Once per selection: a runtime that still is not up by then is not waited on.
+   */
+  private readDrawnTranscript(target: SelectedSessionRefreshTarget, key: string): void {
+    if (!this.isCurrentRefreshTarget(target) || this.drawnReadSeq === target.selectionSeq) return;
+    this.drawnReadSeq = target.selectionSeq;
+    this.transcripts.discard(key);
+    void this.refreshSelectedSession(target.session.id);
   }
 
   /**

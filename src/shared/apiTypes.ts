@@ -1757,6 +1757,11 @@ export interface MessagePage {
   total: number;
   /** Where the transcript stood when this page was read (docs/design/sync-convergence.md). */
   head?: TranscriptHead;
+  /**
+   * Read without the session's runtime (D5): no extension drew it, so custom entries an
+   * extension shows are missing and extension rows show the default. Read again once it runs.
+   */
+  undrawn?: true;
 }
 
 /**

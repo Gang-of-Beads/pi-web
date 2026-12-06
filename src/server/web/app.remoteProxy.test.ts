@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { describe, expect, it, vi, type MockedFunction } from "vitest";
 import { RemoteMachineRequestError, type MachineClient } from "../../server-plugin-api.js";
-import { PI_PACKAGE_MUTATION_PROXY_TIMEOUT_MS, PLUGIN_BACKEND_FEDERATION_TIMEOUT_MS, SESSION_TREE_FORK_PROXY_TIMEOUT_MS, SESSION_TREE_NAVIGATION_PROXY_TIMEOUT_MS, WORKSPACE_REMOVAL_FEDERATION_TIMEOUT_MS } from "../../shared/federatedRoutes.js";
+import { BUS_RESOURCE_NAME_HEADER, PI_PACKAGE_MUTATION_PROXY_TIMEOUT_MS, PLUGIN_BACKEND_FEDERATION_TIMEOUT_MS, SESSION_TREE_FORK_PROXY_TIMEOUT_MS, SESSION_TREE_NAVIGATION_PROXY_TIMEOUT_MS, WORKSPACE_REMOVAL_FEDERATION_TIMEOUT_MS } from "../../shared/federatedRoutes.js";
 import { PLUGIN_BACKEND_RESPONSE_BODY_MAX_BYTES } from "../../shared/pluginBackendProtocol.js";
 import { MAX_INLINE_PREVIEW_BYTES } from "../../shared/workspaceFiles.js";
 import { appTestContext, fakeRemoteClient, registerAppTestHooks } from "./app.testSupport.js";
@@ -464,6 +464,65 @@ describe("buildApp remote machine proxy routes", () => {
     // Attachment downloads keep the local no-size-cap contract.
     expect(downloadResponse.statusCode).toBe(200);
     expect(downloadResponse.rawPayload.byteLength).toBe(oversizedChunks * chunk.byteLength);
+  });
+
+  it("shows a remote extension's resource under the policy of the name it carries, never the remote's own headers", async () => {
+    const addResponse = await appTestContext.app.inject({ method: "POST", url: "/api/machines", payload: { name: "Remote", baseUrl: "https://remote.example.test/" } });
+    const remote = addResponse.json<{ id: string }>();
+    const body = "0123";
+    const request = vi.fn<MachineClient["request"]>(() => Promise.resolve({
+      statusCode: 206,
+      headers: {
+        "content-type": "text/html",
+        "content-security-policy": "default-src *",
+        "content-range": "bytes 0-3/10",
+        "accept-ranges": "bytes",
+        [BUS_RESOURCE_NAME_HEADER]: encodeURIComponent("my clip.mp4"),
+      },
+      body: Readable.from([body]),
+    }));
+    appTestContext.remoteClient = fakeRemoteClient({ request });
+    const query = new URLSearchParams({ cwd: "/repo", channel: "files:show", pluginId: "files", input: JSON.stringify({ id: "a1" }) }).toString();
+
+    const response = await appTestContext.app.inject({ method: "GET", url: `/api/machines/${remote.id}/sessions/s1/bus/resource?${query}`, headers: { range: "bytes=0-3" } });
+    const policy = workspaceFilePreviewResponsePolicy("my clip.mp4");
+
+    expect(response.statusCode).toBe(206);
+    expect(response.headers["content-type"]).toBe(policy.contentType);
+    expect(response.headers["content-security-policy"]).toBe(policy.contentSecurityPolicy);
+    expect(response.headers["content-range"]).toBe("bytes 0-3/10");
+    expect(response.body).toBe(body);
+    expect(proxiedCall(request, 0).arguments).toEqual(["GET", `/api/sessions/s1/bus/resource?${query}`, undefined]);
+    expect(request.mock.calls[0]?.[3]?.headers).toMatchObject({ range: "bytes=0-3" });
+  });
+
+  it("refuses a remote resource answer whose name is missing or not a type the browser may draw inline", async () => {
+    const addResponse = await appTestContext.app.inject({ method: "POST", url: "/api/machines", payload: { name: "Remote", baseUrl: "https://remote.example.test/" } });
+    const remote = addResponse.json<{ id: string }>();
+    let name: string | undefined;
+    const request = vi.fn<MachineClient["request"]>(() => Promise.resolve({
+      statusCode: 200,
+      headers: { "content-type": "image/png", ...(name === undefined ? {} : { [BUS_RESOURCE_NAME_HEADER]: name }) },
+      body: Readable.from(["bytes"]),
+    }));
+    appTestContext.remoteClient = fakeRemoteClient({ request });
+    const resource = (download: boolean): string => `/api/machines/${remote.id}/sessions/s1/bus/resource?cwd=%2Frepo&channel=files%3Ashow&pluginId=files${download ? "&download=1" : ""}`;
+
+    for (const candidate of [undefined, "run.sh", "..%2Fetc%2Fpasswd", "..%2F..%2Fx.png", "x%5C..%5Cy.png"]) {
+      name = candidate;
+      const response = await appTestContext.app.inject({ method: "GET", url: resource(false) });
+      expect(response.statusCode).toBe(502);
+      expect(response.headers["x-content-type-options"]).toBe("nosniff");
+      expect(response.body).not.toBe("bytes");
+      expect(response.headers["content-type"]).not.toBe("image/png");
+    }
+
+    name = "run.sh";
+    const download = await appTestContext.app.inject({ method: "GET", url: resource(true) });
+    expect(download.statusCode).toBe(200);
+    expect(download.headers["content-type"]).toBe("application/octet-stream");
+    expect(download.headers["content-disposition"]).toBe(workspaceFilePreviewResponsePolicy("run.sh", { download: true }).contentDisposition);
+    expect(download.body).toBe("bytes");
   });
 
   it("releases the remote preview connection when the client disconnects", async () => {

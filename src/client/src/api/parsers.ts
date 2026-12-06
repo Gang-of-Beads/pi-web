@@ -71,7 +71,7 @@ function arrayOfString(value: unknown, key: string): string[] {
 
 export function parseMessagePage(value: unknown): MessagePage {
   const record = requireRecord(value);
-  return { messages: parseUnknownArray(record["messages"]), start: requireNumber(record, "start"), total: requireNumber(record, "total") };
+  return { messages: parseUnknownArray(record["messages"]), start: requireNumber(record, "start"), total: requireNumber(record, "total"), ...(record["undrawn"] === true ? { undrawn: true as const } : {}) };
 }
 
 export function parseMachinesResponse(value: unknown): Machine[] {

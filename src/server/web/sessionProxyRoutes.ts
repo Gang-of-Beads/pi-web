@@ -7,6 +7,7 @@ import {
 import { boundDaemonRequest, SESSION_PROXY_DEADLINE_MS } from "./boundedDaemonRequest.js";
 import { daemonTransport } from "../shared/transportFailure.js";
 import { bridgeSockets } from "./webSocketBridge.js";
+import { registerBusResourceRoutes } from "./busResourceRoutes.js";
 
 interface DaemonAnswer { statusCode: number; headers: Record<string, string>; body: string }
 
@@ -104,6 +105,7 @@ export function registerSessionProxyRoutes(app: FastifyInstance, daemon: Session
       }
     });
   }
+  registerBusResourceRoutes(app, daemon, prefix);
   app.all(`${prefix}/sessions/*`, (request, reply) => proxy(request, reply));
 }
 

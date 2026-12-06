@@ -58,6 +58,18 @@ export function workspaceFileStageUrl(projectId: string, workspaceId: string, pa
   return resolveAppUrl(workspaceFileStagePath(projectId, workspaceId, path, stage, version, machineId));
 }
 
+/** Where the file a session's extension names on a `resource` channel is loaded from. */
+export function busResourcePath(session: SessionRef, channel: string, input: unknown, pluginId: string, machineId: string, options?: { download?: boolean }): string {
+  const params = new URLSearchParams({ cwd: session.cwd, channel, pluginId });
+  if (input !== undefined) params.set("input", JSON.stringify(input));
+  if (options?.download === true) params.set("download", "1");
+  return `api/machines/${encodeURIComponent(machineId)}/sessions/${encodeURIComponent(session.id)}/bus/resource?${params.toString()}`;
+}
+
+export function busResourceUrl(session: SessionRef, channel: string, input: unknown, pluginId: string, machineId: string, options?: { download?: boolean }): string {
+  return resolveAppUrl(busResourcePath(session, channel, input, pluginId, machineId, options));
+}
+
 /** Where a deferred image's bytes are fetched: a tool result's under its call, one the reader sent under its session entry. */
 export function deferredImagePath(session: SessionLookup, ref: DeferredImageRef, machineId = "local"): string {
   const params = new URLSearchParams();

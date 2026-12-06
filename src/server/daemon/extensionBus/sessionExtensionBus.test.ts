@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { busDeclarationsOf } from "./busDeclarations.js";
+import { isRecord } from "../../../shared/unknownValues.js";
 import { SessionExtensionBus } from "./sessionExtensionBus.js";
 
 const STATES = "piweb:states:probe";
@@ -66,6 +67,55 @@ describe("a session's extension bus", () => {
     bus.bus.emit(STATES, running);
     bus.declare(new Map());
     expect({ states: bus.declaredStates(), changes: seen.changes }).toEqual({ states: [], changes: 2 });
+  });
+});
+
+describe("asking a session's extension which file a resource channel names", () => {
+  /** An extension that answers `files:show` with what `answer` makes of the input. */
+  function answering(answer: (input: unknown) => unknown, kind: "resource" | "request" = "resource") {
+    const bus = new SessionExtensionBus();
+    bus.declare(new Map([["files:show", { channel: "files:show", kind, access: "own" as const, ownPlugins: ["files"] }]]));
+    bus.bus.on("files:show:request", (data) => {
+      if (!isRecord(data)) return;
+      bus.bus.emit("files:show:response", { id: data["id"], result: answer(data["input"]) });
+    });
+    return bus;
+  }
+
+  it("answers the absolute path the extension names for the input", async () => {
+    const bus = answering((input) => ({ path: `/tmp/out/${isRecord(input) && typeof input["id"] === "string" ? input["id"] : "none"}.mp4`, extra: "dropped" }));
+    await expect(bus.resolveResource("files:show", { id: "clip" }, "files")).resolves.toEqual({ result: { path: "/tmp/out/clip.mp4" } });
+  });
+
+  it("calls any other answer the extension's error, so the web process never opens a relative path", async () => {
+    for (const result of [{ path: "out/clip.mp4" }, { path: "" }, "/tmp/clip.mp4", { path: "/tmp/a\0b" }, null]) {
+      const answer = await answering(() => result).resolveResource("files:show", {}, "files");
+      expect(answer).toMatchObject({ error: { code: "extension-error" } });
+    }
+  });
+
+  it("asks only a channel declared as a resource, and a request channel only as a request", async () => {
+    const asRequest = answering(() => ({ path: "/tmp/x.png" }), "request");
+    await expect(asRequest.resolveResource("files:show", {}, "files")).resolves.toMatchObject({ error: { code: "not-declared" } });
+    await expect(asRequest.request("files:show", {}, "files")).resolves.toEqual({ result: { path: "/tmp/x.png" } });
+    const asResource = answering(() => ({ path: "/tmp/x.png" }));
+    await expect(asResource.request("files:show", {}, "files")).resolves.toMatchObject({ error: { code: "not-declared" } });
+  });
+
+  it("keeps an own channel for its package's plugins", async () => {
+    const bus = new SessionExtensionBus();
+    bus.declare(new Map([["files:show", { channel: "files:show", kind: "resource" as const, access: "own" as const, ownPlugins: ["files"] }]]));
+    await expect(bus.resolveResource("files:show", {}, "someone-else")).resolves.toMatchObject({ error: { code: "not-allowed" } });
+  });
+
+  it("carries nothing on the page's stream for what a resource channel's extension emits", () => {
+    const frames: unknown[] = [];
+    const bus = new SessionExtensionBus();
+    bus.watch(() => undefined, () => undefined, (frame) => { frames.push(frame); });
+    bus.declare(new Map([["files:show", { channel: "files:show", kind: "resource" as const, access: "own" as const, ownPlugins: [] }]]));
+    bus.bus.emit("files:show", { path: "/etc/passwd" });
+    expect(frames).toEqual([{ kind: "reset" }]);
+    expect(bus.snapshot().states).toEqual([]);
   });
 });
 

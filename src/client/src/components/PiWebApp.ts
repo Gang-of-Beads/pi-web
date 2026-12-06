@@ -65,7 +65,7 @@ import { placeSessionId, targetInScope, targetUnanswered, type ScopedSessionTarg
 import { sessionTargetView, type SessionTargetNames } from "../sessionTargetView";
 import { recoverPromptFromLine, sentPromptOf, type SentPrompt } from "../resendMessage";
 import { sentImageAttachments } from "../sentImages";
-import { deferredImagePath } from "../api/urls";
+import { busResourceUrl, deferredImagePath } from "../api/urls";
 import { keyboardInset, visualViewportOffsetLeft, visualViewportOffsetTop } from "../appShell/keyboardInset";
 import { fixedContainingBox } from "../fixedContainingBox";
 import { setAccessGateOn } from "../accessGate";
@@ -856,6 +856,7 @@ export class PiWebApp extends LitElement {
     },
     read: (scope) => sessionsApi.extensionBus({ id: scope.sessionId, cwd: scope.cwd }, scope.machineId).catch((error: unknown) => { if (error instanceof HttpError && error.status === 404) return undefined; throw error; }),
     ask: (scope, channel, input, pluginId) => sessionsApi.extensionBusRequest({ id: scope.sessionId, cwd: scope.cwd }, channel, input, pluginId, scope.machineId),
+    resourceUrl: (scope, channel, input, pluginId, options) => busResourceUrl({ id: scope.sessionId, cwd: scope.cwd }, channel, input, pluginId, scope.machineId, { download: options?.download === true }),
     changed: () => { this.requestUpdate(); },
   });
   /**
@@ -5527,12 +5528,29 @@ export class PiWebApp extends LitElement {
     if (session === undefined || sessionLocationVerdict(session.cwd, workspace.path) !== "described") return undefined;
     const declared = binding.sessionCommands;
     return {
+      ...this.pluginSessionOf(session, machineId, binding.sourcePluginId),
+      ...(declared === undefined ? {} : { runCommand: (request) => this.sessions.runPluginCommand(machineId, declared, request) }),
+    };
+  }
+
+  /** What every plugin is told of a session: who it is, and its bus as `pluginId` holds it. */
+  private pluginSessionOf(session: SessionInfo, machineId: string, pluginId: string): PluginPanelSession {
+    return {
       id: session.id,
       cwd: session.cwd,
       ...(session.path === "" ? {} : { path: session.path }),
-      ...(declared === undefined ? {} : { runCommand: (request) => this.sessions.runPluginCommand(machineId, declared, request) }),
-      bus: this.sessionBus.handle({ machineId, sessionId: session.id, cwd: session.cwd }, binding.sourcePluginId),
+      bus: this.sessionBus.handle({ machineId, sessionId: session.id, cwd: session.cwd }, pluginId),
     };
+  }
+
+  /**
+   * The session on screen as a transcript renderer sees it: what it draws belongs to that session, so
+   * it reads that session's bus as the plugin it is (r-bus-resource). No `runCommand`: a row draws,
+   * a page acts.
+   */
+  private rendererSession(pluginId: string): PluginPanelSession | undefined {
+    const session = this.state.selectedSession;
+    return session === undefined ? undefined : this.pluginSessionOf(session, selectedMachineId(this.state), pluginId);
   }
 
   /** The draft and Send of the session on screen for any page, bound to that session; none with no session open or an archived one, which has no composer. */
@@ -6864,7 +6882,7 @@ export class PiWebApp extends LitElement {
         .onDialogKey=${this.handleDialogKey}
         .onDialogLine=${this.handleDialogLine}
         .onDialogWidth=${this.handleDialogWidth}
-        .pendingDialogs=${state.pendingDialogs} .commandLedger=${commandsForSession(state.commandLedger, machineSessionKey(selectedMachineId(state), session.id))} .onAnswerDialog=${this.handleAnswerDialog} .onCancelDialog=${this.handleCancelDialog} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${this.handleClearServerQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${this.handleTakeBack} .onLoadMore=${() => this.withChatPrependTransition(() => this.sessions.loadEarlierMessages())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${this.handleRendererSend} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
+        .pendingDialogs=${state.pendingDialogs} .commandLedger=${commandsForSession(state.commandLedger, machineSessionKey(selectedMachineId(state), session.id))} .onAnswerDialog=${this.handleAnswerDialog} .onCancelDialog=${this.handleCancelDialog} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${this.handleClearServerQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${this.handleTakeBack} .onLoadMore=${() => this.withChatPrependTransition(() => this.sessions.loadEarlierMessages())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${this.handleRendererSend} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string) => this.rendererSession(pluginId)} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
     `;
   }
 

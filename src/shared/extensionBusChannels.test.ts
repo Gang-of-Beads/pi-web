@@ -21,7 +21,7 @@ describe("the bus channels a package declares", () => {
     expect([reason({ error: { kind: "event" } }), reason({ "pi:x": { kind: "event" } }), reason({ "a:b": { kind: "stream" } }), reason({ "a:b": { kind: "state", access: "all" } }), reason([])]).toEqual([
       'piWeb.bus channel "error" is not <owner>:<name> in lower case',
       'piWeb.bus channel "pi:x" is under a reserved owner',
-      'piWeb.bus channel "a:b" needs kind: state, event or request',
+      'piWeb.bus channel "a:b" needs kind: state, event, request or resource',
       'piWeb.bus channel "a:b" has an access that is neither own nor public',
       "piWeb.bus must be an object of channel names",
     ]);

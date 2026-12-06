@@ -17,6 +17,16 @@ export const SESSION_TREE_NAVIGATION_PROXY_TIMEOUT_MS = 5 * 60_000;
 export const SESSION_TREE_FORK_PROXY_TIMEOUT_MS = 5 * 60_000;
 /** Above the 20 s the session daemon waits for an extension's answer, so its own `timeout` arrives instead of the gateway's. */
 export const EXTENSION_BUS_REQUEST_PROXY_TIMEOUT_MS = 25_000;
+/**
+ * The file a session's extension names on a `resource` channel. The gateway relays it as it relays a
+ * workspace file preview: byte ranges through, streamed under the limit for its type, headers its own.
+ */
+export const SESSION_BUS_RESOURCE_ROUTE_PATH = "/sessions/:sessionId/bus/resource";
+/**
+ * The leaf name of the file a resource answer serves, percent-encoded. A remote machine's answer is
+ * shown under the policy the gateway derives from this name, never under the remote's own headers.
+ */
+export const BUS_RESOURCE_NAME_HEADER = "x-pi-web-resource-name";
 export const WORKSPACE_FILE_PREVIEW_ROUTE_PATH = "/projects/:projectId/workspaces/:workspaceId/file/preview";
 export const WORKSPACE_FILE_STAGE_ROUTE_PATH = "/projects/:projectId/workspaces/:workspaceId/file/stage";
 /** A preview stage is a thumbnail, a cover or a small JSON of facts; a remote's longer answer is refused. */
@@ -182,6 +192,7 @@ export const FEDERATED_HTTP_ROUTES = [
   { method: "POST", path: "/sessions/:sessionId/commands/run" },
   { method: "GET", path: "/sessions/:sessionId/bus" },
   { method: "POST", path: "/sessions/:sessionId/bus/request", timeoutMs: EXTENSION_BUS_REQUEST_PROXY_TIMEOUT_MS },
+  { method: "GET", path: SESSION_BUS_RESOURCE_ROUTE_PATH, timeoutMs: EXTENSION_BUS_REQUEST_PROXY_TIMEOUT_MS, propagateCancellation: true },
   { method: "POST", path: "/sessions/:sessionId/commands/respond" },
   { method: "POST", path: "/sessions/:sessionId/extension-shortcuts/run" },
   { method: "POST", path: "/sessions/:sessionId/extension-completions" },
