@@ -5211,7 +5211,7 @@ export class PiWebApp extends LitElement {
   }
 
   private async startSessionInProject(project: Project): Promise<void> {
-    if (this.state.selectedProject?.id !== project.id) await this.workspaces.selectProject(project);
+    if (this.state.selectedProject?.id !== project.id) await this.workspaces.selectProject(project, { preferredSession: false });
     if (this.state.selectedProject?.id !== project.id || this.state.selectedWorkspace === undefined) return;
     await this.startSessionAndOpenChat();
   }

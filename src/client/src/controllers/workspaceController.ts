@@ -175,12 +175,12 @@ export class WorkspaceController {
     const workspaces = view?.data;
     if (workspaces === undefined || !stillChosen()) return false;
     const workspace = selectPreferredWorkspace(workspaces, { targetWorkspaceId: target?.workspaceId, latestWorkspaceId: this.workspaceSelection.latestWorkspaceId(machineProjectKey(machineId, project.id)) });
-    if (workspace) await this.selectWorkspace(workspace, { sessionId: target?.sessionId, updateUrl: target?.updateUrl });
+    if (workspace) await this.selectWorkspace(workspace, { sessionId: target?.sessionId, updateUrl: target?.updateUrl, preferredSession: target?.preferredSession });
     else if (target?.updateUrl !== false) this.updateUrl();
     return true;
   }
 
-  async selectWorkspace(workspace: Workspace, target?: { sessionId?: string | undefined; updateUrl?: boolean | undefined }) {
+  async selectWorkspace(workspace: Workspace, target?: Pick<RouteTarget, "sessionId" | "updateUrl" | "preferredSession">) {
     const machineId = selectedMachineId(this.getState());
     this.workspaceSelection.rememberWorkspace({ ...workspace, projectId: machineProjectKey(machineId, workspace.projectId) });
     this.sessions.clearActiveSession();
@@ -203,7 +203,7 @@ export class WorkspaceController {
         await this.settleNamed[step]({ named, workspace, sessions, updateUrl: target?.updateUrl });
         return;
       }
-      const session = this.opensPreferredSession() ? this.sessions.preferredSession(workspace.path, sessions) : undefined;
+      const session = target?.preferredSession !== false && this.opensPreferredSession() ? this.sessions.preferredSession(workspace.path, sessions) : undefined;
       if (session) await this.sessions.selectSession(session, { updateUrl: target?.updateUrl });
       else if (target?.updateUrl !== false) this.updateUrl();
     } catch (error) {
