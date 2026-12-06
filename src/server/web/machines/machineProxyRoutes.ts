@@ -507,15 +507,13 @@ function previewBodyRelay(path: string, download: boolean): BodyRelay {
 
 /**
  * The gateway's headers for a file answer: a preview's by the path asked for, a stage's by its type
- * (`refuse` for a type no stage has), a bus resource's by the leaf name the remote carries in
- * `BUS_RESOURCE_NAME_HEADER` (`refuse` when it carries none usable), and a failure's as JSON. A 304
- * carries no body to label.
+ * (`refuse` for a type no stage has), `refuse` for a refused answer or a resource answer `resourceAnswer`
+ * has not turned into a preview, and a failure's as JSON. A 304 carries no body to label.
  */
 function fileResponsePolicy(file: RemoteFileRelay, statusCode: number, headers: Record<string, string | string[] | undefined>): WorkspaceFilePreviewResponsePolicy | "refuse" | undefined {
   if (statusCode === 304) return undefined;
   if (!isSuccessfulStatus(statusCode)) return workspaceFilePreviewErrorResponsePolicy();
   if (file.kind === "preview") return file.policy;
-  // A successful resource answer is a preview or refused by now (`resourceAnswer`).
   if (file.kind === "refused" || file.kind === "resource") return "refuse";
   return workspaceFileStageResponsePolicy(firstHeaderValue(headers["content-type"])) ?? "refuse";
 }

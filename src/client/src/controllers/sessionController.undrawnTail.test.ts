@@ -59,7 +59,8 @@ describe("a tail read without the runtime", () => {
     await run.controller.selectSession(oldSession, { updateUrl: false });
     await turns(10);
 
-    expect(run.asked.tail).toBe(1);
+    expect(run.calls).toEqual(["tail", "status"]);
+    expect(roles(run.state())).toEqual(["user"]);
   });
 
   it("is not read again when the runtime drew it", async () => {
