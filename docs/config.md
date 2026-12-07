@@ -469,6 +469,27 @@ PI WEB has no `ask_user` tool: it gives agents no tools of its own. A question t
 
 The `askUser` config key and `PI_WEB_ASK_USER` are retired. A config file that still sets `askUser` loads; the key has no effect, and the next save from Settings drops it.
 
+### Starting a session from a program
+
+`POST /api/sessions` starts a session. Its body takes `cwd`, the working directory, and optionally `launch`, which says what the session loads and may use. Each `launch` field means what the same `pi` flag means:
+
+| Field | `pi` flag | What it does |
+|---|---|---|
+| `extensions` | `--no-extensions` and `-e` | A list of extension sources (a path, `npm:…`, `git:…`). The session loads only these and none of the installed ones; an empty list loads none. |
+| `tools` | `--tools` | The tools the session may use. An empty list gives it none. |
+| `excludeTools` | `--exclude-tools` | Tools to take away, applied after `tools`. |
+| `appendSystemPrompt` | `--append-system-prompt` | Text added to the end of the system prompt. |
+
+```json
+{ "cwd": "/work/clips", "launch": { "extensions": [], "tools": ["read", "bash", "edit", "write"], "appendSystemPrompt": "Render one clip, then stop." } }
+```
+
+- Without `launch` the session starts like one started from the page.
+- PI WEB's own extensions and system prompt sections stay in every session, and so do skills, prompt templates and context files.
+- The launch is written into the session's file and cannot be changed later. The session starts the same way after a session daemon restart, and a fork of it keeps the launch.
+- A `launch` field PI WEB does not know is refused with `400`, so a session never starts without a restriction its caller asked for.
+- The page does not yet mark a session started with a `launch`.
+
 ### Extension dialogs
 
 Pi extensions can ask the user questions from `ctx.ui.confirm()`, `ctx.ui.select()`, `ctx.ui.input()`, and `ctx.ui.editor()` — including from `session_start` hooks and in-flight `tool_call` hooks. PI WEB renders these dialogs inline in the session transcript and answers them through a dedicated session-daemon channel, never the prompt queue, so a dialog parked inside a `tool_call` hook cannot deadlock the run. Dialog support is always on; there is no enable flag. See [Pi extensions in PI WEB](pi-extensions.md) for behavior details and author guidance.

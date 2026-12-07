@@ -97,6 +97,7 @@ import { missingFolderRefusal } from "../../shared/folderPresence.js";
 import { canonicalizeStoredCwd, cwdPathsEqual, insideFolder } from "../workingDirectory.js";
 import { readSessionHeaderSummary } from "./sessionFileHeader.js";
 import { SessionCreations } from "./sessionCreations.js";
+import { launchResourceLoaderOptions, launchToolOptions, SESSION_LAUNCH_CUSTOM_TYPE, sessionLaunchOf, type SessionLaunch } from "./sessionLaunch.js";
 import type { WorkspaceActivityService } from "../activity/workspaceActivityService.js";
 import { PendingExtensionDialogStore, PendingExtensionDialogValidationError, type ExtensionDialogCancelReason, type PendingExtensionDialogOpenInput } from "./pendingExtensionDialogStore.js";
 import type { CommandResultState, DeviceOperation, ExtensionNoticeLevel, OperationAppliedOutcome, OperationBatch, OperationBatchAnswer, OperationResult, OperationStanding, PendingExtensionDialog } from "../../../shared/apiTypes.js";
@@ -510,6 +511,8 @@ type SessionCreationProvenance = "tracked-subsession";
 
 interface StartSessionOptions {
   parentSession?: string;
+  /** What the new session loads and may use (sessionLaunch.ts); omit for a session like any other. */
+  launch?: SessionLaunch;
   initialModel?: AgentModel;
   /**
    * Thinking level for the brand new session; omit to resolve from settings
@@ -1303,12 +1306,13 @@ function createDefaultRuntimeFactory(
     // exactly as the CLI appends its project-trust diagnostics.
     const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
     const extensionBus = new SessionExtensionBus();
+    const launch = sessionLaunchOf(sessionManager.getEntries());
     const services: AgentSessionServices = await createAgentSessionServices({
       cwd,
       agentDir,
       modelRuntime,
       settingsManager,
-      resourceLoaderOptions: { ...resourceLoaderOptions, eventBus: extensionBus.bus },
+      resourceLoaderOptions: { ...launchResourceLoaderOptions(resourceLoaderOptions, launch), eventBus: extensionBus.bus },
       ...(projectTrustRequiring
         ? {
             resourceLoaderReloadOptions: {
@@ -1338,6 +1342,7 @@ function createDefaultRuntimeFactory(
       services,
       sessionManager,
       customTools,
+      ...launchToolOptions(launch),
       ...(sessionStartEvent === undefined ? {} : { sessionStartEvent }),
       ...(modelOptions.model === undefined ? {} : { model: modelOptions.model }),
       ...(modelOptions.thinkingLevel === undefined ? {} : { thinkingLevel: modelOptions.thinkingLevel }),
@@ -2044,7 +2049,12 @@ export class PiSessionService implements SessionRouteService {
 
   private newSessionManager(cwd: string, options: InternalStartSessionOptions): PiSessionManager {
     this.folderHolds.assertFree(cwd);
-    return this.sessionManager.create(cwd, options.parentSession === undefined ? undefined : { parentSession: options.parentSession });
+    const created = this.sessionManager.create(cwd, options.parentSession === undefined ? undefined : { parentSession: options.parentSession });
+    if (options.launch !== undefined) {
+      if (created.appendCustomEntry === undefined) throw new Error("This session store cannot record how a session is launched");
+      created.appendCustomEntry(SESSION_LAUNCH_CUSTOM_TYPE, options.launch);
+    }
+    return created;
   }
 
   private async startSession(cwd: string, options: InternalStartSessionOptions, sessionManager?: PiSessionManager): Promise<ClientSession> {
