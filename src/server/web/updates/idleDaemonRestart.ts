@@ -65,13 +65,21 @@ const CHECK_EVERY_MS = 5 * 60 * 1000;
 
 export function createIdleDaemonRestarter(deps: IdleDaemonRestarterDeps): IdleDaemonRestarter {
   let checking: Promise<IdleRestartDecision> | undefined;
-  /** The due key a restart was refused for: retried once something else is due, not every five minutes. */
-  let refusedFor: string | undefined;
+  /**
+   * The due key a restart was last started for, refused or not. One restart per due state: a daemon
+   * that comes back still due (its service starts another build, a plugin that still waits) was
+   * otherwise restarted again at every check, every five minutes, for as long as nothing ran
+   * (owner, 2026-12-07: no endless restarts). The page's own Restart stays. Forgotten once the
+   * daemon answers with nothing due, so the same plugin waiting again later is a new reason.
+   */
+  let triedFor: string | undefined;
   const decide = async (): Promise<IdleRestartDecision> => {
     if (!deps.enabled()) return "off";
     if (!deps.restartSupported()) return "nothing-due";
     const cached = await deps.status();
-    if (restartDueKey(cached) === refusedFor && refusedFor !== undefined) return "nothing-due";
+    const due = restartDueKey(cached);
+    if (due === undefined && cached.components.sessiond.available) triedFor = undefined;
+    if (due === triedFor && triedFor !== undefined) return "nothing-due";
     const first = idleDaemonRestartDecision(cached);
     if (first !== "restart") return first;
     const fresh = await deps.freshStatus();
@@ -80,12 +88,8 @@ export function createIdleDaemonRestarter(deps: IdleDaemonRestarterDeps): IdleDa
     if (!idle(await deps.activity()) || deps.busy()) return "busy";
     if (!deps.enabled()) return "off";
     const key = restartDueKey(fresh);
-    try {
-      await deps.restart();
-    } catch (error) {
-      refusedFor = key;
-      throw error;
-    }
+    triedFor = key;
+    await deps.restart();
     deps.log.info({ due: key }, "session daemon restart started while nothing runs, to finish an automatic update");
     return decision;
   };
@@ -93,7 +97,7 @@ export function createIdleDaemonRestarter(deps: IdleDaemonRestarterDeps): IdleDa
     checking ??= decide().finally(() => { checking = undefined; });
     return checking;
   };
-  const tick = (): void => { check().catch((error: unknown) => { deps.log.warn({ err: error, refusedFor }, "idle session daemon restart check failed"); }); };
+  const tick = (): void => { check().catch((error: unknown) => { deps.log.warn({ err: error, triedFor }, "idle session daemon restart check failed"); }); };
   const first = setTimeout(tick, FIRST_CHECK_MS);
   const every = setInterval(tick, deps.everyMs ?? CHECK_EVERY_MS);
   first.unref();

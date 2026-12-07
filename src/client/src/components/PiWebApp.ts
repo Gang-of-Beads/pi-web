@@ -1653,6 +1653,12 @@ export class PiWebApp extends LitElement {
     }
     this.autoReloadedFor = waiting;
     keepTabValue(RELOADED_FOR_KEY, waiting);
+    /**
+     * The reload is remembered in the tab's storage, which is all that survives it. Where that cannot
+     * be written (storage blocked or full), a page that comes back still old would reload again and
+     * again; it shows the strip instead and leaves the reload to the reader.
+     */
+    if (readTabValue(RELOADED_FOR_KEY) !== waiting) return;
     this.hardReloadApp();
   }
 

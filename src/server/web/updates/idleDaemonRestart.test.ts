@@ -129,6 +129,20 @@ describe("the idle restarter", () => {
     expect(restart).toHaveBeenCalledTimes(2);
   });
 
+  it("restarts once for a due state that the restart does not settle, and again for the next one", async () => {
+    const restart = vi.fn(() => Promise.resolve());
+    let current = due;
+    const subject = restarter({ restart, status: () => Promise.resolve(current), freshStatus: () => Promise.resolve(current) });
+    const stillDue = [await subject.check(), await subject.check(), await subject.check()];
+    current = status({ update: { kind: "current" }, activity: IDLE });
+    const settled = await subject.check();
+    current = due;
+    const dueAgain = [await subject.check(), await subject.check()];
+    subject.stop();
+    expect([stillDue, settled, dueAgain]).toEqual([["restart", "nothing-due", "nothing-due"], "nothing-due", ["restart", "nothing-due"]]);
+    expect(restart).toHaveBeenCalledTimes(2);
+  });
+
   it("runs one check at a time", async () => {
     const restart = vi.fn(() => Promise.resolve());
     const subject = restarter({ restart });
