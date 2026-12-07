@@ -316,6 +316,13 @@ export const appStyles = css`${unsafeCSS(uiIconStyle)}
 
 /** How long a page waits with nothing happening before it reloads itself for a new build. */
 const IDLE_RELOAD_SETTLE_MS = 10_000;
+/**
+ * How often an open page asks its server for its version again. The page asked only when it loaded
+ * and when its tab came back, so a server updated in the background left a page that stayed on
+ * screen unaware, and a reload that a draft or a dialog held back was not tried again. The answer
+ * costs the server two reads of the session daemon and no command.
+ */
+const VERSION_RECHECK_MS = 5 * 60_000;
 
 const VERSION_STRIP_DISMISSED_KEY = "pi-web.versionStrip.dismissed";
 /** The server version this tab already reloaded itself for: a reload that does not change the page must not loop. */
@@ -731,6 +738,7 @@ export class PiWebApp extends LitElement {
   private piWebStatusDeferredTimer: number | undefined;
   private workspaceDeletionPollTimer: number | undefined;
   private livenessTimer: number | undefined;
+  private versionRecheckTimer: number | undefined;
   /** The unanswered row on screen and the machine whose row it is: its hold never carries over to another machine's row (r66). */
   private unansweredShown: { readonly machineId: string; readonly row: ShownUnanswered } | undefined;
   /** When the page last came into view, undefined while hidden: the row's grace counts only time in view (`graceLeftMs`). */
@@ -738,6 +746,7 @@ export class PiWebApp extends LitElement {
   private workspaceChangedWhileHidden: WorkspaceScope | undefined;
   private reconnectingRecheck: ReturnType<typeof setTimeout> | undefined;
   private lastInteractionLivenessAt = 0;
+  private lastReaderInputAt = 0;
   private readonly workspaceDeletionRunReads = new TrailingRefreshCoordinator<string>();
   private readonly firstOpenFallbacks = new Map<string, number>();
   private workspaceDeletionRetry: { key: string; attempt: number; timer: number } | undefined;
@@ -1213,6 +1222,8 @@ export class PiWebApp extends LitElement {
     this.checkSocketLiveness();
   };
 
+  private readonly onReaderInput = () => { this.lastReaderInputAt = Date.now(); };
+
   private readonly onDocumentVisibilityChange = () => {
     this.lookingSince = document.visibilityState === "visible" ? Date.now() : undefined;
     if (document.visibilityState === "visible") this.instantActions.pageShown();
@@ -1621,11 +1632,13 @@ export class PiWebApp extends LitElement {
    * 2026-11-29), once per version. A background update that leaves every open page asking for a tap
    * is not a background update. In the way: a running turn, something typed, an open dialog, a
    * hidden tab, and anything that happened in the last ten seconds. A strip shows when it waits, and
-   * the reload offered by hand stays.
+   * the reload offered by hand stays. The page asks for the version on a timer too, so the reload can
+   * come due at any moment of the reader's work: a dialog a plugin drew, a field holding text and a
+   * key or a tap in the last ten seconds are in the way as well (review r33/r34).
    */
   private reloadWhenIdle(settled = false): void {
     if (this.versionStrip.kind === "none" || this.anyTurnRunning() || this.modalLayerOpen() || this.settingsOpen || document.visibilityState !== "visible") return;
-    if (this.promptEditor?.holdsDraft() === true) return;
+    if (this.promptEditor?.holdsDraft() === true || this.isRenderedModalOpen() || this.fieldHoldsText()) return;
     /** A reload moves the page, never the server: only a page older than its server is what a reload settles. */
     if (this.versionStrip.kind !== "reload") return;
     const waiting = this.versionStrip.serverVersion;
@@ -1634,13 +1647,19 @@ export class PiWebApp extends LitElement {
      * A `!` command or a compaction shows nothing on the status to wait for, and a reload would take
      * the screen it writes to: the page waits until nothing has happened for a moment.
      */
-    if (!settled) {
+    if (!settled || Date.now() - this.lastReaderInputAt < IDLE_RELOAD_SETTLE_MS) {
       this.idleReloadTimer ??= window.setTimeout(() => { this.idleReloadTimer = undefined; this.reloadWhenIdle(true); }, IDLE_RELOAD_SETTLE_MS);
       return;
     }
     this.autoReloadedFor = waiting;
     keepTabValue(RELOADED_FOR_KEY, waiting);
     this.hardReloadApp();
+  }
+
+  /** The focused field, wherever a plugin drew it, has something typed in it that a reload would drop. */
+  private fieldHoldsText(): boolean {
+    const focused = deepActiveElement(this.ownerDocument);
+    return (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) && focused.value !== "";
   }
 
   /** A turn running in any session of the machine the page shows, not only the one on screen. */
@@ -1762,8 +1781,11 @@ export class PiWebApp extends LitElement {
     this.sessions.startOutbox();
     // Surface backed up: every socket's liveness (SOCKET_LIVENESS_CHECK_MS).
     this.livenessTimer = window.setInterval(() => { this.checkSocketLiveness(); }, SOCKET_LIVENESS_CHECK_MS);
+    this.versionRecheckTimer = window.setInterval(() => { if (document.visibilityState === "visible") void this.checkClientFreshness(); }, VERSION_RECHECK_MS);
     window.addEventListener("online", this.onBrowserOnline);
     window.addEventListener("pointerdown", this.onInteractionLivenessProbe, { passive: true, capture: true });
+    window.addEventListener("pointerdown", this.onReaderInput, { passive: true, capture: true });
+    window.addEventListener("keydown", this.onReaderInput, { passive: true, capture: true });
     void this.loadClientConfig();
     void this.checkClientFreshness();
     void this.ensureGatewayPluginsLoaded();
@@ -1890,9 +1912,13 @@ export class PiWebApp extends LitElement {
     this.sessionBoards.dispose();
     if (this.livenessTimer !== undefined) window.clearInterval(this.livenessTimer);
     this.livenessTimer = undefined;
+    if (this.versionRecheckTimer !== undefined) window.clearInterval(this.versionRecheckTimer);
+    this.versionRecheckTimer = undefined;
     window.removeEventListener("online", this.onBrowserOnline);
     this.pluginRetry.dispose();
     window.removeEventListener("pointerdown", this.onInteractionLivenessProbe, { capture: true });
+    window.removeEventListener("pointerdown", this.onReaderInput, { capture: true });
+    window.removeEventListener("keydown", this.onReaderInput, { capture: true });
     document.removeEventListener("visibilitychange", this.onDocumentVisibilityChange);
     window.removeEventListener("pagehide", this.onPageHide);
     this.instantActions.endWindow();
@@ -2847,6 +2873,7 @@ export class PiWebApp extends LitElement {
    */
   private leftSettings(): void {
     if (this.reloadAfterSettings) this.hardReloadApp();
+    else this.reloadWhenIdle();
   }
 
   private navigateSettings(section: SettingsSection): void {
