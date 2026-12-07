@@ -74,7 +74,9 @@ import { WorkspaceRemovalService } from "./daemon/workspaces/workspaceRemovalSer
 import { routeMissingBody } from "./shared/routeMissing.js";
 import { isRecord } from "../shared/unknownValues.js";
 import { guardUpgradeSockets } from "./shared/upgradeSocketGuard.js";
+import { adoptTermuxExec } from "../nativeServices/termuxServices.js";
 
+adoptTermuxExec(process.env);
 const daemonEnvironment: NodeJS.ProcessEnv = Object.freeze({ ...process.env });
 const serverPluginRecovery = loadServerPluginRecoveryConfig({ env: daemonEnvironment });
 const { config, deprecatedAgentInputs } = effectivePiWebConfig({ env: daemonEnvironment });

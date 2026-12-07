@@ -6,6 +6,7 @@ import { accessTokenConfig, describeAccessTokenSource } from "../accessTokenConf
 import { buildApp } from "./web/app.js";
 import { startProcessLogging } from "./shared/logging/processLogging.js";
 import { readTlsCredentials, tlsFileSignature, watchTlsCredentials } from "./shared/tlsCredentials.js";
+import { adoptTermuxExec } from "../nativeServices/termuxServices.js";
 
 /**
  * Fastify sets its server timeouts only on servers it creates; a factory's server keeps Node's
@@ -30,6 +31,7 @@ function httpsServerFactory(server: Server): FastifyServerFactory {
   };
 }
 
+adoptTermuxExec(process.env);
 const { config } = effectivePiWebConfig();
 const tls = piWebTlsConfig();
 const served = tls === undefined ? undefined : tlsFileSignature(tls);
