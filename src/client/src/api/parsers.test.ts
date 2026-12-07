@@ -1203,16 +1203,16 @@ describe("parseMachine", () => {
 describe("the web server's version facts", () => {
   const component = (runtimeVersion: string, more: Record<string, unknown> = {}) => ({ runtimeVersion, installedVersion: "2.0.1", stale: runtimeVersion !== "2.0.1", available: true, ...more });
 
-  it("names the stale process, the web server first, and a session daemon that did not answer", () => {
+  it("names the stale process, the web server first, and the daemon's version only from a daemon that answered", () => {
     expect([
       parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: component("2.0.1") } }),
       parseWebServerVersion({ components: { web: component("2.0.0"), sessiond: component("2.0.0") } }),
       parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: component("2.0.0") } }),
       parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: { available: false, stale: false } } }),
     ]).toEqual([
-      { runtimeVersion: "2.0.1" },
-      { runtimeVersion: "2.0.0", pendingRestart: { process: "web", installedVersion: "2.0.1", runningVersion: "2.0.0" } },
-      { runtimeVersion: "2.0.1", pendingRestart: { process: "sessiond", installedVersion: "2.0.1", runningVersion: "2.0.0" } },
+      { runtimeVersion: "2.0.1", daemonVersion: "2.0.1" },
+      { runtimeVersion: "2.0.0", daemonVersion: "2.0.0", pendingRestart: { process: "web", installedVersion: "2.0.1", runningVersion: "2.0.0" } },
+      { runtimeVersion: "2.0.1", daemonVersion: "2.0.0", pendingRestart: { process: "sessiond", installedVersion: "2.0.1", runningVersion: "2.0.0" } },
       { runtimeVersion: "2.0.1", sessiondUnavailable: true },
     ]);
   });

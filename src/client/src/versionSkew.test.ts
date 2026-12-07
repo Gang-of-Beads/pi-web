@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reloadedVersions, restartHasLanded, reloadOffer, storedReloadedVersions } from "./versionSkew";
+import { parseSeenVersions, reloadedVersions, restartHasLanded, reloadOffer, storedReloadedVersions, versionNews, versionNotice } from "./versionSkew";
 
 /**
  * A tab keeps running the bundle it loaded across server upgrades, and every
@@ -53,5 +53,80 @@ describe("the versions a tab reloaded itself for", () => {
       ["2.202612.3"],
       ["2.202612.3", "2.202612.4"],
     ]);
+  });
+});
+
+describe("the news of a server that changed since this browser last saw it", () => {
+  const server = (web: string, daemon?: string) => ({ runtimeVersion: web, ...(daemon === undefined ? {} : { daemonVersion: daemon }) });
+
+  it("is nothing on a first visit, which only remembers what it saw", () => {
+    expect(versionNews("2.0.0", undefined, server("2.0.0", "2.0.0"))).toEqual({ seen: { web: "2.0.0", daemon: "2.0.0" }, news: undefined });
+  });
+
+  it("names both versions after an update, and says what restarted", () => {
+    const seen = { web: "1.0.0", daemon: "1.0.0" };
+    expect([
+      versionNews("2.0.0", seen, server("2.0.0", "2.0.0")),
+      versionNews("2.0.0", seen, server("2.0.0", "1.0.0")),
+      versionNews("2.0.0", seen, server("2.0.0")),
+    ]).toEqual([
+      { seen: { web: "2.0.0", daemon: "2.0.0" }, news: "PI WEB is now 2.0.0 (was 1.0.0). The web server and the session daemon both restarted." },
+      { seen: { web: "2.0.0", daemon: "1.0.0" }, news: "PI WEB is now 2.0.0 (was 1.0.0). The web server restarted; the session daemon still runs 1.0.0." },
+      { seen: { web: "2.0.0", daemon: "1.0.0" }, news: "PI WEB is now 2.0.0 (was 1.0.0)." },
+    ]);
+  });
+
+  it("says when the session daemon alone caught up later", () => {
+    expect(versionNews("2.0.0", { web: "2.0.0", daemon: "1.0.0" }, server("2.0.0", "2.0.0"))).toEqual({
+      seen: { web: "2.0.0", daemon: "2.0.0" },
+      news: "The session daemon restarted and now runs 2.0.0 (was 1.0.0).",
+    });
+  });
+
+  it("says nothing, and keeps what it knew, while the page is not the server's build or the server does not know its version", () => {
+    const seen = { web: "1.0.0", daemon: "1.0.0" };
+    expect([
+      versionNews("1.0.0", seen, server("2.0.0", "2.0.0")),
+      versionNews("2.0.0", seen, { runtimeVersion: undefined }),
+      versionNews("0.0.0-dev", seen, server("0.0.0-dev")),
+    ]).toEqual([{ seen: undefined, news: undefined }, { seen: undefined, news: undefined }, { seen: undefined, news: undefined }]);
+  });
+
+  it("says nothing when nothing changed, or when the daemon merely does not answer", () => {
+    const seen = { web: "2.0.0", daemon: "2.0.0" };
+    expect([versionNews("2.0.0", seen, server("2.0.0", "2.0.0")).news, versionNews("2.0.0", seen, server("2.0.0"))]).toEqual([undefined, { seen, news: undefined }]);
+  });
+
+  it("reads what it kept, and takes anything else as a first visit", () => {
+    expect([
+      parseSeenVersions(JSON.stringify({ web: "2.0.0", daemon: "1.0.0" })),
+      parseSeenVersions(JSON.stringify({ web: "2.0.0" })),
+      parseSeenVersions("not json"),
+      parseSeenVersions(JSON.stringify({ daemon: "1.0.0" })),
+      parseSeenVersions("null"),
+      parseSeenVersions(undefined),
+    ]).toEqual([{ web: "2.0.0", daemon: "1.0.0" }, { web: "2.0.0" }, undefined, undefined, undefined, undefined]);
+  });
+});
+
+describe("the strip a page shows about its server's version", () => {
+  const daemonBehind = { process: "sessiond", installedVersion: "2.0.0", runningVersion: "1.0.0" } as const;
+  const webBehind = { process: "web", installedVersion: "2.0.0", runningVersion: "1.0.0" } as const;
+
+  it("reloads an old page although the session daemon still waits for its restart: the web process is the new build", () => {
+    expect(versionNotice("1.0.0", { runtimeVersion: "2.0.0", pendingRestart: daemonBehind })).toEqual({ kind: "reload", serverVersion: "2.0.0" });
+  });
+
+  it("asks for a restart, never a reload, where the web process itself is behind its installed build", () => {
+    expect(versionNotice("2.0.0", { runtimeVersion: "1.0.0", pendingRestart: webBehind })).toEqual({ kind: "restart", ...webBehind });
+  });
+
+  it("names the daemon's restart once the page is the server's build, and nothing when all agree or nothing is known", () => {
+    expect([
+      versionNotice("2.0.0", { runtimeVersion: "2.0.0", pendingRestart: daemonBehind }),
+      versionNotice("2.0.0", { runtimeVersion: "2.0.0" }),
+      versionNotice("2.0.0", undefined),
+      versionNotice("2.0.0", { runtimeVersion: "2.0.0", pendingRestart: { process: "sessiond", installedVersion: "0.0.0-dev", runningVersion: "1.0.0" } }),
+    ]).toEqual([{ kind: "restart", ...daemonBehind }, { kind: "none" }, { kind: "none" }, { kind: "none" }]);
   });
 });

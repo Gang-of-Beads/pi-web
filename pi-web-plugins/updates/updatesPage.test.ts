@@ -399,8 +399,9 @@ describe("the number on Updates", () => {
       badge(status({ ...quiet, update: { kind: "failed", version: "2", at: "x", reason: "r" } })),
       badge(status({ ...quiet, waitingForDaemonRestart: ["Goal"] })),
       badge(status({ ...quiet, update: { kind: "restart-daemon", installed: "2", running: "1", required: false } })),
+      badge(status({ ...quiet, update: { kind: "restart-daemon", installed: "2", running: "1", required: false, overdue: true } })),
       badge(status({ ...quiet, messages: [{ id: "sessiond-unavailable", severity: "warning", title: "t", body: "b" }, { id: "pi-packages-update-failed", severity: "warning", title: "t", body: "b" }] })),
-    ]).toEqual([1, 1, 0, 2]);
+    ]).toEqual([1, 1, 0, 1, 2]);
   });
 
   it("counts every message from a PI WEB older than the update state", () => {
