@@ -116,6 +116,19 @@ describe("a workspace chosen without a named session", () => {
 
     expect({ desktop: desktop.selectSession.mock.calls.length, phone: phone.selectSession.mock.calls.length }).toEqual({ desktop: 1, phone: 0 });
   });
+
+  /**
+   * "New session in <project>" selected the project first, which opened its latest session: until
+   * that answered, the older session was on screen with a live composer, and a message typed then
+   * went to it (seen on a cold stack, 2026-12-07).
+   */
+  it("opens no session for a caller that starts a new one next", async () => {
+    const desktop = build(undefined);
+
+    await desktop.controller.selectWorkspace(workspace("p1", "/repo"), { preferredSession: false });
+
+    expect(desktop.selectSession).not.toHaveBeenCalled();
+  });
 });
 
 describe("WorkspaceController.selectProject", () => {
