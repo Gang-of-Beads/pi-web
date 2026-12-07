@@ -28,6 +28,8 @@ const termuxBootAppPackage = "com.termux.boot";
  */
 const termuxServiceWaitSeconds = "180";
 
+/** The command Termux's `login` runs under a candidate library before it keeps it. */
+const TERMUX_EXEC_CHECK = "coreutils --coreutils-prog=true";
 const TERMUX_EXEC_LIBRARIES = ["libtermux-exec-ld-preload.so", "libtermux-exec.so"].map((name) => posixPath.join(TERMUX_PREFIX, "lib", name));
 
 /**
@@ -36,12 +38,13 @@ const TERMUX_EXEC_LIBRARIES = ["libtermux-exec-ld-preload.so", "libtermux-exec.s
  * `login` exports it (`LD_PRELOAD`), so a service started at boot or by runsvdir runs without it. A
  * phone's PI WEB then could not run `pi-web` (`#!/usr/bin/env node`, exit 126), an update's
  * `pi-web restart`, or any such script from a terminal or an agent's shell (read on a device,
- * 2026-12-07). Chosen as `login` chooses it: the first library present that a shell starts under.
+ * 2026-12-07). Chosen as `login` chooses it: the first library present under which its check runs.
+ * Chosen once: a termux-exec upgrade that renames the library needs the services restarted.
  */
 export function termuxExecPreload(
   environment: Readonly<Record<string, string | undefined>>,
   exists: (path: string) => boolean = existsSync,
-  startsUnder: (library: string) => boolean = (library) => spawnSync(termuxScriptShell, ["-c", "true"], { env: { ...environment, LD_PRELOAD: library }, stdio: "ignore" }).status === 0,
+  startsUnder: (library: string) => boolean = (library) => spawnSync(termuxScriptShell, ["-c", TERMUX_EXEC_CHECK], { env: { ...environment, LD_PRELOAD: library }, stdio: "ignore", timeout: 2_000, killSignal: "SIGKILL" }).status === 0,
 ): string | undefined {
   if (!isTermuxEnvironment(environment) || (ownEnvironmentValue(environment, "LD_PRELOAD") ?? "") !== "") return undefined;
   return TERMUX_EXEC_LIBRARIES.find((library) => exists(library) && startsUnder(library));
