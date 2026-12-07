@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PiWebStatusResponse } from "../../../shared/apiTypes.js";
 import type { PiWebUpdateModes, PiWebUpdateState } from "../../../shared/pluginApiTypes.js";
 import type { DaemonActivity } from "../../shared/runningSessions.js";
-import { createIdleDaemonRestarter, idleDaemonRestartDecision, type IdleDaemonRestarterDeps } from "./idleDaemonRestart.js";
+import { createIdleDaemonRestarter, IDLE_RESTART_RETRY_MS, idleDaemonRestartDecision, type IdleDaemonRestarterDeps } from "./idleDaemonRestart.js";
 
 const restartDue: PiWebUpdateState = { kind: "restart-daemon", installed: "2.202612.1", running: "2.202612.0", required: false };
 const IDLE: DaemonActivity = { runningSessions: [], openTerminals: 0 };
@@ -129,18 +129,47 @@ describe("the idle restarter", () => {
     expect(restart).toHaveBeenCalledTimes(2);
   });
 
-  it("restarts once for a due state that the restart does not settle, and again for the next one", async () => {
+  /** Each check the daemon is still due for the given status; the answers, and how many restarts they started. */
+  async function checksOver(states: readonly PiWebStatusResponse[], clock: { ms: number } = { ms: 0 }, advanceMs = 5 * 60 * 1000) {
     const restart = vi.fn(() => Promise.resolve());
-    let current = due;
-    const subject = restarter({ restart, status: () => Promise.resolve(current), freshStatus: () => Promise.resolve(current) });
-    const stillDue = [await subject.check(), await subject.check(), await subject.check()];
-    current = status({ update: { kind: "current" }, activity: IDLE });
-    const settled = await subject.check();
-    current = due;
-    const dueAgain = [await subject.check(), await subject.check()];
+    let current = states[0] ?? due;
+    const subject = restarter({ restart, status: () => Promise.resolve(current), freshStatus: () => Promise.resolve(current), now: () => clock.ms });
+    const answers: string[] = [];
+    for (const state of states) {
+      current = state;
+      answers.push(await subject.check());
+      clock.ms += advanceMs;
+    }
     subject.stop();
-    expect([stillDue, settled, dueAgain]).toEqual([["restart", "nothing-due", "nothing-due"], "nothing-due", ["restart", "nothing-due"]]);
-    expect(restart).toHaveBeenCalledTimes(2);
+    return { answers, restarts: restart.mock.calls.length };
+  }
+
+  const auto = { piWeb: "auto", extensions: "auto" } as const;
+  const waitingFor = (...plugins: string[]): PiWebStatusResponse => status({ modes: auto, waiting: plugins, activity: IDLE });
+  const nothingListed = status({ modes: auto, activity: IDLE });
+
+  it("restarts once for a daemon that comes back still due, however often it is checked", async () => {
+    expect(await checksOver([due, due, due, due])).toEqual({ answers: ["restart", "nothing-due", "nothing-due", "nothing-due"], restarts: 1 });
+  });
+
+  it("does not restart again when a status lists nothing in between: a plugin list that could not be read looks the same", async () => {
+    expect(await checksOver([waitingFor("goals"), nothingListed, waitingFor("goals"), nothingListed, waitingFor("goals")])).toEqual({
+      answers: ["restart", "nothing-due", "nothing-due", "nothing-due", "nothing-due"],
+      restarts: 1,
+    });
+  });
+
+  it("restarts for a reason it has not restarted for, and not for what is left of one it has", async () => {
+    expect(await checksOver([waitingFor("goals", "files"), waitingFor("files"), waitingFor("files", "voice"), waitingFor("voice")])).toEqual({
+      answers: ["restart", "nothing-due", "restart", "nothing-due"],
+      restarts: 2,
+    });
+  });
+
+  it("tries the same reason again a day later, and not before", async () => {
+    const almostADay = IDLE_RESTART_RETRY_MS - 60_000;
+    expect(await checksOver([due, due, due], { ms: 1_000 }, almostADay / 2 + 60_000)).toEqual({ answers: ["restart", "nothing-due", "restart"], restarts: 2 });
+    expect(await checksOver([due, due], { ms: 1_000 }, almostADay)).toEqual({ answers: ["restart", "nothing-due"], restarts: 1 });
   });
 
   it("runs one check at a time", async () => {

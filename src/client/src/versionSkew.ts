@@ -18,6 +18,15 @@ export function reloadOffer(clientVersion: string, serverVersion: string | undef
   return serverVersion === clientVersion ? undefined : serverVersion;
 }
 
+/**
+ * The server versions a tab already reloaded itself for, as it keeps them across a reload. A page
+ * reloads itself once for each: one remembered version let two installations that answer under one
+ * name with different versions send the page back and forth every ten seconds (review r39-r41).
+ */
+export function reloadedVersions(stored: string | undefined): readonly string[] {
+  return stored === undefined || stored === "" ? [] : stored.split("\n");
+}
+
 /** The server process that can run a build older than the one installed. */
 export type StaleProcess = "web" | "sessiond";
 

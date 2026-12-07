@@ -165,7 +165,7 @@ import "./appShell/AppPanelEdgeControl";
 import { goToScope, type GoToScope, type NavigateListScope, type ShownPageKind } from "../goToScope";
 import { quickSwitcherSessionStates, sessionIdsIn } from "../quickSwitcher";
 import { noteRecentOpen, quickOpenRow, readQuickOpenScope, readRecentOpens, writeQuickOpenScope, type QuickOpenRow, type QuickOpenScope, type RecentOpen } from "../quickOpen";
-import { restartHasLanded, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
+import { reloadedVersions, restartHasLanded, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
 import { daemonRestartLanded, daemonStripWords, stripChoice, stripDismissalKey, stripRunning, waitingDismissalSpent } from "../updateStateWords";
 import { daemonRestartStops } from "../../../shared/serviceRestart";
 import { CORE_STATUS_FLAGS } from "../../../shared/machineStatus";
@@ -1049,7 +1049,7 @@ export class PiWebApp extends LitElement {
   @state() private versionStrip: VersionNotice = { kind: "none" };
   @state() private dismissedVersionStrip: string | undefined = readTabValue(VERSION_STRIP_DISMISSED_KEY);
   /** The version whose build this page already reloaded itself for, so a reload that lands does not loop. */
-  private autoReloadedFor: string | undefined = readTabValue(RELOADED_FOR_KEY);
+  private autoReloadedFor: readonly string[] = reloadedVersions(readTabValue(RELOADED_FOR_KEY));
   private idleReloadTimer: number | undefined;
   @state() private stripRestarting = false;
   @state() private sessionCleanupDialog: SessionCleanupDialogState | undefined;
@@ -1642,7 +1642,7 @@ export class PiWebApp extends LitElement {
     /** A reload moves the page, never the server: only a page older than its server is what a reload settles. */
     if (this.versionStrip.kind !== "reload") return;
     const waiting = this.versionStrip.serverVersion;
-    if (this.autoReloadedFor === waiting) return;
+    if (this.autoReloadedFor.includes(waiting)) return;
     /**
      * A `!` command or a compaction shows nothing on the status to wait for, and a reload would take
      * the screen it writes to: the page waits until nothing has happened for a moment.
@@ -1651,14 +1651,14 @@ export class PiWebApp extends LitElement {
       this.idleReloadTimer ??= window.setTimeout(() => { this.idleReloadTimer = undefined; this.reloadWhenIdle(true); }, IDLE_RELOAD_SETTLE_MS);
       return;
     }
-    this.autoReloadedFor = waiting;
-    keepTabValue(RELOADED_FOR_KEY, waiting);
+    this.autoReloadedFor = [...this.autoReloadedFor, waiting];
+    keepTabValue(RELOADED_FOR_KEY, this.autoReloadedFor.join("\n"));
     /**
      * The reload is remembered in the tab's storage, which is all that survives it. Where that cannot
      * be written (storage blocked or full), a page that comes back still old would reload again and
      * again; it shows the strip instead and leaves the reload to the reader.
      */
-    if (readTabValue(RELOADED_FOR_KEY) !== waiting) return;
+    if (!reloadedVersions(readTabValue(RELOADED_FOR_KEY)).includes(waiting)) return;
     this.hardReloadApp();
   }
 
