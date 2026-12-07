@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { restartHasLanded, reloadOffer } from "./versionSkew";
+import { reloadedVersions, restartHasLanded, reloadOffer, storedReloadedVersions } from "./versionSkew";
 
 /**
  * A tab keeps running the bundle it loaded across server upgrades, and every
@@ -42,5 +42,16 @@ describe("a restart asked from the strip", () => {
       daemonCurrent: restartHasLanded({ runtimeVersion: "2.0.1" }, "sessiond"),
       webRestartWhileDaemonDown: restartHasLanded({ runtimeVersion: "2.0.1", sessiondUnavailable: true }, "web"),
     }).toEqual({ webNoAnswer: false, webStillStale: false, webCurrentDaemonStale: true, webCurrent: true, daemonStillStale: false, daemonDown: false, daemonCurrent: true, webRestartWhileDaemonDown: true });
+  });
+});
+
+describe("the versions a tab reloaded itself for", () => {
+  it("are every one it kept, so two versions answering in turn are each reloaded for once", () => {
+    expect([reloadedVersions(undefined), reloadedVersions(""), reloadedVersions("2.202612.3"), reloadedVersions(storedReloadedVersions(["2.202612.3", "2.202612.4"]))]).toEqual([
+      [],
+      [],
+      ["2.202612.3"],
+      ["2.202612.3", "2.202612.4"],
+    ]);
   });
 });

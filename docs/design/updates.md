@@ -44,7 +44,8 @@ of those restarts the daemon. The Updates page says it in its "Restart to finish
 subject that installed it is on Auto (PI WEB for `restart-daemon`, extensions for waiting plugins),
 the web process restarts the daemon itself once `runningSessions` is known and empty and
 `openTerminals` is 0 (`idleDaemonRestart.ts`: every five minutes, confirmed on a fresh status and
-on the daemon's own last answer; a refused restart is not retried for the same due state). A
+on the daemon's own last answer; one restart per reason, a PI WEB version or a waiting plugin,
+refused or not, and the same reason again a day later). A
 current copy that failed or refused its API is not waiting (the Plugins page reports it), nor is a
 plugin whose web process runs an older copy too, since a daemon restart alone would not bring it back.
 

@@ -15,20 +15,25 @@ import { activityNames, type DaemonActivity } from "../../shared/runningSessions
 
 export type IdleRestartDecision = "off" | "nothing-due" | "busy" | "restart";
 
-/** What the daemon lags behind, as a key: a restart that failed is not tried again for the same key. */
-function restartDueKey(status: PiWebStatusResponse): string | undefined {
+/**
+ * Why the daemon is due a restart, one reason each: the PI WEB version it lags behind, and every
+ * plugin whose server half waits for it.
+ */
+function restartReasons(status: PiWebStatusResponse): string[] {
   const modes = status.updateModes;
   /** The PI WEB half only where Auto installs PI WEB here: elsewhere the page says Auto is not possible. */
-  const piWeb = modes?.piWeb === "auto" && status.commands.autoUpdate !== undefined && status.update?.kind === "restart-daemon" ? status.update.installed : undefined;
+  const piWeb = modes?.piWeb === "auto" && status.commands.autoUpdate !== undefined && status.update?.kind === "restart-daemon" ? [`pi-web ${status.update.installed}`] : [];
   const waiting = modes?.extensions === "auto" ? status.waitingForDaemonRestart ?? [] : [];
-  if (piWeb === undefined && waiting.length === 0) return undefined;
-  return `${piWeb ?? ""}|${waiting.join(",")}`;
+  return [...piWeb, ...waiting.map((plugin) => `plugin ${plugin}`)];
 }
+
+/** How long a reason the daemon was already restarted for waits before Auto restarts for it again, as a failed update waits (`AUTO_UPDATE_RETRY_MS`). */
+export const IDLE_RESTART_RETRY_MS = 24 * 60 * 60 * 1000;
 
 export function idleDaemonRestartDecision(status: PiWebStatusResponse): IdleRestartDecision {
   const modes = status.updateModes;
   if (modes?.piWeb !== "auto" && modes?.extensions !== "auto") return "off";
-  if (status.components.web.platform === "win32" || restartDueKey(status) === undefined || (status.commands.restartSessiond ?? "") === "") return "nothing-due";
+  if (status.components.web.platform === "win32" || restartReasons(status).length === 0 || (status.commands.restartSessiond ?? "") === "") return "nothing-due";
   /** An update under way replaces the package the daemon would start from. */
   if (status.update?.kind === "updating") return "busy";
   return idle(status) ? "restart" : "busy";
@@ -53,6 +58,7 @@ export interface IdleDaemonRestarterDeps {
   readonly restart: () => Promise<void>;
   readonly log: { info: (obj: unknown, msg: string) => void; warn: (obj: unknown, msg: string) => void };
   readonly everyMs?: number;
+  readonly now?: () => number;
 }
 
 export interface IdleDaemonRestarter {
@@ -65,35 +71,41 @@ const CHECK_EVERY_MS = 5 * 60 * 1000;
 
 export function createIdleDaemonRestarter(deps: IdleDaemonRestarterDeps): IdleDaemonRestarter {
   let checking: Promise<IdleRestartDecision> | undefined;
-  /** The due key a restart was refused for: retried once something else is due, not every five minutes. */
-  let refusedFor: string | undefined;
+  /**
+   * When the daemon was last restarted for each reason, refused or not. A daemon that comes back
+   * still due (its service starts another build, a plugin that still does not load) was otherwise
+   * restarted again at every check, every five minutes, for as long as nothing ran (owner,
+   * 2026-12-07: no endless restarts). Nothing is forgotten on a status with nothing due: a status
+   * that could not read its plugins reads the same, and forgetting on it brought the restarts back
+   * (review r39-r41). A reason is tried again a day later; until then the page's Restart is the way.
+   */
+  const triedAt = new Map<string, number>();
+  const now = deps.now ?? Date.now;
+  const anyReasonDue = (status: PiWebStatusResponse): boolean => restartReasons(status).some((reason) => now() - (triedAt.get(reason) ?? -Infinity) >= IDLE_RESTART_RETRY_MS);
   const decide = async (): Promise<IdleRestartDecision> => {
     if (!deps.enabled()) return "off";
     if (!deps.restartSupported()) return "nothing-due";
     const cached = await deps.status();
-    if (restartDueKey(cached) === refusedFor && refusedFor !== undefined) return "nothing-due";
     const first = idleDaemonRestartDecision(cached);
     if (first !== "restart") return first;
+    if (!anyReasonDue(cached)) return "nothing-due";
     const fresh = await deps.freshStatus();
     const decision = idleDaemonRestartDecision(fresh);
     if (decision !== "restart") return decision;
+    if (!anyReasonDue(fresh)) return "nothing-due";
     if (!idle(await deps.activity()) || deps.busy()) return "busy";
     if (!deps.enabled()) return "off";
-    const key = restartDueKey(fresh);
-    try {
-      await deps.restart();
-    } catch (error) {
-      refusedFor = key;
-      throw error;
-    }
-    deps.log.info({ due: key }, "session daemon restart started while nothing runs, to finish an automatic update");
+    const reasons = restartReasons(fresh);
+    for (const reason of reasons) triedAt.set(reason, now());
+    await deps.restart();
+    deps.log.info({ due: reasons }, "session daemon restart started while nothing runs, to finish an automatic update");
     return decision;
   };
   const check = (): Promise<IdleRestartDecision> => {
     checking ??= decide().finally(() => { checking = undefined; });
     return checking;
   };
-  const tick = (): void => { check().catch((error: unknown) => { deps.log.warn({ err: error, refusedFor }, "idle session daemon restart check failed"); }); };
+  const tick = (): void => { check().catch((error: unknown) => { deps.log.warn({ err: error, tried: [...triedAt.keys()] }, "idle session daemon restart check failed"); }); };
   const first = setTimeout(tick, FIRST_CHECK_MS);
   const every = setInterval(tick, deps.everyMs ?? CHECK_EVERY_MS);
   first.unref();

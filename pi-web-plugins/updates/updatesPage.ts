@@ -252,7 +252,7 @@ function selfRestarting(status: PiWebStatusResponse, subject: UpdateSubject): st
   /** A daemon from before the report (the first update into it) is never taken as idle: say so, with the key, rather than wait unseen. */
   if (!canAutoRestartDaemon(status)) return "Auto cannot restart this session daemon by itself: it is too old to say whether a terminal is open. Restart it once.";
   if ((status.openTerminals ?? 0) > 0) return "Auto is waiting for open terminals to close. You can restart now; this closes them.";
-  return "With Auto it restarts by itself once no session is running and no terminal is open; timers in idle sessions stop until those sessions are opened again.";
+  return "With Auto it restarts by itself once no session is running and no terminal is open, once for each update; if it is still waiting after that, restart it here. Timers in idle sessions stop until those sessions are opened again.";
 }
 
 function canAutoRestartDaemon(status: PiWebStatusResponse): boolean {
