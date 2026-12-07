@@ -15,6 +15,7 @@ import { normalizeSessionCleanupRequest } from "./sessionCleanup.js";
 import { payloadRevision } from "./payloadRevision.js";
 import { STATUS_DELTA_QUERY } from "../../../shared/statusChanges.js";
 import { errorText, sessionErrorReply, type SessionErrorReply } from "./sessionErrors.js";
+import { parseSessionLaunch } from "./sessionLaunch.js";
 import { delegationRequestFromBody, spawnCwdFromBody, subsessionReadQuery, type SubsessionTranscriptQuery } from "./delegationRequests.js";
 import { isRecord } from "../../../shared/unknownValues.js";
 import { parseOperationBatch } from "./operationBatch.js";
@@ -83,7 +84,7 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
     }
   });
 
-  app.post<{ Body: { cwd?: unknown; startupToken?: unknown; joinOnly?: unknown } | undefined }>(`${prefix}/sessions`, async (request, reply) => {
+  app.post<{ Body: { cwd?: unknown; startupToken?: unknown; joinOnly?: unknown; launch?: unknown } | undefined }>(`${prefix}/sessions`, async (request, reply) => {
     try {
       const body = requireRecord(request.body);
       // The caller's creation identity: it recognises its own construction's
@@ -91,7 +92,8 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
       // Optional: only a browser row waiting for a session id carries one.
       const startupToken = body["startupToken"] === undefined ? undefined : requireNonEmptyString(body, "startupToken");
       const joinOnly = body["joinOnly"] === undefined ? undefined : requireBoolean(body, "joinOnly");
-      return await sessions.start(normalizeRequestCwd(requireString(body, "cwd")), { ...(startupToken === undefined ? {} : { startupToken }), ...(joinOnly === undefined ? {} : { joinOnly }) });
+      const launch = parseSessionLaunch(body["launch"]);
+      return await sessions.start(normalizeRequestCwd(requireString(body, "cwd")), { ...(startupToken === undefined ? {} : { startupToken }), ...(joinOnly === undefined ? {} : { joinOnly }), ...(launch === undefined ? {} : { launch }) });
     } catch (error) {
       return sendError(reply, sessionErrorReply(error, 400));
     }

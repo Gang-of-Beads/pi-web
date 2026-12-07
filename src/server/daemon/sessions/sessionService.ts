@@ -41,6 +41,7 @@ import type { NormalizedSessionCleanupRequest } from "./sessionCleanup.js";
 import type { BusRequestAnswer, ExtensionBusSnapshot } from "../../../shared/extensionBusFrames.js";
 import type { DeferredImageRef } from "../../../shared/apiTypes.js";
 import type { DelegationRequest, SpawnSessionResult, SpawnSubsessionResult, SubsessionCheckResult, SubsessionReadQuery, SubsessionReadResult, SubsessionSummary } from "./delegation.js";
+import type { SessionLaunch } from "./sessionLaunch.js";
 
 export type SessionRouteRef = ClientSessionRef;
 
@@ -67,9 +68,10 @@ export interface SessionRouteService {
    * within the directory: it is echoed on the construction's startup progress
    * reports, and a repeat under it joins or answers the same creation instead
    * of allocating another session. `joinOnly` never allocates: it answers that creation, or
-   * rejects with `CreationUnknownError` when the daemon holds none.
+   * rejects with `CreationUnknownError` when the daemon holds none. `launch` says what the new
+   * session loads and may use (sessionLaunch.ts); a repeat under a token does not read it.
    */
-  start(cwd: string, options?: { startupToken?: string; joinOnly?: boolean }): Promise<ClientSession>;
+  start(cwd: string, options?: { startupToken?: string; joinOnly?: boolean; launch?: SessionLaunch }): Promise<ClientSession>;
   messages(ref: SessionRouteRef, page?: { before?: number; limit?: number }): Promise<ClientMessagePage>;
   status(ref: SessionRouteRef): Promise<ClientSessionStatus>;
   /** Where a session is and whether it is archived, machine-wide; the typed error when no store holds it. */

@@ -19,6 +19,7 @@ export const SESSIOND_RUNTIME_CAPABILITIES = [
   PI_WEB_CAPABILITIES.livePluginToggle,
   PI_WEB_CAPABILITIES.sessionCreateJoins,
   PI_WEB_CAPABILITIES.sessionCreateJoinOnly,
+  PI_WEB_CAPABILITIES.sessionLaunch,
   PI_WEB_CAPABILITIES.terminalStartCommand,
   PI_WEB_CAPABILITIES.projectRename,
 ] as const satisfies readonly PiWebCapability[];
@@ -30,6 +31,7 @@ const EFFECTIVE_CAPABILITY_REQUIREMENTS = {
   [PI_WEB_CAPABILITIES.livePluginToggle]: ["web", "sessiond"],
   [PI_WEB_CAPABILITIES.sessionCreateJoins]: ["sessiond"],
   [PI_WEB_CAPABILITIES.sessionCreateJoinOnly]: ["sessiond"],
+  [PI_WEB_CAPABILITIES.sessionLaunch]: ["sessiond"],
   [PI_WEB_CAPABILITIES.terminalStartCommand]: ["sessiond"],
   [PI_WEB_CAPABILITIES.accessToken]: ["web"],
   [PI_WEB_CAPABILITIES.projectRename]: ["web", "sessiond"],

@@ -111,6 +111,11 @@ export const PI_WEB_CAPABILITIES = {
    * advertised `sessions.create-joins` ignores `joinOnly` and creates (r44 round 3).
    */
   sessionCreateJoinOnly: "sessions.create-join-only",
+  /**
+   * The session daemon reads a create's `launch` (what the session loads and may use). Its own name, because a daemon
+   * from before it ignores the field and starts the session with everything (review r37, r38).
+   */
+  sessionLaunch: "sessions.launch",
   /** The session daemon types a new terminal's `startCommand` into it once the shell has settled (owner report, 2026-10-21). */
   terminalStartCommand: "terminals.start-command",
   /** The web/API's access gate is on: this browser holds a sign-in cookie it can sign out of (docs/install.md). */

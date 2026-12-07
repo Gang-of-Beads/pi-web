@@ -8,6 +8,8 @@ import { boundDaemonRequest, SESSION_PROXY_DEADLINE_MS } from "./boundedDaemonRe
 import { daemonTransport } from "../shared/transportFailure.js";
 import { bridgeSockets } from "./webSocketBridge.js";
 import { registerBusResourceRoutes } from "./busResourceRoutes.js";
+import { parseKnownPiWebCapabilities, PI_WEB_CAPABILITIES } from "../../shared/capabilities.js";
+import { isRecord } from "../../shared/unknownValues.js";
 
 interface DaemonAnswer { statusCode: number; headers: Record<string, string>; body: string }
 
@@ -83,7 +85,25 @@ export function registerSessionProxyRoutes(app: FastifyInstance, daemon: Session
   app.all(`${prefix}/status`, (request, reply) => proxy(request, reply));
   app.all(`${prefix}/auth`, (request, reply) => proxy(request, reply));
   app.all(`${prefix}/auth/*`, (request, reply) => proxy(request, reply));
-  app.all(`${prefix}/sessions`, (request, reply) => proxy(request, reply));
+  /**
+   * A create that asks for a `launch` reaches only a daemon that reads it. After an update the web
+   * process is new while the daemon keeps its old build until it restarts, and that daemon answers
+   * 200 with a session that loads everything (review r37, r38). Unknown is not support.
+   */
+  const launchUnconfirmed = async (request: { method: string; body?: unknown }): Promise<boolean> => {
+    if (request.method !== "POST" || !isRecord(request.body) || request.body["launch"] === undefined) return false;
+    try {
+      const runtime = await daemon.request("GET", "/runtime", undefined, { signal: AbortSignal.timeout(SESSION_PROXY_DEADLINE_MS) });
+      const answer: unknown = runtime.statusCode === 200 ? parseJson(runtime.body) : undefined;
+      return !(isRecord(answer) && (parseKnownPiWebCapabilities(answer["capabilities"]) ?? []).includes(PI_WEB_CAPABILITIES.sessionLaunch));
+    } catch {
+      return true;
+    }
+  };
+  app.all(`${prefix}/sessions`, async (request, reply) => {
+    if (await launchUnconfirmed(request)) return reply.code(409).send({ error: "The session daemon on this machine did not confirm that it reads launch. Restart it if it is older than this update, then create the session again." });
+    return proxy(request, reply);
+  });
   for (const path of DEFERRED_IMAGE_ROUTES) {
     app.get(`${prefix}${path}`, async (request, reply) => {
       try {
