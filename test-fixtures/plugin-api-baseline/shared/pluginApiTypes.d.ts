@@ -348,11 +348,14 @@ export type PiWebUpdateState = {
     readonly kind: "restart-web";
     readonly installed: string;
     readonly running: string;
-} | {
+}
+/** `overdue`: the web process has run the installed build for a day and the daemon is still behind, so the reader is asked (owner, 2026-12-07). */
+ | {
     readonly kind: "restart-daemon";
     readonly installed: string;
     readonly running: string;
     readonly required: boolean;
+    readonly overdue?: true;
 } | {
     readonly kind: "background";
     readonly version: string;

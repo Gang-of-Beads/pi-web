@@ -30,7 +30,7 @@ export interface PiWebUpdateFacts {
   /** The oldest session daemon build this web build works with; an older one must be restarted. */
   readonly daemonRequired: string | undefined;
   readonly run: PiWebUpdateRun | undefined;
-  /** When the web process that answers started (epoch ms, taken once at its start): a failure that ended before it, for the version it runs, is over. */
+  /** When the web process that answers started (epoch ms, taken once at its start): a failure that ended before it, for the version it runs, is over, and a daemon still behind a day after it is overdue. */
   readonly webStartedMs?: number;
   /** A git checkout's version moves with `git pull`, before its build: a version there says nothing about an install finishing. */
   readonly versionFollowsInstall?: boolean;
@@ -85,6 +85,16 @@ function backgroundWait(facts: PiWebUpdateFacts): { waiting?: "wifi" | "idle" } 
   return facts.busy === true ? { waiting: "idle" } : {};
 }
 
+/**
+ * How long a daemon may stay behind the installed build before the reader is asked. A daemon one
+ * build behind serves the same page, and Auto restarts it once nothing runs; on a machine where
+ * something always runs that moment never comes and nothing said so (owner, 2026-12-07: remind
+ * after a day). Counted from the start of the web process, which an update restarts. Any other
+ * restart of the web process starts the day again, so a machine whose web process restarts more
+ * often than daily is not reminded: the time the daemon fell behind is not kept anywhere.
+ */
+export const DAEMON_RESTART_REMINDER_MS = 24 * 60 * 60 * 1000;
+
 export function piWebUpdateState(facts: PiWebUpdateFacts): PiWebUpdateState {
   const run = facts.run;
   const verdict = runVerdict(facts);
@@ -97,7 +107,8 @@ export function piWebUpdateState(facts: PiWebUpdateFacts): PiWebUpdateState {
   if (installed === undefined) return { kind: "unknown", reason: "no-version" };
   if (facts.webRunning !== undefined && facts.newer(installed, facts.webRunning)) return { kind: "restart-web", installed, running: facts.webRunning };
   if (facts.daemonRunning !== undefined && facts.newer(installed, facts.daemonRunning)) {
-    return { kind: "restart-daemon", installed, running: facts.daemonRunning, required: facts.daemonRequired !== undefined && facts.newer(facts.daemonRequired, facts.daemonRunning) };
+    const overdue = facts.webStartedMs !== undefined && facts.nowMs - facts.webStartedMs >= DAEMON_RESTART_REMINDER_MS;
+    return { kind: "restart-daemon", installed, running: facts.daemonRunning, required: facts.daemonRequired !== undefined && facts.newer(facts.daemonRequired, facts.daemonRunning), ...(overdue ? { overdue: true as const } : {}) };
   }
   /** A newer release needs no answer from the daemon: it is said before a silent daemon is. */
   if (facts.release === "newer" && facts.latest !== undefined) {

@@ -50,6 +50,8 @@ export interface PendingRestart {
  */
 export interface ServerVersionFacts {
   readonly runtimeVersion: string | undefined;
+  /** The session daemon's running version, when it answered. */
+  readonly daemonVersion?: string;
   readonly pendingRestart?: PendingRestart;
   /** The session daemon did not answer: its build is unknown, which is not the same as current. */
   readonly sessiondUnavailable?: true;
@@ -69,13 +71,21 @@ export type VersionNotice =
  * running 2.202610.24" through every reload (2026-10-31). The server knows when its installed build
  * is newer than a running one, so that state asks for a restart; a server that differs from the page
  * otherwise asks for a reload.
+ *
+ * Only a web process behind its installed build makes a reload useless. A session daemon behind it
+ * does not: after a background update the web process is new and the daemon waits for a quiet
+ * moment, and a page that took the daemon's pending restart for its answer never learned that it
+ * was itself the old build, so it stayed on it until the daemon restarted (seen on 8505,
+ * 2026-12-07). The page's own staleness is asked before the daemon's restart.
  */
 export function versionNotice(clientVersion: string, facts: ServerVersionFacts | undefined): VersionNotice {
   if (facts === undefined) return { kind: "none" };
-  const pending = facts.pendingRestart;
-  if (pending !== undefined && pending.installedVersion !== UNKNOWN_VERSION && pending.runningVersion !== UNKNOWN_VERSION) return { kind: "restart", ...pending };
+  const known = facts.pendingRestart;
+  const pending = known !== undefined && known.installedVersion !== UNKNOWN_VERSION && known.runningVersion !== UNKNOWN_VERSION ? known : undefined;
+  if (pending?.process === "web") return { kind: "restart", ...pending };
   const serverVersion = reloadOffer(clientVersion, facts.runtimeVersion);
-  return serverVersion === undefined ? { kind: "none" } : { kind: "reload", serverVersion };
+  if (serverVersion !== undefined) return { kind: "reload", serverVersion };
+  return pending === undefined ? { kind: "none" } : { kind: "restart", ...pending };
 }
 
 /** The notice a dismissal hides: the same strip for the same versions, so a later change shows again. */
@@ -92,4 +102,57 @@ export function restartHasLanded(facts: ServerVersionFacts | undefined, process:
   if (facts === undefined) return false;
   if (process === "sessiond" && facts.sessiondUnavailable === true) return false;
   return facts.pendingRestart?.process !== process;
+}
+
+/** The versions of this server a browser last saw, as it keeps them between visits. */
+export interface SeenVersions {
+  readonly web: string;
+  readonly daemon?: string;
+}
+
+export function parseSeenVersions(stored: string | null | undefined): SeenVersions | undefined {
+  if (stored === null || stored === undefined || stored === "") return undefined;
+  try {
+    const value: unknown = JSON.parse(stored);
+    const web: unknown = Reflect.get(Object(value), "web");
+    const daemon: unknown = Reflect.get(Object(value), "daemon");
+    if (typeof web !== "string" || web === "") return undefined;
+    return { web, ...(typeof daemon === "string" && daemon !== "" ? { daemon } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What a page says once after its server changed underneath the reader (owner, 2026-12-07: after an
+ * update and its restart, the first page opened says so). A background update leaves no trace on a
+ * page that reloaded itself, and a restart of the session daemon ended what ran on it; the sentence
+ * carries both versions so it can be copied into a report.
+ *
+ * `seen` is what to keep, or undefined to keep what is kept. Nothing is said, and nothing kept, while
+ * the page's own build is not the server's: the page that says it is the one loaded from the new
+ * build. A daemon that does not answer is not a change.
+ */
+export function versionNews(pageVersion: string, seen: SeenVersions | undefined, facts: ServerVersionFacts): { readonly seen: SeenVersions | undefined; readonly news: string | undefined } {
+  const web = facts.runtimeVersion;
+  if (web === undefined || web === "" || web === UNKNOWN_VERSION || web !== pageVersion) return { seen: undefined, news: undefined };
+  const daemon = facts.daemonVersion ?? seen?.daemon;
+  const next: SeenVersions = { web, ...(daemon === undefined ? {} : { daemon }) };
+  if (seen === undefined) return { seen: next, news: undefined };
+  if (seen.web !== web) return { seen: next, news: `PI WEB is now ${web} (was ${seen.web}).${webNewsDaemonClause(seen.daemon, facts.daemonVersion)}` };
+  if (seen.daemon !== undefined && facts.daemonVersion !== undefined && seen.daemon !== facts.daemonVersion) {
+    return { seen: next, news: `The session daemon restarted and now runs ${facts.daemonVersion} (was ${seen.daemon}).` };
+  }
+  return { seen: next, news: undefined };
+}
+
+/**
+ * What happened to the daemon beside a web server that changed, said only from what was seen: it
+ * restarted when it runs another build than the one last seen, it still runs the one last seen, and
+ * where none was seen before only what it runs now is known.
+ */
+function webNewsDaemonClause(seenDaemon: string | undefined, daemon: string | undefined): string {
+  if (daemon === undefined) return "";
+  if (seenDaemon === undefined) return ` The web server restarted; the session daemon runs ${daemon}.`;
+  return seenDaemon === daemon ? ` The web server restarted; the session daemon still runs ${daemon}.` : ` The web server and the session daemon both restarted; the daemon now runs ${daemon} (was ${seenDaemon}).`;
 }

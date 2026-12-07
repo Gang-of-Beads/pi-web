@@ -360,7 +360,8 @@ export type PiWebUpdateState =
   | { readonly kind: "updating"; readonly version: string; readonly startedAt: string; readonly by: PiWebUpdateRun["by"]; readonly tail?: string }
   | { readonly kind: "failed"; readonly version: string; readonly at: string; readonly reason: string; readonly tail?: string }
   | { readonly kind: "restart-web"; readonly installed: string; readonly running: string }
-  | { readonly kind: "restart-daemon"; readonly installed: string; readonly running: string; readonly required: boolean }
+  /** `overdue`: the web process has run the installed build for a day and the daemon is still behind, so the reader is asked (owner, 2026-12-07). */
+  | { readonly kind: "restart-daemon"; readonly installed: string; readonly running: string; readonly required: boolean; readonly overdue?: true }
   | { readonly kind: "background"; readonly version: string; readonly waiting?: "wifi" | "idle" }
   | { readonly kind: "available"; readonly version: string }
   | { readonly kind: "manual"; readonly version: string }

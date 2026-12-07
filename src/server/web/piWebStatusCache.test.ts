@@ -12,8 +12,9 @@ describe("which statuses are answered live", () => {
       livePiWebStatus({ ...plain, waitingForDaemonRestart: ["Goal"] }),
       livePiWebStatus({ ...plain, update: { kind: "restart-daemon", installed: "2", running: "1", required: false } }),
       livePiWebStatus({ ...plain, update: { kind: "restart-daemon", installed: "2", running: "1", required: true } }),
+      livePiWebStatus({ ...plain, update: { kind: "restart-daemon", installed: "2", running: "1", required: false, overdue: true } }),
       livePiWebStatus({ ...plain, update: { kind: "restart-web", installed: "2", running: "1" } }),
-    ]).toEqual([false, true, true, true, false, true, false]);
+    ]).toEqual([false, true, true, true, false, true, true, false]);
   });
 });
 

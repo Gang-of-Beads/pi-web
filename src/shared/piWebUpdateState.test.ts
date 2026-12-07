@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PiWebUpdateFacts, PiWebUpdateRun } from "./piWebUpdateState.js";
-import { UPDATE_RUN_TIMEOUT_MS, piWebUpdateState } from "./piWebUpdateState.js";
+import { DAEMON_RESTART_REMINDER_MS, UPDATE_RUN_TIMEOUT_MS, piWebUpdateState } from "./piWebUpdateState.js";
 
 const NOW = Date.parse("2026-11-29T10:00:00.000Z");
 const newer = (left: string, right: string): boolean => left.localeCompare(right, "en", { numeric: true }) > 0;
@@ -114,6 +114,19 @@ describe("the machine's update state", () => {
       piWebUpdateState(facts({ daemonRunning: "2.202611.9", daemonRequired: "2.202611.8" })),
       piWebUpdateState(facts({ daemonRunning: "2.202611.9", daemonRequired: "2.202611.10" })),
     ].map((state) => state.kind === "restart-daemon" && state.required)).toEqual([false, true]);
+  });
+
+  it("calls a daemon overdue once the web process has run the installed build for a day, and not before or without knowing when it started", () => {
+    const behind = { daemonRunning: "2.202611.9" };
+    expect([
+      piWebUpdateState(facts({ ...behind, webStartedMs: NOW - DAEMON_RESTART_REMINDER_MS })),
+      piWebUpdateState(facts({ ...behind, webStartedMs: NOW - DAEMON_RESTART_REMINDER_MS + 1 })),
+      piWebUpdateState(facts(behind)),
+    ]).toEqual([
+      { kind: "restart-daemon", installed: "2.202611.10", running: "2.202611.9", required: false, overdue: true },
+      { kind: "restart-daemon", installed: "2.202611.10", running: "2.202611.9", required: false },
+      { kind: "restart-daemon", installed: "2.202611.10", running: "2.202611.9", required: false },
+    ]);
   });
 
   it("reads a new release by who may install it, background first", () => {

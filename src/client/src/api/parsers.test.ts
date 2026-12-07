@@ -269,6 +269,23 @@ describe("API parsers", () => {
     expect([status(["Updates", "", 3, "Goals"]), status([]), status("Updates"), status(undefined)]).toEqual([["Updates", "Goals"], undefined, undefined, undefined]);
   });
 
+  it("reads a daemon restart as overdue only where the machine says so", () => {
+    const update = (state: unknown) => parsePiWebStatusResponse({
+      packageName: "@gang-of-beads/pi-web",
+      generatedAt: "now",
+      components: {
+        web: { component: "web", label: "Web/UI", runtimeVersion: "2.0.0", available: true, stale: false },
+        sessiond: { component: "sessiond", label: "Session daemon", runtimeVersion: "1.0.0", available: true, stale: true },
+      },
+      release: { packageName: "@gang-of-beads/pi-web", updateAvailable: false },
+      commands: {},
+      messages: [],
+      update: state,
+    }).update;
+    const behind = { kind: "restart-daemon", installed: "2.0.0", running: "1.0.0", required: false };
+    expect([update({ ...behind, overdue: true }), update(behind), update({ ...behind, overdue: "yes" })]).toEqual([{ ...behind, overdue: true }, behind, behind]);
+  });
+
   it("parses desired and active PI WEB plugin lifecycle responses", () => {
     const recovery = {
       showSafeStart: "pi-web plugins safe-start show",
@@ -1203,16 +1220,16 @@ describe("parseMachine", () => {
 describe("the web server's version facts", () => {
   const component = (runtimeVersion: string, more: Record<string, unknown> = {}) => ({ runtimeVersion, installedVersion: "2.0.1", stale: runtimeVersion !== "2.0.1", available: true, ...more });
 
-  it("names the stale process, the web server first, and a session daemon that did not answer", () => {
+  it("names the stale process, the web server first, and the daemon's version only from a daemon that answered", () => {
     expect([
       parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: component("2.0.1") } }),
       parseWebServerVersion({ components: { web: component("2.0.0"), sessiond: component("2.0.0") } }),
       parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: component("2.0.0") } }),
-      parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: { available: false, stale: false } } }),
+      parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: component("2.0.0", { available: false, stale: false }) } }),
     ]).toEqual([
-      { runtimeVersion: "2.0.1" },
-      { runtimeVersion: "2.0.0", pendingRestart: { process: "web", installedVersion: "2.0.1", runningVersion: "2.0.0" } },
-      { runtimeVersion: "2.0.1", pendingRestart: { process: "sessiond", installedVersion: "2.0.1", runningVersion: "2.0.0" } },
+      { runtimeVersion: "2.0.1", daemonVersion: "2.0.1" },
+      { runtimeVersion: "2.0.0", daemonVersion: "2.0.0", pendingRestart: { process: "web", installedVersion: "2.0.1", runningVersion: "2.0.0" } },
+      { runtimeVersion: "2.0.1", daemonVersion: "2.0.0", pendingRestart: { process: "sessiond", installedVersion: "2.0.1", runningVersion: "2.0.0" } },
       { runtimeVersion: "2.0.1", sessiondUnavailable: true },
     ]);
   });

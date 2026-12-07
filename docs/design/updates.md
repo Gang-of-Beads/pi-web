@@ -51,7 +51,8 @@ plugin whose web process runs an older copy too, since a daemon restart alone wo
 
 A status that says something about to change is answered live rather than from the web process's
 one-minute cache (`livePiWebStatus`): an update under way, a session daemon that does not answer,
-plugins waiting for it, and a daemon restart the build requires (it names the sessions running now). A restart started from the page forgets the cached status, and once the
+plugins waiting for it, and a daemon restart the reader is asked for, one the build requires or one
+that has waited a day (`overdue`; it names the sessions running now). A restart started from the page forgets the cached status, and once the
 page's realtime socket opens again it reads the plugin manifest and the status again, so a daemon
 restart made from the Updates page or a terminal brings the pages back without a reload. The strip's
 own restart reloads the page only once the daemon answers again with none of those plugins waiting.
