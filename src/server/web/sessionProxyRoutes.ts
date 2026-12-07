@@ -90,10 +90,10 @@ export function registerSessionProxyRoutes(app: FastifyInstance, daemon: Session
    * process is new while the daemon keeps its old build until it restarts, and that daemon answers
    * 200 with a session that loads everything (review r37, r38). Unknown is not support.
    */
-  const launchUnread = async (request: { method: string; body?: unknown }): Promise<boolean> => {
+  const launchUnconfirmed = async (request: { method: string; body?: unknown }): Promise<boolean> => {
     if (request.method !== "POST" || !isRecord(request.body) || request.body["launch"] === undefined) return false;
     try {
-      const runtime = await daemon.request("GET", "/runtime");
+      const runtime = await daemon.request("GET", "/runtime", undefined, { signal: AbortSignal.timeout(SESSION_PROXY_DEADLINE_MS) });
       const answer: unknown = runtime.statusCode === 200 ? parseJson(runtime.body) : undefined;
       return !(isRecord(answer) && (parseKnownPiWebCapabilities(answer["capabilities"]) ?? []).includes(PI_WEB_CAPABILITIES.sessionLaunch));
     } catch {
@@ -101,7 +101,7 @@ export function registerSessionProxyRoutes(app: FastifyInstance, daemon: Session
     }
   };
   app.all(`${prefix}/sessions`, async (request, reply) => {
-    if (await launchUnread(request)) return reply.code(409).send({ error: "The session daemon on this machine does not read launch yet. Restart it, then create the session again." });
+    if (await launchUnconfirmed(request)) return reply.code(409).send({ error: "The session daemon on this machine did not confirm that it reads launch. Restart it if it is older than this update, then create the session again." });
     return proxy(request, reply);
   });
   for (const path of DEFERRED_IMAGE_ROUTES) {

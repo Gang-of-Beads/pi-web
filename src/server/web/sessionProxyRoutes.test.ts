@@ -68,6 +68,12 @@ describe("machine-scoped session proxy routes", () => {
 
     expect([older.statusCode, silent.statusCode, current.statusCode, plain.statusCode]).toEqual([409, 409, 200, 200]);
     expect(daemon.requests.map(({ method, path }) => `${method} ${path}`)).toEqual(["GET /runtime", "GET /runtime", "GET /runtime", "POST /sessions", "POST /sessions"]);
+    expect(daemon.requests.slice(3)).toEqual([
+      { method: "POST", path: "/sessions", body: { cwd: "/repo", launch: { extensions: [] } } },
+      { method: "POST", path: "/sessions", body: { cwd: "/repo" } },
+    ]);
+    expect(older.body).toContain("did not confirm that it reads launch");
+    expect(silent.body).toContain("did not confirm that it reads launch");
   });
 
   it("forwards the machine status snapshot request to the daemon", async () => {

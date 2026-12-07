@@ -39,10 +39,11 @@ const LIST_MAX_ENTRIES = 200;
 const EXTENSION_SOURCE = /^(?:[/~]|[A-Za-z][A-Za-z0-9+.-]*:)/u;
 /** pi reads `+name` and `-name` as changes to its default selection, which restrict nothing; a launch names what the session may use. */
 const TOOL_MODIFIER = /^[+-]/u;
+const TOOL_NAME_RULE = { refuses: (entry: string): boolean => TOOL_MODIFIER.test(entry), says: "must be tool names, without + or -" };
 const ENTRY_RULES: Readonly<Record<(typeof LIST_FIELDS)[number], { readonly refuses: (entry: string) => boolean; readonly says: string }>> = {
   extensions: { refuses: (entry) => !EXTENSION_SOURCE.test(entry), says: "must be absolute paths or package sources such as npm:name@1.2.3" },
-  tools: { refuses: (entry) => TOOL_MODIFIER.test(entry), says: "must be tool names, without + or -" },
-  excludeTools: { refuses: (entry) => TOOL_MODIFIER.test(entry), says: "must be tool names, without + or -" },
+  tools: TOOL_NAME_RULE,
+  excludeTools: TOOL_NAME_RULE,
 };
 const ENTRY_MAX_LENGTH = 4_096;
 const APPEND_SYSTEM_PROMPT_MAX_LENGTH = 100_000;
@@ -62,7 +63,7 @@ function stringList(record: Record<string, unknown>, field: (typeof LIST_FIELDS)
 function appendedPrompt(record: Record<string, unknown>): string | undefined {
   const value = record["appendSystemPrompt"];
   if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.trim() === "" || value.length > APPEND_SYSTEM_PROMPT_MAX_LENGTH) throw new Error("launch.appendSystemPrompt must be a non-empty string");
+  if (typeof value !== "string" || value.trim() === "" || value.length > APPEND_SYSTEM_PROMPT_MAX_LENGTH) throw new Error(`launch.appendSystemPrompt must be a non-empty string of at most ${String(APPEND_SYSTEM_PROMPT_MAX_LENGTH)} characters`);
   return value;
 }
 

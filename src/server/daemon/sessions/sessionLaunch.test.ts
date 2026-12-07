@@ -27,7 +27,7 @@ describe("the launch a create request asks for", () => {
     ["a field it does not know", { extension: [] }],
     ["a list that is not a list", { tools: "read" }],
     ["an entry that is not a string", { tools: [1] }],
-    ["an empty entry", { extensions: [" "] }],
+    ["an empty entry", { tools: [" "] }],
     ["an over-long entry", { tools: ["x".repeat(4_097)] }],
     ["an over-long list", { tools: Array.from({ length: 201 }, () => "read") }],
     ["a relative extension path, which another folder would read as another file", { extensions: ["./tools/x.ts"] }],
@@ -41,8 +41,9 @@ describe("the launch a create request asks for", () => {
     expect(() => parseSessionLaunch(value)).toThrow(/launch/u);
   });
 
-  it("says an over-long entry is over-long", () => {
+  it("says an over-long entry or appended prompt is over-long", () => {
     expect(() => parseSessionLaunch({ tools: ["x".repeat(4_097)] })).toThrow(/at most 4096 characters/u);
+    expect(() => parseSessionLaunch({ appendSystemPrompt: "x".repeat(100_001) })).toThrow(/at most 100000 characters/u);
   });
 });
 
