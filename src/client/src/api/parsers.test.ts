@@ -269,6 +269,23 @@ describe("API parsers", () => {
     expect([status(["Updates", "", 3, "Goals"]), status([]), status("Updates"), status(undefined)]).toEqual([["Updates", "Goals"], undefined, undefined, undefined]);
   });
 
+  it("reads a daemon restart as overdue only where the machine says so", () => {
+    const update = (state: unknown) => parsePiWebStatusResponse({
+      packageName: "@gang-of-beads/pi-web",
+      generatedAt: "now",
+      components: {
+        web: { component: "web", label: "Web/UI", runtimeVersion: "2.0.0", available: true, stale: false },
+        sessiond: { component: "sessiond", label: "Session daemon", runtimeVersion: "1.0.0", available: true, stale: true },
+      },
+      release: { packageName: "@gang-of-beads/pi-web", updateAvailable: false },
+      commands: {},
+      messages: [],
+      update: state,
+    }).update;
+    const behind = { kind: "restart-daemon", installed: "2.0.0", running: "1.0.0", required: false };
+    expect([update({ ...behind, overdue: true }), update(behind), update({ ...behind, overdue: "yes" })]).toEqual([{ ...behind, overdue: true }, behind, behind]);
+  });
+
   it("parses desired and active PI WEB plugin lifecycle responses", () => {
     const recovery = {
       showSafeStart: "pi-web plugins safe-start show",

@@ -137,8 +137,8 @@ describe("after the session daemon restarted for waiting plugins", () => {
     const behind = { kind: "restart-daemon", installed: "2.0.0", running: "1.0.0", required: false } as const;
     expect([updateStrip(waitedADay), updateStrip(behind), updateStateKey(waitedADay), updateStateKey(behind)]).toEqual(["restart-daemon", "none", "restart-daemon:2.0.0:overdue", "restart-daemon:2.0.0"]);
     expect([daemonStripWords(waitedADay, [], []), daemonStripWords(waitedADay, ["Goal"], ["api · fix"])]).toEqual([
-      "PI WEB 2.0.0 has waited a day for the session daemon to restart. Restart to finish: nothing is running right now.",
-      "PI WEB 2.0.0 has waited a day for the session daemon to restart, and Goal waits for it. Restart to finish, which stops 1 running session.",
+      "PI WEB 2.0.0 was installed a day ago and the session daemon still runs 1.0.0. Restart to finish: nothing is running right now.",
+      "PI WEB 2.0.0 was installed a day ago and the session daemon still runs 1.0.0; Goal waits for its restart. Restart to finish, which stops 1 running session.",
     ]);
   });
 

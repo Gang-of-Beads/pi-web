@@ -34,10 +34,10 @@ export function livePiWebStatus(status: PiWebStatusResponse): boolean {
   return status.update?.kind === "updating" || !status.components.sessiond.available || (status.waitingForDaemonRestart?.length ?? 0) > 0 || restartDue(status);
 }
 
-/** A due daemon restart names the sessions it would stop, which start and end by the minute; a web restart stops none. */
+/** A daemon restart the reader is asked for (required, or behind for a day) names the sessions it would stop, which start and end by the minute; a web restart stops none. */
 function restartDue(status: PiWebStatusResponse): boolean {
   const update = status.update;
-  return update?.kind === "restart-daemon" && update.required;
+  return update?.kind === "restart-daemon" && (update.required || update.overdue === true);
 }
 
 export function createPiWebStatusCache(load: (options: PiWebStatusCacheLoadOptions) => Promise<PiWebStatusResponse>, options: PiWebStatusCacheOptions = {}): PiWebStatusCache {

@@ -89,7 +89,7 @@ export function daemonStripWords(state: PiWebUpdateState | undefined, waiting: r
   const ending = daemonRestartEnding(running);
   const due = state?.kind === "restart-daemon" && (state.required || state.overdue === true) ? state : undefined;
   if (due === undefined) return `${pluginsWait(waiting)} for a restart${ending}`;
-  if (!due.required) return `PI WEB ${due.installed} has waited a day for the session daemon to restart${waiting.length === 0 ? "" : `, and ${pluginsWait(waiting)} for it`}. Restart to finish${ending}`;
+  if (!due.required) return `PI WEB ${due.installed} was installed a day ago and the session daemon still runs ${due.running}${waiting.length === 0 ? "" : `; ${pluginsWait(waiting)} for its restart`}. Restart to finish${ending}`;
   const installed = due.installed;
   return waiting.length === 0 ? `PI WEB ${installed} is installed. Restart to finish${ending}` : `PI WEB ${installed} is installed and ${pluginsWait(waiting)} for the restart. Restart to finish${ending}`;
 }

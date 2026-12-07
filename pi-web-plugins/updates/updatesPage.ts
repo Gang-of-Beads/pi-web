@@ -270,7 +270,8 @@ function dueRestart(status: PiWebStatusResponse, state: PiWebUpdateState, now: n
   const keyed = canRestart(status, "web");
   const waiting = status.waitingForDaemonRestart ?? [];
   const web = state.kind === "restart-web" ? state : undefined;
-  const daemon = state.kind === "restart-daemon" && (state.required || selfRestarting(status, "piWeb") !== undefined) ? state : undefined;
+  /** A daemon behind for a day is on the badge and the strip in every mode: the page they point to has its row and its key (review r44, r46). */
+  const daemon = state.kind === "restart-daemon" && (state.required || state.overdue === true || selfRestarting(status, "piWeb") !== undefined) ? state : undefined;
   if (web === undefined && daemon === undefined && waiting.length === 0) return undefined;
   const daemonInvolved = daemon !== undefined || waiting.length > 0;
   const stops = (status.openTerminals ?? 0) > 0 ? restartConfirmation(status, now) : daemonRestartStops(freshRunningSessions(status, now));

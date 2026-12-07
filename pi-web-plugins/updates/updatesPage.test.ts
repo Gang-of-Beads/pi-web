@@ -229,6 +229,8 @@ describe("Restart to finish", () => {
   it("keeps manual Restart available while Auto waits for an open terminal", () => {
     const behind = status({ update: { kind: "restart-daemon", installed: "2", running: "1", required: false } });
     expect(group(model(behind).page, "restart")).toBeUndefined();
+    const waitedADay = restartGroup({ ...behind, update: { kind: "restart-daemon", installed: "2", running: "1", required: false, overdue: true } });
+    expect([waitedADay.rows?.[0]?.[0], waitedADay.restarted]).toEqual(["PI WEB 2 is installed", ["sessiond"]]);
     const pending = restartGroup({ ...behind, updateModes: { piWeb: "auto", extensions: "ask" }, runningSessions: [], openTerminals: 1 });
     expect(pending.rows?.[0]?.[1]).toContain("Auto is waiting for open terminals to close.");
     expect(pending.restarted).toEqual(["sessiond"]);

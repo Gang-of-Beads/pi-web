@@ -307,15 +307,15 @@ export const appStyles = css`${unsafeCSS(uiIconStyle)}
   .reload-banner { display: flex; align-items: center; gap: var(--pi-space-4); flex-wrap: wrap; box-sizing: border-box; margin: 0 var(--pi-chat-gutter) var(--pi-space-5); border: 1px solid var(--pi-warning-border); border-radius: var(--pi-radius-lg); background: var(--pi-warning-surface); color: var(--pi-warning); padding: var(--pi-space-4) var(--pi-space-6); font-size: var(--pi-text-sm); }
   /* The banner sits in the same column as the transcript controls, which are
      all 44px on a finger; a 32px row here was a second touch floor. */
+  .reload-banner button { box-sizing: border-box; min-height: var(--pi-control-height); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-surface); color: var(--pi-text); cursor: pointer; padding: var(--pi-space-2) var(--pi-space-5); }
+  @media (pointer: coarse) { .reload-banner button { min-height: var(--pi-control-height-touch); } }
+  @media (hover: hover) { .reload-banner button:hover { border-color: var(--pi-accent); } }
   /* The news is a sentence, not a state with a key: it wraps beside its close button, which on a phone otherwise fell to a row of its own under three lines of text. */
   .reload-banner.news { flex-wrap: nowrap; align-items: flex-start; border-color: var(--pi-border); background: var(--pi-surface); color: var(--pi-text); }
   .reload-banner.news span { flex: 1 1 auto; min-width: 0; user-select: text; -webkit-user-select: text; cursor: text; }
   .reload-banner.news .dismiss { flex: none; }
   /* Which page asked and which server answered: a phone has no hover for a title, and a strip naming a version nobody runs could not be traced to its server (owner, 2026-12-07). */
-  .reload-banner .origin { opacity: 0.75; user-select: text; -webkit-user-select: text; }
-  .reload-banner button { box-sizing: border-box; min-height: var(--pi-control-height); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-surface); color: var(--pi-text); cursor: pointer; padding: var(--pi-space-2) var(--pi-space-5); }
-  @media (pointer: coarse) { .reload-banner button { min-height: var(--pi-control-height-touch); } }
-  @media (hover: hover) { .reload-banner button:hover { border-color: var(--pi-accent); } }
+  .reload-banner .origin { user-select: text; -webkit-user-select: text; }
   .reload-banner .dismiss { margin-left: auto; min-width: var(--pi-control-height); padding: var(--pi-space-2); font-size: var(--pi-text-md); line-height: 1; }
   @media (pointer: coarse) { .reload-banner .dismiss { min-width: var(--pi-control-height-touch); } }
 `;
@@ -334,11 +334,21 @@ const VERSION_STRIP_DISMISSED_KEY = "pi-web.versionStrip.dismissed";
 /** The server version this tab already reloaded itself for: a reload that does not change the page must not loop. */
 const RELOADED_FOR_KEY = "pi-web.versionStrip.reloadedFor";
 
-/** A value this tab kept, so a reload keeps it; nothing when the tab cannot store. */
-/** The versions of this server this browser last saw (`versionNews`), kept across visits. */
-const SEEN_VERSIONS_KEY = "pi-web.versionNews.seen";
+/**
+ * The versions of this server this browser last saw (`versionNews`), kept across visits, by the
+ * application's own address: two PI WEBs under one host, each at its path, are two servers.
+ */
+function seenVersionsKey(): string {
+  return `pi-web.versionNews.seen:${new URL(document.baseURI).pathname}`;
+}
 /** How long the news of a changed server stays before it leaves by itself, unless the reader touched it. */
 const VERSION_NEWS_SHOWN_MS = 5_000;
+
+/** The address this page's application lives at: its host, and its path where it is not the root. */
+function servedFrom(): string {
+  const base = new URL(document.baseURI);
+  return base.pathname === "/" ? base.host : `${base.host}${base.pathname}`;
+}
 
 function readBrowserValue(key: string): string | undefined {
   try {
@@ -356,6 +366,7 @@ function keepBrowserValue(key: string, value: string): void {
   }
 }
 
+/** A value this tab kept, so a reload keeps it; nothing when the tab cannot store. */
 function readTabValue(key: string): string | undefined {
   try {
     return sessionStorage.getItem(key) ?? undefined;
@@ -1258,6 +1269,7 @@ export class PiWebApp extends LitElement {
 
   private readonly onDocumentVisibilityChange = () => {
     this.lookingSince = document.visibilityState === "visible" ? Date.now() : undefined;
+    this.stopVersionNewsTimer();
     this.armVersionNewsTimer();
     if (document.visibilityState === "visible") this.instantActions.pageShown();
     else this.instantActions.pageHidden();
@@ -1539,7 +1551,7 @@ export class PiWebApp extends LitElement {
       case "reload":
         return html`
           <div class="reload-banner" role="status" aria-live="polite">
-            <span>PI WEB ${this.versionStrip.kind === "reload" ? this.versionStrip.serverVersion : ""} is ready. <span class="origin">This page runs ${__PI_WEB_CLIENT_VERSION__}, from ${window.location.host}.</span></span>
+            <span>PI WEB ${this.versionStrip.kind === "reload" ? this.versionStrip.serverVersion : ""} is ready. <span class="origin">This page runs ${__PI_WEB_CLIENT_VERSION__}, from ${servedFrom()}.</span></span>
             <button type="button" @click=${() => { this.hardReloadApp(); }}>Reload</button>${dismiss}
           </div>`;
       case "updating": {
@@ -1674,14 +1686,27 @@ export class PiWebApp extends LitElement {
    * was looked at, unless the reader pressed it: then it stays until closed, to be copied.
    */
   private sayVersionNews(facts: ServerVersionFacts): void {
-    const { seen, news } = versionNews(__PI_WEB_CLIENT_VERSION__, parseSeenVersions(readBrowserValue(SEEN_VERSIONS_KEY)), facts);
-    if (seen !== undefined) keepBrowserValue(SEEN_VERSIONS_KEY, JSON.stringify(seen));
-    if (news === undefined) return;
-    this.versionNewsText = `${news} Noticed ${new Date().toLocaleString()}.`;
+    /** A tab in the background would spend the one telling unseen: the tab that is looked at says it. */
+    if (document.visibilityState !== "visible") return;
+    const key = seenVersionsKey();
+    const { seen, news } = versionNews(__PI_WEB_CLIENT_VERSION__, parseSeenVersions(readBrowserValue(key)), facts);
+    if (seen === undefined) return;
+    const kept = JSON.stringify(seen);
+    keepBrowserValue(key, kept);
+    /** Said only once it is kept: a browser that cannot store it would say it again at every check. */
+    if (news === undefined || readBrowserValue(key) !== kept) return;
+    this.versionNewsText = `${news} Noticed ${new Date().toISOString()}.`;
     this.versionNewsHeld = false;
+    this.stopVersionNewsTimer();
     this.armVersionNewsTimer();
   }
 
+  private stopVersionNewsTimer(): void {
+    if (this.versionNewsTimer !== undefined) window.clearTimeout(this.versionNewsTimer);
+    this.versionNewsTimer = undefined;
+  }
+
+  /** The five seconds are time the page was looked at: they start again each time the tab comes back. */
   private armVersionNewsTimer(): void {
     if (this.versionNewsText === undefined || this.versionNewsTimer !== undefined || document.visibilityState !== "visible") return;
     this.versionNewsTimer = window.setTimeout(() => {
@@ -1993,8 +2018,7 @@ export class PiWebApp extends LitElement {
     if (this.livenessTimer !== undefined) window.clearInterval(this.livenessTimer);
     this.livenessTimer = undefined;
     if (this.versionRecheckTimer !== undefined) window.clearInterval(this.versionRecheckTimer);
-    if (this.versionNewsTimer !== undefined) window.clearTimeout(this.versionNewsTimer);
-    this.versionNewsTimer = undefined;
+    this.stopVersionNewsTimer();
     this.versionRecheckTimer = undefined;
     window.removeEventListener("online", this.onBrowserOnline);
     this.pluginRetry.dispose();

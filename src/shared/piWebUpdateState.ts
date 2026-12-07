@@ -89,7 +89,9 @@ function backgroundWait(facts: PiWebUpdateFacts): { waiting?: "wifi" | "idle" } 
  * How long a daemon may stay behind the installed build before the reader is asked. A daemon one
  * build behind serves the same page, and Auto restarts it once nothing runs; on a machine where
  * something always runs that moment never comes and nothing said so (owner, 2026-12-07: remind
- * after a day). Counted from the start of the web process, which an update restarts.
+ * after a day). Counted from the start of the web process, which an update restarts. Any other
+ * restart of the web process starts the day again, so a machine whose web process restarts more
+ * often than daily is not reminded: the time the daemon fell behind is not kept anywhere.
  */
 export const DAEMON_RESTART_REMINDER_MS = 24 * 60 * 60 * 1000;
 
