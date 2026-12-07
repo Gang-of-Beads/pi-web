@@ -3,8 +3,9 @@
  * server underneath it is upgraded. Every client-side fix shipped during that
  * time is invisible to the reader, who reports the same defect again - the
  * expensive way to learn the tab is stale. The server states its version; a
- * mismatch is an offer to reload, never an automatic one: reloading is the
- * reader's move, made when it will not lose them anything.
+ * mismatch is an offer to reload. The page takes the offer by itself only
+ * once for each version, when nothing of the reader's is in the way
+ * (`reloadWhenIdle`); otherwise reloading is the reader's move.
  */
 /** The version a server or a page answers when it cannot read its own package version. */
 const UNKNOWN_VERSION = "0.0.0-dev";
@@ -25,6 +26,11 @@ export function reloadOffer(clientVersion: string, serverVersion: string | undef
  */
 export function reloadedVersions(stored: string | undefined): readonly string[] {
   return stored === undefined || stored === "" ? [] : stored.split("\n");
+}
+
+/** The versions as the tab keeps them, read back by `reloadedVersions`. */
+export function storedReloadedVersions(versions: readonly string[]): string {
+  return versions.join("\n");
 }
 
 /** The server process that can run a build older than the one installed. */

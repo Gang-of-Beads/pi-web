@@ -165,7 +165,7 @@ import "./appShell/AppPanelEdgeControl";
 import { goToScope, type GoToScope, type NavigateListScope, type ShownPageKind } from "../goToScope";
 import { quickSwitcherSessionStates, sessionIdsIn } from "../quickSwitcher";
 import { noteRecentOpen, quickOpenRow, readQuickOpenScope, readRecentOpens, writeQuickOpenScope, type QuickOpenRow, type QuickOpenScope, type RecentOpen } from "../quickOpen";
-import { reloadedVersions, restartHasLanded, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
+import { reloadedVersions, restartHasLanded, storedReloadedVersions, versionNotice, versionNoticeKey, type StaleProcess, type VersionNotice } from "../versionSkew";
 import { daemonRestartLanded, daemonStripWords, stripChoice, stripDismissalKey, stripRunning, waitingDismissalSpent } from "../updateStateWords";
 import { daemonRestartStops } from "../../../shared/serviceRestart";
 import { CORE_STATUS_FLAGS } from "../../../shared/machineStatus";
@@ -1048,7 +1048,7 @@ export class PiWebApp extends LitElement {
   private quickSwitcherMachineId: string | undefined;
   @state() private versionStrip: VersionNotice = { kind: "none" };
   @state() private dismissedVersionStrip: string | undefined = readTabValue(VERSION_STRIP_DISMISSED_KEY);
-  /** The version whose build this page already reloaded itself for, so a reload that lands does not loop. */
+  /** Every server version this page already reloaded itself for, so a reload that lands does not loop. */
   private autoReloadedFor: readonly string[] = reloadedVersions(readTabValue(RELOADED_FOR_KEY));
   private idleReloadTimer: number | undefined;
   @state() private stripRestarting = false;
@@ -1652,7 +1652,7 @@ export class PiWebApp extends LitElement {
       return;
     }
     this.autoReloadedFor = [...this.autoReloadedFor, waiting];
-    keepTabValue(RELOADED_FOR_KEY, this.autoReloadedFor.join("\n"));
+    keepTabValue(RELOADED_FOR_KEY, storedReloadedVersions(this.autoReloadedFor));
     /**
      * The reload is remembered in the tab's storage, which is all that survives it. Where that cannot
      * be written (storage blocked or full), a page that comes back still old would reload again and

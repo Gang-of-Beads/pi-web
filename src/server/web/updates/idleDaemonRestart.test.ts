@@ -129,7 +129,7 @@ describe("the idle restarter", () => {
     expect(restart).toHaveBeenCalledTimes(2);
   });
 
-  /** Each check the daemon is still due for the given status; the answers, and how many restarts they started. */
+  /** One check per status, five minutes apart unless told otherwise, with the cached and the fresh read the same: the answers, and how many restarts they started. */
   async function checksOver(states: readonly PiWebStatusResponse[], clock: { ms: number } = { ms: 0 }, advanceMs = 5 * 60 * 1000) {
     const restart = vi.fn(() => Promise.resolve());
     let current = states[0] ?? due;
@@ -170,6 +170,18 @@ describe("the idle restarter", () => {
     const almostADay = IDLE_RESTART_RETRY_MS - 60_000;
     expect(await checksOver([due, due, due], { ms: 1_000 }, almostADay / 2 + 60_000)).toEqual({ answers: ["restart", "nothing-due", "restart"], restarts: 2 });
     expect(await checksOver([due, due], { ms: 1_000 }, almostADay)).toEqual({ answers: ["restart", "nothing-due"], restarts: 1 });
+  });
+
+  it("does not restart again when the fresh status lists only what it already restarted for", async () => {
+    const restart = vi.fn(() => Promise.resolve());
+    let cached = waitingFor("goals");
+    const subject = restarter({ restart, status: () => Promise.resolve(cached), freshStatus: () => Promise.resolve(waitingFor("goals")) });
+    const first = await subject.check();
+    cached = waitingFor("goals", "files");
+    const second = await subject.check();
+    subject.stop();
+    expect([first, second]).toEqual(["restart", "nothing-due"]);
+    expect(restart).toHaveBeenCalledOnce();
   });
 
   it("runs one check at a time", async () => {

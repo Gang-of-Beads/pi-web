@@ -81,18 +81,18 @@ export function createIdleDaemonRestarter(deps: IdleDaemonRestarterDeps): IdleDa
    */
   const triedAt = new Map<string, number>();
   const now = deps.now ?? Date.now;
-  const untried = (status: PiWebStatusResponse): boolean => restartReasons(status).some((reason) => now() - (triedAt.get(reason) ?? -Infinity) >= IDLE_RESTART_RETRY_MS);
+  const anyReasonDue = (status: PiWebStatusResponse): boolean => restartReasons(status).some((reason) => now() - (triedAt.get(reason) ?? -Infinity) >= IDLE_RESTART_RETRY_MS);
   const decide = async (): Promise<IdleRestartDecision> => {
     if (!deps.enabled()) return "off";
     if (!deps.restartSupported()) return "nothing-due";
     const cached = await deps.status();
-    if (!untried(cached)) return "nothing-due";
     const first = idleDaemonRestartDecision(cached);
     if (first !== "restart") return first;
+    if (!anyReasonDue(cached)) return "nothing-due";
     const fresh = await deps.freshStatus();
     const decision = idleDaemonRestartDecision(fresh);
     if (decision !== "restart") return decision;
-    if (!untried(fresh)) return "nothing-due";
+    if (!anyReasonDue(fresh)) return "nothing-due";
     if (!idle(await deps.activity()) || deps.busy()) return "busy";
     if (!deps.enabled()) return "off";
     const reasons = restartReasons(fresh);

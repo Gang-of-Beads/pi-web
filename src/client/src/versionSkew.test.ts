@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reloadedVersions, restartHasLanded, reloadOffer } from "./versionSkew";
+import { reloadedVersions, restartHasLanded, reloadOffer, storedReloadedVersions } from "./versionSkew";
 
 /**
  * A tab keeps running the bundle it loaded across server upgrades, and every
@@ -47,7 +47,7 @@ describe("a restart asked from the strip", () => {
 
 describe("the versions a tab reloaded itself for", () => {
   it("are every one it kept, so two versions answering in turn are each reloaded for once", () => {
-    expect([reloadedVersions(undefined), reloadedVersions(""), reloadedVersions("2.202612.3"), reloadedVersions(["2.202612.3", "2.202612.4"].join("\n"))]).toEqual([
+    expect([reloadedVersions(undefined), reloadedVersions(""), reloadedVersions("2.202612.3"), reloadedVersions(storedReloadedVersions(["2.202612.3", "2.202612.4"]))]).toEqual([
       [],
       [],
       ["2.202612.3"],
