@@ -30,7 +30,7 @@ export interface PiWebUpdateFacts {
   /** The oldest session daemon build this web build works with; an older one must be restarted. */
   readonly daemonRequired: string | undefined;
   readonly run: PiWebUpdateRun | undefined;
-  /** When the web process that answers started (epoch ms, taken once at its start): a failure that ended before it, for the version it runs, is over. */
+  /** When the web process that answers started (epoch ms, taken once at its start): a failure that ended before it, for the version it runs, is over, and a daemon still behind a day after it is overdue. */
   readonly webStartedMs?: number;
   /** A git checkout's version moves with `git pull`, before its build: a version there says nothing about an install finishing. */
   readonly versionFollowsInstall?: boolean;

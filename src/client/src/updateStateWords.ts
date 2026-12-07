@@ -21,8 +21,8 @@ export const UPDATE_STATE_WORDS: Readonly<Record<PiWebUpdateState["kind"], strin
 /** The notice a dismissal hides: the same state for the same versions, so a later change shows again. */
 export function updateStateKey(state: PiWebUpdateState): string {
   const versions = "version" in state ? state.version : "installed" in state ? state.installed : "";
-  /** The reminder after a day is a strip of its own: closing an earlier one for these versions does not hide it. */
-  return `${state.kind}:${versions}${state.kind === "restart-daemon" && state.overdue === true ? ":overdue" : ""}`;
+  /** The reminder after a day is a strip of its own: closing an earlier one for these versions does not hide it. A required restart draws the same strip either way. */
+  return `${state.kind}:${versions}${state.kind === "restart-daemon" && !state.required && state.overdue === true ? ":overdue" : ""}`;
 }
 
 /**
@@ -67,9 +67,12 @@ export function updateStrip(state: PiWebUpdateState | undefined, waiting: readon
     case "restart-web":
       return state.kind;
     case "restart-daemon":
-      /** A daemon one build behind serves the same page: asking for a restart (it ends sessions) is the web build's call. */
+      /**
+       * A daemon one build behind serves the same page: asking for a restart (it ends sessions) is the
+       * web build's call. An older daemon the web build cannot work with is a strip of its own; one it
+       * can wait for is not, until it has waited a day.
+       */
       return state.required || state.overdue === true ? "restart-daemon" : daemonNeeded;
-    /** An older daemon the web build cannot work with is a strip of its own; one it can wait for is not, until it has waited a day. */
     case "background":
     case "available":
     case "manual":
@@ -89,9 +92,8 @@ export function daemonStripWords(state: PiWebUpdateState | undefined, waiting: r
   const ending = daemonRestartEnding(running);
   const due = state?.kind === "restart-daemon" && (state.required || state.overdue === true) ? state : undefined;
   if (due === undefined) return `${pluginsWait(waiting)} for a restart${ending}`;
-  if (!due.required) return `PI WEB ${due.installed} was installed a day ago and the session daemon still runs ${due.running}${waiting.length === 0 ? "" : `; ${pluginsWait(waiting)} for its restart`}. Restart to finish${ending}`;
-  const installed = due.installed;
-  return waiting.length === 0 ? `PI WEB ${installed} is installed. Restart to finish${ending}` : `PI WEB ${installed} is installed and ${pluginsWait(waiting)} for the restart. Restart to finish${ending}`;
+  if (!due.required) return `PI WEB ${due.installed} was installed at least a day ago and the session daemon still runs ${due.running}${waiting.length === 0 ? "" : `; ${pluginsWait(waiting)} for its restart`}. Restart to finish${ending}`;
+  return waiting.length === 0 ? `PI WEB ${due.installed} is installed. Restart to finish${ending}` : `PI WEB ${due.installed} is installed and ${pluginsWait(waiting)} for the restart. Restart to finish${ending}`;
 }
 
 /**

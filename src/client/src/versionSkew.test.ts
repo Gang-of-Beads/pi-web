@@ -70,9 +70,19 @@ describe("the news of a server that changed since this browser last saw it", () 
       versionNews("2.0.0", seen, server("2.0.0", "1.0.0")),
       versionNews("2.0.0", seen, server("2.0.0")),
     ]).toEqual([
-      { seen: { web: "2.0.0", daemon: "2.0.0" }, news: "PI WEB is now 2.0.0 (was 1.0.0). The web server and the session daemon both restarted." },
+      { seen: { web: "2.0.0", daemon: "2.0.0" }, news: "PI WEB is now 2.0.0 (was 1.0.0). The web server and the session daemon both restarted; the daemon now runs 2.0.0 (was 1.0.0)." },
       { seen: { web: "2.0.0", daemon: "1.0.0" }, news: "PI WEB is now 2.0.0 (was 1.0.0). The web server restarted; the session daemon still runs 1.0.0." },
       { seen: { web: "2.0.0", daemon: "1.0.0" }, news: "PI WEB is now 2.0.0 (was 1.0.0)." },
+    ]);
+  });
+
+  it("says of the daemon only what it saw: one already on the new build did not restart, and one never seen before just runs what it runs", () => {
+    expect([
+      versionNews("2.0.0", { web: "1.0.0", daemon: "2.0.0" }, server("2.0.0", "2.0.0")).news,
+      versionNews("2.0.0", { web: "1.0.0" }, server("2.0.0", "2.0.0")).news,
+    ]).toEqual([
+      "PI WEB is now 2.0.0 (was 1.0.0). The web server restarted; the session daemon still runs 2.0.0.",
+      "PI WEB is now 2.0.0 (was 1.0.0). The web server restarted; the session daemon runs 2.0.0.",
     ]);
   });
 
@@ -95,6 +105,7 @@ describe("the news of a server that changed since this browser last saw it", () 
   it("says nothing when nothing changed, or when the daemon merely does not answer", () => {
     const seen = { web: "2.0.0", daemon: "2.0.0" };
     expect([versionNews("2.0.0", seen, server("2.0.0", "2.0.0")).news, versionNews("2.0.0", seen, server("2.0.0"))]).toEqual([undefined, { seen, news: undefined }]);
+    expect(versionNews("2.0.0", { web: "2.0.0" }, server("2.0.0", "2.0.0"))).toEqual({ seen, news: undefined });
   });
 
   it("reads what it kept, and takes anything else as a first visit", () => {

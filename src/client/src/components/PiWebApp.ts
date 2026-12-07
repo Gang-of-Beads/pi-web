@@ -1518,18 +1518,19 @@ export class PiWebApp extends LitElement {
    * to restart, where Reload alone fixed nothing. Either is the reader's move, never an automatic
    * one, and the reader can close the strip until the versions change (owner, 2026-10-31).
    */
-  /**
-   * The machine's update state says what the strip says (owner, 2026-11-29): one state per machine,
-   * read by the strip, the pop-up and the Updates page, so the three cannot contradict each other.
-   * A page older than its own server is the one thing the machine does not know, and it reads as a
-   * reload. The reader can close a strip until the state changes.
-   */
+  /** What the top of the column says about this server's version: the news of a change, said once, above the strip of what is still due. */
   private renderVersionStrip(): TemplateResult | null {
     const news = this.renderVersionNews();
     const strip = this.renderUpdateStrip();
     return news === null ? strip : html`${news}${strip}`;
   }
 
+  /**
+   * The machine's update state says what the strip says (owner, 2026-11-29): one state per machine,
+   * read by the strip, the pop-up and the Updates page, so the three cannot contradict each other.
+   * A page older than its own server is the one thing the machine does not know, and it reads as a
+   * reload. The reader can close a strip until the state changes.
+   */
   private renderUpdateStrip(): TemplateResult | null {
     /**
      * Only the page's own staleness comes from the server's version answer. Restarts come from the
@@ -1675,7 +1676,7 @@ export class PiWebApp extends LitElement {
       this.versionStrip = versionNotice(__PI_WEB_CLIENT_VERSION__, facts);
       this.sayVersionNews(facts);
     } catch {
-      // An unreachable version endpoint says nothing about staleness.
+      // An unreachable version endpoint says nothing about staleness, and is no news.
     }
     this.reloadWhenIdle();
   }
@@ -2018,8 +2019,8 @@ export class PiWebApp extends LitElement {
     if (this.livenessTimer !== undefined) window.clearInterval(this.livenessTimer);
     this.livenessTimer = undefined;
     if (this.versionRecheckTimer !== undefined) window.clearInterval(this.versionRecheckTimer);
-    this.stopVersionNewsTimer();
     this.versionRecheckTimer = undefined;
+    this.stopVersionNewsTimer();
     window.removeEventListener("online", this.onBrowserOnline);
     this.pluginRetry.dispose();
     window.removeEventListener("pointerdown", this.onInteractionLivenessProbe, { capture: true });

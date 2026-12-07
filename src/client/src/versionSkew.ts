@@ -139,14 +139,20 @@ export function versionNews(pageVersion: string, seen: SeenVersions | undefined,
   const daemon = facts.daemonVersion ?? seen?.daemon;
   const next: SeenVersions = { web, ...(daemon === undefined ? {} : { daemon }) };
   if (seen === undefined) return { seen: next, news: undefined };
-  if (seen.web !== web) return { seen: next, news: `PI WEB is now ${web} (was ${seen.web}).${webNewsDaemonClause(web, facts.daemonVersion)}` };
+  if (seen.web !== web) return { seen: next, news: `PI WEB is now ${web} (was ${seen.web}).${webNewsDaemonClause(seen.daemon, facts.daemonVersion)}` };
   if (seen.daemon !== undefined && facts.daemonVersion !== undefined && seen.daemon !== facts.daemonVersion) {
     return { seen: next, news: `The session daemon restarted and now runs ${facts.daemonVersion} (was ${seen.daemon}).` };
   }
   return { seen: next, news: undefined };
 }
 
-function webNewsDaemonClause(web: string, daemon: string | undefined): string {
+/**
+ * What happened to the daemon beside a web server that changed, said only from what was seen: it
+ * restarted when it runs another build than the one last seen, it still runs the one last seen, and
+ * where none was seen before only what it runs now is known.
+ */
+function webNewsDaemonClause(seenDaemon: string | undefined, daemon: string | undefined): string {
   if (daemon === undefined) return "";
-  return daemon === web ? " The web server and the session daemon both restarted." : ` The web server restarted; the session daemon still runs ${daemon}.`;
+  if (seenDaemon === undefined) return ` The web server restarted; the session daemon runs ${daemon}.`;
+  return seenDaemon === daemon ? ` The web server restarted; the session daemon still runs ${daemon}.` : ` The web server and the session daemon both restarted; the daemon now runs ${daemon} (was ${seenDaemon}).`;
 }

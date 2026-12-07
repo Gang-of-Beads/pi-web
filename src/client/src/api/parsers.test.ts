@@ -1225,7 +1225,7 @@ describe("the web server's version facts", () => {
       parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: component("2.0.1") } }),
       parseWebServerVersion({ components: { web: component("2.0.0"), sessiond: component("2.0.0") } }),
       parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: component("2.0.0") } }),
-      parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: { available: false, stale: false } } }),
+      parseWebServerVersion({ components: { web: component("2.0.1"), sessiond: component("2.0.0", { available: false, stale: false }) } }),
     ]).toEqual([
       { runtimeVersion: "2.0.1", daemonVersion: "2.0.1" },
       { runtimeVersion: "2.0.0", daemonVersion: "2.0.0", pendingRestart: { process: "web", installedVersion: "2.0.1", runningVersion: "2.0.0" } },
