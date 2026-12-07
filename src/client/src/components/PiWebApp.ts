@@ -316,6 +316,12 @@ export const appStyles = css`${unsafeCSS(uiIconStyle)}
 
 /** How long a page waits with nothing happening before it reloads itself for a new build. */
 const IDLE_RELOAD_SETTLE_MS = 10_000;
+/**
+ * How often an open page asks its server for its version again. The page asked only when it loaded
+ * and when its tab came back, so a server updated in the background left a page that stayed on
+ * screen unaware, and a reload that a draft or a dialog held back was not tried again.
+ */
+const VERSION_RECHECK_MS = 5 * 60_000;
 
 const VERSION_STRIP_DISMISSED_KEY = "pi-web.versionStrip.dismissed";
 /** The server version this tab already reloaded itself for: a reload that does not change the page must not loop. */
@@ -731,6 +737,7 @@ export class PiWebApp extends LitElement {
   private piWebStatusDeferredTimer: number | undefined;
   private workspaceDeletionPollTimer: number | undefined;
   private livenessTimer: number | undefined;
+  private versionRecheckTimer: number | undefined;
   /** The unanswered row on screen and the machine whose row it is: its hold never carries over to another machine's row (r66). */
   private unansweredShown: { readonly machineId: string; readonly row: ShownUnanswered } | undefined;
   /** When the page last came into view, undefined while hidden: the row's grace counts only time in view (`graceLeftMs`). */
@@ -1762,6 +1769,7 @@ export class PiWebApp extends LitElement {
     this.sessions.startOutbox();
     // Surface backed up: every socket's liveness (SOCKET_LIVENESS_CHECK_MS).
     this.livenessTimer = window.setInterval(() => { this.checkSocketLiveness(); }, SOCKET_LIVENESS_CHECK_MS);
+    this.versionRecheckTimer = window.setInterval(() => { if (document.visibilityState === "visible") void this.checkClientFreshness(); }, VERSION_RECHECK_MS);
     window.addEventListener("online", this.onBrowserOnline);
     window.addEventListener("pointerdown", this.onInteractionLivenessProbe, { passive: true, capture: true });
     void this.loadClientConfig();
@@ -1890,6 +1898,8 @@ export class PiWebApp extends LitElement {
     this.sessionBoards.dispose();
     if (this.livenessTimer !== undefined) window.clearInterval(this.livenessTimer);
     this.livenessTimer = undefined;
+    if (this.versionRecheckTimer !== undefined) window.clearInterval(this.versionRecheckTimer);
+    this.versionRecheckTimer = undefined;
     window.removeEventListener("online", this.onBrowserOnline);
     this.pluginRetry.dispose();
     window.removeEventListener("pointerdown", this.onInteractionLivenessProbe, { capture: true });
@@ -2847,6 +2857,7 @@ export class PiWebApp extends LitElement {
    */
   private leftSettings(): void {
     if (this.reloadAfterSettings) this.hardReloadApp();
+    else this.reloadWhenIdle();
   }
 
   private navigateSettings(section: SettingsSection): void {
