@@ -74,6 +74,7 @@ import { WorkspaceRemovalService } from "./daemon/workspaces/workspaceRemovalSer
 import { routeMissingBody } from "./shared/routeMissing.js";
 import { isRecord } from "../shared/unknownValues.js";
 import { guardUpgradeSockets } from "./shared/upgradeSocketGuard.js";
+import { adoptTermuxExec } from "../nativeServices/termuxServices.js";
 
 const daemonEnvironment: NodeJS.ProcessEnv = Object.freeze({ ...process.env });
 const serverPluginRecovery = loadServerPluginRecoveryConfig({ env: daemonEnvironment });
@@ -95,6 +96,7 @@ if (agentSessionDirOverride !== undefined) {
 // session can tell it runs inside this pi-web instance. The session
 // environment facts below explain the precautions that follow from it.
 process.env[PI_WEB_SESSION_ENV] = "1";
+adoptTermuxExec(process.env);
 const app = Fastify({ logger: true, logController: new LogController({ disableRequestLogging: true }), bodyLimit: maxUploadBytes(daemonEnvironment, config) });
 startProcessLogging(app, "sessiond.log");
 if (deprecatedAgentInputs.length > 0) {

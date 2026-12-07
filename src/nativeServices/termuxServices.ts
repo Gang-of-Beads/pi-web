@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { posix as posixPath } from "node:path";
 import { ownEnvironmentValue } from "../environment.js";
 import type { ServiceLifecycleAction } from "./serviceAction.js";
@@ -25,6 +27,31 @@ const termuxBootAppPackage = "com.termux.boot";
  * makes `sv` report a timeout while the service keeps stopping.
  */
 const termuxServiceWaitSeconds = "180";
+
+const TERMUX_EXEC_LIBRARIES = ["libtermux-exec-ld-preload.so", "libtermux-exec.so"].map((name) => posixPath.join(TERMUX_PREFIX, "lib", name));
+
+/**
+ * What a child of this process preloads so that `/usr/bin/env` and `/bin/sh` resolve, or undefined
+ * when nothing is to be set. Android has neither path: termux-exec rewrites them, and only Termux's
+ * `login` exports it (`LD_PRELOAD`), so a service started at boot or by runsvdir runs without it. A
+ * phone's PI WEB then could not run `pi-web` (`#!/usr/bin/env node`, exit 126), an update's
+ * `pi-web restart`, or any such script from a terminal or an agent's shell (read on a device,
+ * 2026-12-07). Chosen as `login` chooses it: the first library present that a shell starts under.
+ */
+export function termuxExecPreload(
+  environment: Readonly<Record<string, string | undefined>>,
+  exists: (path: string) => boolean = existsSync,
+  startsUnder: (library: string) => boolean = (library) => spawnSync(termuxScriptShell, ["-c", "true"], { env: { ...environment, LD_PRELOAD: library }, stdio: "ignore" }).status === 0,
+): string | undefined {
+  if (!isTermuxEnvironment(environment) || (ownEnvironmentValue(environment, "LD_PRELOAD") ?? "") !== "") return undefined;
+  return TERMUX_EXEC_LIBRARIES.find((library) => exists(library) && startsUnder(library));
+}
+
+/** Give this process's children termux-exec where a Termux shell would have it; this process itself is not affected. */
+export function adoptTermuxExec(environment: NodeJS.ProcessEnv): void {
+  const library = termuxExecPreload(environment);
+  if (library !== undefined) environment["LD_PRELOAD"] = library;
+}
 
 /** Termux sets both markers in every shell it starts, including Termux:Boot scripts and runsvdir's services. */
 export function isTermuxEnvironment(environment: Readonly<Record<string, string | undefined>>): boolean {
