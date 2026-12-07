@@ -97,7 +97,7 @@ import { missingFolderRefusal } from "../../shared/folderPresence.js";
 import { canonicalizeStoredCwd, cwdPathsEqual, insideFolder } from "../workingDirectory.js";
 import { readSessionHeaderSummary } from "./sessionFileHeader.js";
 import { SessionCreations } from "./sessionCreations.js";
-import { launchResourceLoaderOptions, launchToolOptions, SESSION_LAUNCH_CUSTOM_TYPE, sessionLaunchOf, type SessionLaunch } from "./sessionLaunch.js";
+import { LaunchCarry, launchResourceLoaderOptions, launchToolOptions, SESSION_LAUNCH_CUSTOM_TYPE, type SessionLaunch } from "./sessionLaunch.js";
 import type { WorkspaceActivityService } from "../activity/workspaceActivityService.js";
 import { PendingExtensionDialogStore, PendingExtensionDialogValidationError, type ExtensionDialogCancelReason, type PendingExtensionDialogOpenInput } from "./pendingExtensionDialogStore.js";
 import type { CommandResultState, DeviceOperation, ExtensionNoticeLevel, OperationAppliedOutcome, OperationBatch, OperationBatchAnswer, OperationResult, OperationStanding, PendingExtensionDialog } from "../../../shared/apiTypes.js";
@@ -1285,6 +1285,7 @@ function createDefaultRuntimeFactory(
   extensionFactories: readonly InlineExtension[] = [],
 ): PiWebCreateAgentSessionRuntimeFactory {
   const resourceLoaderOptions = piWebResourceLoaderOptions(appendSystemPromptSections, extensionPaths, extensionFactories);
+  const launches = new LaunchCarry();
   return async ({ cwd, agentDir, sessionManager, sessionStartEvent, initialModel, initialThinkingLevel }) => {
     // PI WEB always honors pi's project-trust model. When the workspace ships
     // trust-requiring resources, trust is resolved exactly once, mirroring the
@@ -1306,7 +1307,7 @@ function createDefaultRuntimeFactory(
     // exactly as the CLI appends its project-trust diagnostics.
     const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
     const extensionBus = new SessionExtensionBus();
-    const launch = sessionLaunchOf(sessionManager.getEntries());
+    const launch = launches.launchFor(sessionManager, sessionStartEvent);
     const services: AgentSessionServices = await createAgentSessionServices({
       cwd,
       agentDir,

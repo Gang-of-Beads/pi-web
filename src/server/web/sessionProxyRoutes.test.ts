@@ -56,6 +56,20 @@ describe("machine-scoped session proxy routes", () => {
     expect(daemon.requests).toEqual([{ method: "GET", path: "/sessions?cwd=/repo", body: undefined }]);
   });
 
+  it("forwards a create with a launch only to a daemon that says it reads launches", async () => {
+    const create = { method: "POST" as const, url: "/api/machines/local/sessions", payload: { cwd: "/repo", launch: { extensions: [] } } };
+    daemon.respondWith({ statusCode: 200, headers: {}, body: JSON.stringify({ capabilities: ["sessions.create-joins"] }) });
+    const older = await app.inject(create);
+    daemon.failWith(new Error("daemon is restarting"));
+    const silent = await app.inject(create);
+    daemon.respondWith({ statusCode: 200, headers: {}, body: JSON.stringify({ capabilities: ["sessions.launch"] }) });
+    const current = await app.inject(create);
+    const plain = await app.inject({ method: "POST", url: "/api/machines/local/sessions", payload: { cwd: "/repo" } });
+
+    expect([older.statusCode, silent.statusCode, current.statusCode, plain.statusCode]).toEqual([409, 409, 200, 200]);
+    expect(daemon.requests.map(({ method, path }) => `${method} ${path}`)).toEqual(["GET /runtime", "GET /runtime", "GET /runtime", "POST /sessions", "POST /sessions"]);
+  });
+
   it("forwards the machine status snapshot request to the daemon", async () => {
     const response = await app.inject({ method: "GET", url: "/api/machines/local/status" });
 

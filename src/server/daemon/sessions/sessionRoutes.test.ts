@@ -1293,6 +1293,28 @@ describe("session routes", () => {
     }
   });
 
+  it("gives the service a create's launch, and refuses one it cannot read before any session is made", async () => {
+    const routeApp = Fastify({ logger: false });
+    await routeApp.register(fastifyWebsocket);
+    const routeService = new CapturingRouteSessionService();
+    registerSessionRoutes(routeApp, routeService, new SessionEventHub());
+
+    try {
+      const cwd = resolve("/repo");
+      const launched = await routeApp.inject({ method: "POST", url: "/sessions", payload: { cwd, launch: { extensions: [], tools: ["read"] } } });
+      const plain = await routeApp.inject({ method: "POST", url: "/sessions", payload: { cwd } });
+      const unknownField = await routeApp.inject({ method: "POST", url: "/sessions", payload: { cwd, launch: { sandbox: true } } });
+      const modifier = await routeApp.inject({ method: "POST", url: "/sessions", payload: { cwd, launch: { tools: ["-bash"] } } });
+
+      expect([launched.statusCode, plain.statusCode, unknownField.statusCode, modifier.statusCode]).toEqual([200, 200, 400, 400]);
+      expect(unknownField.json()).toEqual({ error: "launch.sandbox is not a launch field" });
+      expect(routeService.startLaunches).toEqual([{ extensions: [], tools: ["read"] }, undefined]);
+    } finally {
+      await routeService.dispose();
+      await routeApp.close();
+    }
+  });
+
   it("rejects malformed bulk mutation bodies before calling the service", async () => {
     const routeApp = Fastify({ logger: false });
     await routeApp.register(fastifyWebsocket);
@@ -1347,6 +1369,7 @@ class CapturingRouteSessionService implements SessionRouteService {
   readonly answerDialogCalls: { lookup: SessionRouteRef; dialogId: string; value: ExtensionDialogAnswer }[] = [];
   readonly cancelDialogCalls: { lookup: SessionRouteRef; dialogId: string }[] = [];
   readonly startCalls: { cwd: string; startupToken: string | undefined }[] = [];
+  readonly startLaunches: unknown[] = [];
   dialogError: Error | undefined;
   reloadError: Error | undefined;
   clearQueueError: Error | undefined;
@@ -1467,8 +1490,9 @@ class CapturingRouteSessionService implements SessionRouteService {
 
   list(): Promise<ClientSession[]> { return Promise.resolve([...this.listResponse]); }
 
-  start(cwd: string, options?: { startupToken?: string }): Promise<ClientSession> {
+  start(cwd: string, options?: { startupToken?: string; launch?: unknown }): Promise<ClientSession> {
     this.startCalls.push({ cwd, startupToken: options?.startupToken });
+    this.startLaunches.push(options?.launch);
     return Promise.resolve({ id: "session-1", path: "/tmp/session-1.jsonl", cwd, created: "2026-06-25T00:00:00.000Z", modified: "2026-06-25T00:00:00.000Z", messageCount: 0, firstMessage: "" });
   }
 

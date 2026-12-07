@@ -11,7 +11,13 @@
  *
  * The launch is written into the session's own file as its first entry, and read from there every
  * time the session's runtime is built. A session reopened after a daemon restart, or forked, starts
- * as it was asked to; nothing else has to remember it. It is never changed afterwards.
+ * as it was asked to; nothing else has to remember it. It is never changed afterwards. Only the
+ * first entry is read, so an entry an extension appends later neither widens nor narrows a session.
+ *
+ * `/new` makes a session with a file of its own, which pi builds before PI WEB can write to it. As
+ * `pi --tools read` keeps its flags across `/new`, the new session takes the launch of the one it
+ * replaces (`LaunchCarry`), or a restricted session would shed its restrictions with one command
+ * (review r35-r38).
  */
 import type { CreateAgentSessionFromServicesOptions, CreateAgentSessionServicesOptions } from "@earendil-works/pi-coding-agent";
 import { isRecord } from "../../../shared/unknownValues.js";
@@ -25,19 +31,31 @@ export interface SessionLaunch {
 
 export const SESSION_LAUNCH_CUSTOM_TYPE = "pi-web.session-launch";
 
-const LIST_MAX_ENTRIES = 200;
-const ENTRY_MAX_LENGTH = 4_096;
-const APPEND_SYSTEM_PROMPT_MAX_LENGTH = 100_000;
 const LIST_FIELDS = ["extensions", "tools", "excludeTools"] as const;
 const FIELDS: readonly string[] = [...LIST_FIELDS, "appendSystemPrompt"];
 
-function stringList(record: Record<string, unknown>, field: string): readonly string[] | undefined {
+const LIST_MAX_ENTRIES = 200;
+/** An absolute path (`/x`, `~/x`, `C:\\x`) or a package source (`npm:x`, `git:x`, `https://x`): a relative path would mean another file once the session is continued in another folder. */
+const EXTENSION_SOURCE = /^(?:[/~]|[A-Za-z][A-Za-z0-9+.-]*:)/u;
+/** pi reads `+name` and `-name` as changes to its default selection, which restrict nothing; a launch names what the session may use. */
+const TOOL_MODIFIER = /^[+-]/u;
+const ENTRY_RULES: Readonly<Record<(typeof LIST_FIELDS)[number], { readonly refuses: (entry: string) => boolean; readonly says: string }>> = {
+  extensions: { refuses: (entry) => !EXTENSION_SOURCE.test(entry), says: "must be absolute paths or package sources such as npm:name@1.2.3" },
+  tools: { refuses: (entry) => TOOL_MODIFIER.test(entry), says: "must be tool names, without + or -" },
+  excludeTools: { refuses: (entry) => TOOL_MODIFIER.test(entry), says: "must be tool names, without + or -" },
+};
+const ENTRY_MAX_LENGTH = 4_096;
+const APPEND_SYSTEM_PROMPT_MAX_LENGTH = 100_000;
+
+function stringList(record: Record<string, unknown>, field: (typeof LIST_FIELDS)[number]): readonly string[] | undefined {
   const value = record[field];
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length > LIST_MAX_ENTRIES) throw new Error(`launch.${field} must be a list of at most ${String(LIST_MAX_ENTRIES)} strings`);
   return value.map((entry: unknown) => {
-    if (typeof entry !== "string" || entry.trim() === "" || entry.length > ENTRY_MAX_LENGTH) throw new Error(`launch.${field} entries must be non-empty strings`);
-    return entry;
+    if (typeof entry !== "string" || entry.trim() === "" || entry.length > ENTRY_MAX_LENGTH) throw new Error(`launch.${field} entries must be non-empty strings of at most ${String(ENTRY_MAX_LENGTH)} characters`);
+    const trimmed = entry.trim();
+    if (ENTRY_RULES[field].refuses(trimmed)) throw new Error(`launch.${field} entries ${ENTRY_RULES[field].says}`);
+    return trimmed;
   });
 }
 
@@ -75,8 +93,45 @@ export function parseSessionLaunch(value: unknown): SessionLaunch | undefined {
  * open with more than it was given.
  */
 export function sessionLaunchOf(entries: readonly unknown[]): SessionLaunch | undefined {
-  const entry = entries.find((candidate) => isRecord(candidate) && candidate["type"] === "custom" && candidate["customType"] === SESSION_LAUNCH_CUSTOM_TYPE);
-  return isRecord(entry) ? parseSessionLaunch(entry["data"]) : undefined;
+  const first = entries[0];
+  return isRecord(first) && first["type"] === "custom" && first["customType"] === SESSION_LAUNCH_CUSTOM_TYPE ? parseSessionLaunch(first["data"]) : undefined;
+}
+
+/** The part of pi's session-start event that names the session a `/new` replaces. */
+interface SessionStart {
+  readonly reason?: string;
+  readonly previousSessionFile?: string | undefined;
+}
+
+/** The session manager a runtime is built for, as far as a launch needs it. */
+interface LaunchedSessionManager {
+  getEntries(): readonly unknown[];
+  getSessionFile(): string | undefined;
+  appendCustomEntry(customType: string, data?: unknown): string;
+}
+
+/**
+ * The launch of the session a runtime is being built for. It remembers each launched session it
+ * built by its file, and gives a session that `/new` starts the launch of the one it replaces,
+ * writing it into the new session as its first entry. One per runtime factory: the replaced session
+ * was built by the same factory in the same process.
+ */
+export class LaunchCarry {
+  private readonly launchByFile = new Map<string, SessionLaunch>();
+
+  launchFor(sessionManager: LaunchedSessionManager, start: SessionStart | undefined): SessionLaunch | undefined {
+    const launch = sessionLaunchOf(sessionManager.getEntries()) ?? this.carried(sessionManager, start);
+    const file = sessionManager.getSessionFile();
+    if (launch !== undefined && file !== undefined) this.launchByFile.set(file, launch);
+    return launch;
+  }
+
+  private carried(sessionManager: LaunchedSessionManager, start: SessionStart | undefined): SessionLaunch | undefined {
+    if (start?.reason !== "new" || start.previousSessionFile === undefined || sessionManager.getEntries().length > 0) return undefined;
+    const launch = this.launchByFile.get(start.previousSessionFile);
+    if (launch !== undefined) sessionManager.appendCustomEntry(SESSION_LAUNCH_CUSTOM_TYPE, launch);
+    return launch;
+  }
 }
 
 type ResourceLoaderOptions = NonNullable<CreateAgentSessionServicesOptions["resourceLoaderOptions"]>;

@@ -475,9 +475,9 @@ The `askUser` config key and `PI_WEB_ASK_USER` are retired. A config file that s
 
 | Field | `pi` flag | What it does |
 |---|---|---|
-| `extensions` | `--no-extensions` and `-e` | A list of extension sources (a path, `npm:…`, `git:…`). The session loads only these and none of the installed ones; an empty list loads none. |
-| `tools` | `--tools` | The tools the session may use. An empty list gives it none. |
-| `excludeTools` | `--exclude-tools` | Tools to take away, applied after `tools`. |
+| `extensions` | `--no-extensions` and `-e` | A list of extension sources: an absolute path, or a package source such as `npm:name@1.2.3` or `git:…`. The session loads only these and none of the installed ones; an empty list loads none. |
+| `tools` | `--tools` | The names of the tools the session may use. An empty list gives it none. pi's `+name` and `-name` forms are refused: they change pi's default selection and restrict nothing. |
+| `excludeTools` | `--exclude-tools` | Tool names to take away, applied after `tools`. |
 | `appendSystemPrompt` | `--append-system-prompt` | Text added to the end of the system prompt. |
 
 ```json
@@ -486,8 +486,12 @@ The `askUser` config key and `PI_WEB_ASK_USER` are retired. A config file that s
 
 - Without `launch` the session starts like one started from the page.
 - PI WEB's own extensions and system prompt sections stay in every session, and so do skills, prompt templates and context files.
-- The launch is written into the session's file and cannot be changed later. The session starts the same way after a session daemon restart, and a fork of it keeps the launch.
-- A `launch` field PI WEB does not know is refused with `400`, so a session never starts without a restriction its caller asked for.
+- The launch is the first entry of the session's file and cannot be changed later. The session starts the same way after a session daemon restart, a fork of it keeps the launch, and so does the session `/new` starts in its place. Like any session, one that has had no message yet has no file and is gone after a daemon restart.
+- A session that a launched session starts through the [delegation routes](#delegation-routes) does not inherit the launch.
+- A `launch` PI WEB cannot read is refused with `400`: an unknown field, a relative extension path, a `+` or `-` tool entry.
+- A session daemon from before `launch` ignores the field. Check that the machine's capabilities (`GET /api/machines/local/runtime`) include `sessions.launch` before sending one. A current web process refuses the create with `409` while its session daemon still runs an older build; restart the daemon once after the update.
+- A package source is installed when the session starts and looked up again each time the session is opened. Pin its version (`npm:name@1.2.3`), or use an absolute path, so that every session of a batch loads the same code; start the first session of a batch alone, so that the others find the package installed.
+- Send a `startupToken` when a create may be retried. A repeat under the same token answers with the session the first create made, whatever `launch` the repeat names.
 - The page does not yet mark a session started with a `launch`.
 
 ### Extension dialogs

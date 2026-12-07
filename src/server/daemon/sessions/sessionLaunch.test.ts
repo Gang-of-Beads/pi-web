@@ -1,18 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { launchResourceLoaderOptions, launchToolOptions, parseSessionLaunch, SESSION_LAUNCH_CUSTOM_TYPE, sessionLaunchOf } from "./sessionLaunch.js";
+import { LaunchCarry, launchResourceLoaderOptions, launchToolOptions, parseSessionLaunch, SESSION_LAUNCH_CUSTOM_TYPE, sessionLaunchOf } from "./sessionLaunch.js";
+
+const entry = (data: unknown): unknown => ({ type: "custom", customType: SESSION_LAUNCH_CUSTOM_TYPE, data });
 
 describe("the launch a create request asks for", () => {
   it("is nothing when the request names none", () => {
     expect([parseSessionLaunch(undefined), parseSessionLaunch({})]).toEqual([undefined, undefined]);
   });
 
-  it("keeps each field as given, an empty list included", () => {
-    expect(parseSessionLaunch({ extensions: [], tools: ["read", "bash"], excludeTools: ["write"], appendSystemPrompt: "Render one clip." })).toEqual({
+  it("keeps each field as given, an empty list included, without the blanks around an entry", () => {
+    expect(parseSessionLaunch({ extensions: [], tools: ["read", " bash "], excludeTools: ["write"], appendSystemPrompt: "Render one clip." })).toEqual({
       extensions: [],
       tools: ["read", "bash"],
       excludeTools: ["write"],
       appendSystemPrompt: "Render one clip.",
     });
+  });
+
+  it("takes an extension as an absolute path or a package source", () => {
+    const sources = ["/ext/a.ts", "~/ext/b.ts", "C:\\ext\\c.ts", "npm:pi-schedule@1.2.3", "git:github.com/x/y", "https://example.com/x.git"];
+    expect(parseSessionLaunch({ extensions: sources })).toEqual({ extensions: sources });
   });
 
   it.each([
@@ -21,31 +28,87 @@ describe("the launch a create request asks for", () => {
     ["a list that is not a list", { tools: "read" }],
     ["an entry that is not a string", { tools: [1] }],
     ["an empty entry", { extensions: [" "] }],
+    ["an over-long entry", { tools: ["x".repeat(4_097)] }],
     ["an over-long list", { tools: Array.from({ length: 201 }, () => "read") }],
+    ["a relative extension path, which another folder would read as another file", { extensions: ["./tools/x.ts"] }],
+    ["a bare extension name", { extensions: ["pi-schedule"] }],
+    ["a tool modifier, which restricts nothing", { tools: ["-bash"] }],
+    ["a tool modifier among names", { tools: ["read", "+bash"] }],
+    ["a modifier in the exclusions", { excludeTools: ["-bash"] }],
     ["an empty appended prompt", { appendSystemPrompt: "" }],
     ["an appended prompt that is not text", { appendSystemPrompt: ["x"] }],
   ])("refuses %s", (_name, value) => {
     expect(() => parseSessionLaunch(value)).toThrow(/launch/u);
   });
+
+  it("says an over-long entry is over-long", () => {
+    expect(() => parseSessionLaunch({ tools: ["x".repeat(4_097)] })).toThrow(/at most 4096 characters/u);
+  });
 });
 
 describe("the launch a session file records", () => {
-  const entry = (data: unknown): unknown => ({ type: "custom", customType: SESSION_LAUNCH_CUSTOM_TYPE, data });
-
-  it("is read from the session's own entry, and is nothing without one", () => {
+  it("is the session's first entry, and is nothing without one", () => {
     expect([
-      sessionLaunchOf([{ type: "message" }, entry({ tools: ["read"] })]),
+      sessionLaunchOf([entry({ tools: ["read"] }), { type: "message" }]),
       sessionLaunchOf([{ type: "custom", customType: "pi-web.subsession.link", data: { tools: ["bash"] } }]),
       sessionLaunchOf([]),
     ]).toEqual([{ tools: ["read"] }, undefined, undefined]);
   });
 
-  it("is the first one written: a later entry does not widen the session", () => {
-    expect(sessionLaunchOf([entry({ tools: ["read"] }), entry({ tools: ["read", "bash"] })])).toEqual({ tools: ["read"] });
+  it("is never an entry written later: an extension can neither narrow nor widen a session, nor break it", () => {
+    expect([
+      sessionLaunchOf([{ type: "message" }, entry({ tools: [] })]),
+      sessionLaunchOf([entry({ tools: ["read"] }), entry({ tools: ["read", "bash"] })]),
+      sessionLaunchOf([{ type: "message" }, entry({ sandbox: true })]),
+    ]).toEqual([undefined, { tools: ["read"] }, undefined]);
   });
 
-  it("refuses a record it cannot honour instead of opening the session without it", () => {
+  it("refuses a first entry it cannot honour instead of opening the session without it", () => {
     expect(() => sessionLaunchOf([entry({ sandbox: true })])).toThrow(/sandbox/u);
+  });
+});
+
+/** A session manager as pi hands it to the runtime factory: its entries, its file, and what is appended. */
+function manager(file: string | undefined, entries: unknown[] = []) {
+  return {
+    entries,
+    getEntries: () => entries,
+    getSessionFile: () => file,
+    appendCustomEntry: (customType: string, data?: unknown) => { entries.push({ type: "custom", customType, data }); return "entry"; },
+  };
+}
+
+describe("the launch a session started by /new takes over", () => {
+  const launch = { extensions: [], tools: ["read"] };
+
+  it("is the launch of the session it replaces, written as its own first entry", () => {
+    const carry = new LaunchCarry();
+    carry.launchFor(manager("/sessions/old.jsonl", [entry(launch)]), undefined);
+    const next = manager("/sessions/new.jsonl");
+    expect(carry.launchFor(next, { reason: "new", previousSessionFile: "/sessions/old.jsonl" })).toEqual(launch);
+    expect(next.entries).toEqual([entry(launch)]);
+  });
+
+  it("goes on to the session after that one", () => {
+    const carry = new LaunchCarry();
+    carry.launchFor(manager("/sessions/old.jsonl", [entry(launch)]), undefined);
+    carry.launchFor(manager("/sessions/new.jsonl"), { reason: "new", previousSessionFile: "/sessions/old.jsonl" });
+    expect(carry.launchFor(manager("/sessions/newer.jsonl"), { reason: "new", previousSessionFile: "/sessions/new.jsonl" })).toEqual(launch);
+  });
+
+  it("is nothing after a session that had none, for another reason to start, or for a session that already has entries", () => {
+    const carry = new LaunchCarry();
+    carry.launchFor(manager("/sessions/plain.jsonl"), undefined);
+    carry.launchFor(manager("/sessions/old.jsonl", [entry(launch)]), undefined);
+    const resumed = manager("/sessions/resumed.jsonl");
+    const written = manager("/sessions/written.jsonl", [{ type: "message" }]);
+    expect([
+      carry.launchFor(manager("/sessions/a.jsonl"), { reason: "new", previousSessionFile: "/sessions/plain.jsonl" }),
+      carry.launchFor(resumed, { reason: "resume", previousSessionFile: "/sessions/old.jsonl" }),
+      carry.launchFor(written, { reason: "new", previousSessionFile: "/sessions/old.jsonl" }),
+      carry.launchFor(manager("/sessions/b.jsonl"), { reason: "new" }),
+    ]).toEqual([undefined, undefined, undefined, undefined]);
+    expect([resumed.entries, written.entries]).toEqual([[], [{ type: "message" }]]);
   });
 });
 
