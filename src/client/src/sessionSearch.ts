@@ -12,13 +12,23 @@ import type { SessionInfo } from "./api";
 
 /**
  * Identifiers a person types verbatim rather than abbreviating: the session id
- * and its file path. Kept apart from the prose fields because they are long and
+ * and its file's name. Kept apart from the prose fields because they are long and
  * high-entropy, and folding them into one haystack let a loose match spell any
  * short query out of scattered characters.
+ *
+ * Only the file's own name, not the folders above it: every session of a machine lies under the
+ * same agent directory, so with the whole path "pi" matched each of them through `~/.pi/agent`
+ * and the list was not filtered at all (owner, 2026-12-07).
  */
 function sessionIdentifierHaystack(session: SessionInfo): string {
-  return [session.id, session.path].join("\n").toLowerCase();
+  return [session.id, session.path.split(/[\\/]/u).at(-1) ?? ""].join("\n").toLowerCase();
 }
+
+/**
+ * The shortest query that may be an abbreviation. Two or three letters in order are found in
+ * almost any first message, so a short query has to appear as written.
+ */
+const ABBREVIATION_MIN_LENGTH = 4;
 
 /** Human-written text, where abbreviated typing is worth supporting. */
 function sessionProseHaystack(session: SessionInfo): string {
@@ -52,7 +62,7 @@ export function sessionMatchesSearch(session: SessionInfo, query: string): boole
     // Searching a session id prefix previously returned 13 of 14 sessions,
     // because a UUID and a path together contain almost any short string as a
     // subsequence -- which is the same as not searching at all.
-        prose.includes(token) || identifiers.includes(token) || isSubsequence(token, prose),
+        prose.includes(token) || identifiers.includes(token) || (token.length >= ABBREVIATION_MIN_LENGTH && isSubsequence(token, prose)),
   );
 }
 

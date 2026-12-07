@@ -92,3 +92,23 @@ describe("session id search", () => {
     expect(sessionMatchesSearch(target, "01a0136")).toBe(true);
   });
 });
+
+describe("a short query", () => {
+  const under = (id: string, overrides: Partial<SessionInfo>): SessionInfo => ({
+    id, cwd: "/home/example/trade", path: `/home/example/.pi/agent/sessions/--home-example-trade--/2026-12-07T09-12-35-375Z_${id}.jsonl`, created: "", modified: "", messageCount: 3, firstMessage: "", ...overrides,
+  });
+  const named = under("01a24fc6-c12f-762d-bb8e-35bade5e7e81", { name: "pi web" });
+  const elsewhere = under("01a24fc6-ab20-762d-bb8e-35b9fe51c602", { name: "trade", firstMessage: "Please inspect the positions and print a summary." });
+
+  it("finds the sessions that say it, not every session under the agent directory", () => {
+    expect([sessionMatchesSearch(named, "pi"), sessionMatchesSearch(elsewhere, "pi")]).toEqual([true, false]);
+  });
+
+  it("is not spelled out of scattered letters, while a longer abbreviation still is", () => {
+    expect([sessionMatchesSearch(elsewhere, "pps"), sessionMatchesSearch(elsewhere, "insppos"), sessionMatchesSearch(elsewhere, "ins")]).toEqual([false, true, true]);
+  });
+
+  it("still finds a session by its id and by its file's name", () => {
+    expect([sessionMatchesSearch(elsewhere, "01a24fc6-ab20"), sessionMatchesSearch(elsewhere, "2026-12-07t09"), sessionMatchesSearch(elsewhere, "agent")]).toEqual([true, true, false]);
+  });
+});
