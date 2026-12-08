@@ -2,4 +2,4 @@
 "@gang-of-beads/pi-web": patch
 ---
 
-Drop `@gang-of-beads/pi-updater` from the Gang of Beads installer preset (`install.sh`, `install.ps1`) and the packages table in `docs/plugins.md`. PI WEB's built-in Updates handles PI WEB and extension updates.
+The Gang of Beads installer preset no longer installs `@gang-of-beads/pi-updater`, and it is removed from the packages list. PI WEB's Updates page handles PI WEB and extension updates; earlier preset installs can remove it with `pi remove npm:@gang-of-beads/pi-updater`.
