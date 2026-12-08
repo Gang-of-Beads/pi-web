@@ -103,7 +103,6 @@ The preset adds the packages below with user-scope `pi install`, then runs `pi-w
 | Dictation | `@gang-of-beads/pi-web-voice` |
 | Extra Web themes | `@gang-of-beads/pi-web-themes` |
 | Multiple provider accounts | `@gang-of-beads/pi-multi-account` |
-| Pi package updates | `@gang-of-beads/pi-updater` |
 
 Every package installs from npm. The preset uses published releases, not Git checkouts; it is a rolling recommendation, not a version-pinned bundle. The scoped names select the Gang of Beads distributions rather than similarly named upstream packages. See [Packages](plugins.md#packages) for their repositories; the background runtime that `pi-web-background-runs` loads is maintained upstream by [ismailsaleekh](https://github.com/ismailsaleekh/pi-background-tasks). An installation from an earlier preset has `pi-background-tasks` on its own as well; remove it once `pi-web-background-runs` is 0.2.0 or later (`pi remove npm:pi-background-tasks`). Until then `pi-web-background-runs` leaves the tools to that copy and the Background page says to remove it.
 
