@@ -387,11 +387,31 @@ function restartByHandCommand(status: PiWebStatusResponse, process: RestartProce
   return hasText(command) ? `Run: ${command}` : undefined;
 }
 
-/** The manual restart: everything, asked first. Only where a restart is not already due, whose group has its own key, and where the services can. */
-function restartLine(status: PiWebStatusResponse, due: DueRestart | undefined, actions: UpdatesPageActions): InfoLine[] {
+/** What each manual restart is called and what it costs; the daemon's and the one of both ask first, naming what runs. */
+const MANUAL_RESTART: Readonly<Record<RestartProcess, { readonly title: string; readonly detail: string; readonly label: string }>> = {
+  web: { title: "Restart the web server", detail: "Sessions keep running; open pages reconnect.", label: "Restart" },
+  sessiond: { title: "Restart the session daemon", detail: "Stops running sessions and closes open PI WEB terminals.", label: "Restart…" },
+  all: { title: "Restart both", detail: "The web server and the session daemon; stops running sessions.", label: "Restart…" },
+};
+const MANUAL_RESTARTS: readonly RestartProcess[] = ["web", "sessiond", "all"];
+
+/**
+ * The restarts a reader starts by hand, one row each, always on the page where the services can
+ * (owner, 2026-12-08: the one key under About was not found, and the web server, the daemon and both
+ * are three things to ask for). A restart that did not start is said here unless a due restart's
+ * group already says it.
+ */
+function manualRestartRows(status: PiWebStatusResponse, due: DueRestart | undefined, actions: UpdatesPageActions): PluginListRow[] {
   const restart = actions.restart;
-  if (restart === undefined || due !== undefined || !canRestart(status, "all")) return [];
-  return [{ id: "restart-all", title: "Restart PI WEB", detail: "Restarts the web server and the session daemon.", action: { label: "Restart…", busy: actions.restarting, disabled: actions.restarting, run: () => { restart("all"); } } }];
+  if (restart === undefined) return [];
+  const rows = MANUAL_RESTARTS.filter((process) => canRestart(status, process)).map((process): PluginListRow => ({
+    id: `restart-${process}`,
+    title: MANUAL_RESTART[process].title,
+    detail: MANUAL_RESTART[process].detail,
+    action: { label: MANUAL_RESTART[process].label, disabled: actions.restarting, run: () => { restart(process); } },
+  }));
+  const failure: PluginListRow[] = rows.length === 0 || due !== undefined || actions.restartFailure === undefined ? [] : [{ id: "manual-restart-failure", title: "The restart did not start", status: { label: "failed", tone: "problem" }, detail: actions.restartFailure }];
+  return [...rows, ...failure];
 }
 
 const SEVERITY_TONE: Readonly<Record<PiWebStatusSeverity, PluginListTone>> = { info: "neutral", warning: "attention", error: "problem" };
@@ -414,17 +434,17 @@ function machineGroup(status: PiWebStatusResponse, due: DueRestart | undefined, 
     commandLine(status, actions),
     serviceLine("web", status.components.web),
     serviceLine("sessiond", status.components.sessiond),
-    ...restartLine(status, due, actions),
   ];
   return {
     id: "machine",
     heading: "This machine",
     rows: [
       ...status.messages.filter((message) => !SAID_BY_ROWS.has(message.id)).map(messageRow),
+      ...manualRestartRows(status, due, actions),
       {
         id: "about",
         title: "About this machine",
-        detail: "Install, update command, services, restart",
+        detail: "Install, update command, services",
         expansion: { expanded: actions.about.open, onToggle: actions.about.toggle, body: () => actions.drawLines(lines) },
       },
     ],

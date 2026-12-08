@@ -87,7 +87,7 @@ describe("the Updates page's groups", () => {
     expect(page.groups.map((candidate) => [candidate.heading, candidate.rows.map((candidate) => candidate.id)])).toEqual([
       ["PI WEB", ["version", "mode:piWeb"]],
       ["Extensions", ["unreported", "mode:extensions"]],
-      ["This machine", ["about"]],
+      ["This machine", ["restart-web", "restart-sessiond", "restart-all", "about"]],
     ]);
   });
 
@@ -363,14 +363,14 @@ describe("the Extensions group", () => {
     }));
     expect([group(page, "pi-packages")?.rows[0]?.title, group(page, "machine")?.rows.map((candidate) => candidate.title), page.groups.some((candidate) => candidate.id === "messages")]).toEqual([
       "A background update failed",
-      ["Session daemon version unavailable", "About this machine"],
+      ["Session daemon version unavailable", "Restart the web server", "Restart the session daemon", "Restart both", "About this machine"],
       false,
     ]);
   });
 });
 
 describe("About this machine", () => {
-  it("opens to the install, the update command with Change, both services and a manual restart", () => {
+  it("opens to the install, the update command with Change and both services", () => {
     const { page, recorded } = model(status());
     const about = row(page, "machine", "about");
     about?.expansion?.body();
@@ -379,8 +379,21 @@ describe("About this machine", () => {
       ["Update command", "npm install -g @gang-of-beads/pi-web", "Change"],
       ["Web/UI", "running 2.202612.0", undefined],
       ["Session daemon", "running 2.202612.0", undefined],
-      ["Restart PI WEB", "Restarts the web server and the session daemon.", "Restart…"],
     ]);
+  });
+
+  it("keeps the three restarts on the page itself, each starting its own process, and only where the services can", () => {
+    const { page, recorded } = model(status());
+    const restarts = ["restart-web", "restart-sessiond", "restart-all"].map((id) => row(page, "machine", id));
+    for (const candidate of restarts) candidate?.action?.run();
+    expect(restarts.map((candidate) => [candidate?.title, candidate?.detail, candidate?.action?.label])).toEqual([
+      ["Restart the web server", "Sessions keep running; open pages reconnect.", "Restart"],
+      ["Restart the session daemon", "Stops running sessions and closes open PI WEB terminals.", "Restart…"],
+      ["Restart both", "The web server and the session daemon; stops running sessions.", "Restart…"],
+    ]);
+    expect(recorded.restarts).toEqual(["web", "sessiond", "all"]);
+    const elsewhere = model(status({ commands: {} })).page;
+    expect(group(elsewhere, "machine")?.rows.map((candidate) => candidate.id)).toEqual(["about"]);
   });
 });
 
