@@ -1639,6 +1639,8 @@ export interface PiWebRuntimeComponent {
   component: PiWebServiceComponent;
   label: string;
   runtimeVersion?: string;
+  /** When this component's process started, in epoch milliseconds: a restart shows as a new value. Absent from a process that predates the report. */
+  startedAt?: number;
   /** Version of the Pi coding agent library loaded by this component's process; omitted when the component does not report it. */
   piVersion?: string;
   /** The machine's platform, `termux` for a phone: a download here spends that machine's network, not the reader's. */

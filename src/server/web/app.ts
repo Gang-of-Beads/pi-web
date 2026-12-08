@@ -82,6 +82,9 @@ import { splitAccessTokenPath } from "../../shared/accessTokenPath.js";
 import { updateModesOf, type UpdateModes } from "../../shared/updateModes.js";
 import type { Project, WorkspaceEffectiveConfig, WorkspaceProviderResolution } from "../shared/types.js";
 
+/** How long after a restart was asked for the status is read live: past the daemon's drain and the page's follow. */
+const RESTART_LIVE_STATUS_MS = 180_000;
+
 export interface AppDependencies {
   projects?: ProjectService;
   workspaceCatalog?: WorkspaceCatalog;
@@ -448,6 +451,12 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     agentDirProvider: () => desiredPluginAgentDir(agentProfileProvider, configService),
   });
   const updateOffer = deps.updateOffer ?? createUpdateOffer(updateOfferStorage(piWebDataDir()));
+  /**
+   * A status read while a restart this process was asked for is on its way is answered live for a while: one
+   * read between the request and the daemon going down was kept for the cache's minute, and the page
+   * that follows the restart saw the daemon it had asked to restart, unchanged (review r51, r52).
+   */
+  let restartAskedMs = Number.NEGATIVE_INFINITY;
   const piPackageUpdates = deps.piPackageUpdates ?? createPiPackageUpdateCheck({ onChecked: () => { piWebStatusCache.invalidate(); } });
   const piWebStatusCache: PiWebStatusCache = deps.piWebStatusCache ?? createPiWebStatusCache(
     async ({ force }) => {
@@ -482,7 +491,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     },
     {
       onError: (error) => { app.log.warn({ err: error }, "failed to refresh PI WEB status cache"); },
-      cacheable: (status) => !livePiWebStatus(status),
+      cacheable: (status) => !livePiWebStatus(status) && Date.now() - restartAskedMs >= RESTART_LIVE_STATUS_MS,
     },
   );
   const packageChanges = trackPackageChanges(invalidatePiWebStatusOnPackageChange(deps.piPackages ?? createActiveProfilePiPackageService(agentProfileProvider), () => {
@@ -747,6 +756,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   const restartAndForgetStatus: RestartService = {
     restartSupported: () => restartService.restartSupported(),
     restart: async (target) => {
+      restartAskedMs = Date.now();
       piWebStatusCache.invalidate();
       await restartService.restart(target);
     },
@@ -769,7 +779,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     });
     app.addHook("onClose", (_instance, done) => { idleRestarter.stop(); done(); });
   }
-  registerFleetRoutes(app, machines, { restart: restartService, selfUpdate: { apply: applyUpdate } });
+  registerFleetRoutes(app, machines, { restart: restartAndForgetStatus, selfUpdate: { apply: applyUpdate } });
 
   registerMachineProxyRoutes(app, machines);
 

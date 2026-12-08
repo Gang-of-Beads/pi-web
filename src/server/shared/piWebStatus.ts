@@ -118,6 +118,8 @@ export interface PiWebStatusOptions {
 export type NixProfileElements = ReadonlyMap<string, readonly string[]>;
 
 const lookupLatestRelease = createPiWebReleaseLookupCache(fetchLatestNpmVersion);
+/** When this process started, taken once: a clock read per status minus the uptime drifts with sleep and clock steps. */
+const PROCESS_STARTED_MS = Date.now();
 const runtimePackageInfo = readPackageInfoSync();
 
 export function getPiWebRuntimeComponent(component: PiWebServiceComponent, capabilities: readonly PiWebCapability[] = [], deprecatedAgentInputs: readonly PiWebDeprecatedAgentInput[] = []): PiWebRuntimeComponent {
@@ -126,6 +128,7 @@ export function getPiWebRuntimeComponent(component: PiWebServiceComponent, capab
     label: component === "web" ? "Web/UI" : "Session daemon",
     runtimeVersion: runtimePackageInfo?.version ?? DEFAULT_VERSION,
     piVersion: PI_CODING_AGENT_VERSION,
+    startedAt: PROCESS_STARTED_MS,
     platform: platformOf(),
     available: true,
     capabilities: [...capabilities],
@@ -189,6 +192,7 @@ export async function getPiWebComponentStatus(component: PiWebServiceComponent, 
     runtimeVersion,
     ...(installedVersion === undefined ? {} : { installedVersion }),
     piVersion: PI_CODING_AGENT_VERSION,
+    ...(component === "web" ? { startedAt: PROCESS_STARTED_MS } : {}),
     platform: platformOf(),
     stale: isInstalledVersionNewer(installedVersion, runtimeVersion),
     available: true,
@@ -199,9 +203,6 @@ export async function getPiWebComponentStatus(component: PiWebServiceComponent, 
 export async function getPiWebVersionStatus(daemon: PiWebStatusDaemon = new SessionDaemonClient(), options: PiWebStatusOptions = {}): Promise<PiWebVersionResponse> {
   return (await readPiWebVersionStatus(daemon, options)).version;
 }
-
-/** When this process started, taken once: a clock read per status minus the uptime drifts with sleep and clock steps. */
-const WEB_STARTED_MS = Date.now();
 
 async function readPiWebVersionStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions): Promise<{ version: PiWebVersionResponse; sessiondOwnService: PiWebOwnService | undefined; activity: DaemonActivity }> {
   const [web, sessiond] = await Promise.all([
@@ -261,7 +262,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
       busy: onWindows() && !(runningSessions?.length === 0 && openTerminals === 0),
       daemonRequired: SESSIOND_REQUIRED_VERSION,
       run: options.updateRun,
-      webStartedMs: WEB_STARTED_MS,
+      webStartedMs: PROCESS_STARTED_MS,
       versionFollowsInstall: web.installation?.kind !== "local",
       nowMs: Date.now(),
       newer: isNewerPackageVersion,
@@ -479,6 +480,7 @@ async function getSessiondComponentStatus(daemon: PiWebStatusDaemon, options: Pi
     // the fallback for daemons that predate Pi version reporting, mirroring
     // the runtimeVersion fallback.
     ...(runtime.piVersion === undefined ? {} : { piVersion: runtime.piVersion }),
+    ...(runtime.startedAt === undefined ? {} : { startedAt: runtime.startedAt }),
     stale: isInstalledVersionNewer(status.installedVersion, runtimeVersion),
     available: true,
   }, ...(runtime.ownService === undefined ? {} : { ownService: runtime.ownService }), activity: read.activity };
@@ -562,7 +564,8 @@ async function commandsFor(components: PiWebStatusResponse["components"], ownSer
 }): Promise<{ commands: PiWebStatusResponse["commands"]; restartStates?: ServiceRestartStates }> {
   const installation = preferredInstallation(components);
   if (installation?.kind === "docker") return { commands: dockerCommands(installation, options.declaredUpdate?.command) };
-  if (supervisedByPiWebRun(process.env)) return { commands: options.declaredUpdate === undefined ? {} : { update: options.declaredUpdate.command } };
+  /** Neither is restarted from here: the restart route refuses both, so no restart is named for the page to offer (review r47, r50-r52). */
+  if (supervisedByPiWebRun(process.env) || insideContainer()) return { commands: options.declaredUpdate === undefined ? {} : { update: options.declaredUpdate.command } };
 
   const scope = serviceRestartScope(ownServices);
   const declaredUpdate = ownDeclaredUpdate(options.declaredUpdate, installationRestartStateOf(scope));
@@ -802,6 +805,30 @@ const nativeServiceManagerCommands: Readonly<Record<ManagerCommandBackendKind, s
   launchd: "launchctl",
   termux: "sv",
 };
+
+/**
+ * Whether these processes run in a container. A Docker deployment has no user service manager, and
+ * the container image does not always set CONTAINER. The restart route refuses there; the status
+ * names the host's `pi-web-docker` commands for the Docker deployment and no restart otherwise
+ * (`commandsFor`).
+ */
+export function insideContainer(): boolean {
+  if (isTruthyEnv("PI_WEB_DOCKER_RUNTIME")) return true;
+  return process.env["CONTAINER"] !== undefined && process.env["CONTAINER"] !== "";
+}
+
+/**
+ * The installed services the web process runs as: `pi-web`, or the development install's
+ * `pi-web-ui-dev`, which runs the web server and has no `pi-web` beside it. The restart route
+ * restarts these, the same ones the status names in `restartWeb`: it restarted `pi-web` alone,
+ * which a development install does not have, and reported the restart as started (review r48).
+ * None where none is installed: the route refuses a restart of the web server there.
+ */
+export function webServiceIds(): readonly ("web" | "uiDev")[] {
+  const backend = managerCommandBackend();
+  const installed = backend === undefined ? undefined : installedServiceIds(backend);
+  return (["web", "uiDev"] as const).filter((id) => installed?.has(id) === true);
+}
 
 /** The backend the Updates page's commands drive: none on Windows, whose `pi-web restart` stays as before, or on a host without a service manager. */
 function managerCommandBackend(): ManagerCommandBackendKind | undefined {

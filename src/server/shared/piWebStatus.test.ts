@@ -84,6 +84,24 @@ describe("PI WEB status", () => {
     expect(status.components.sessiond.piVersion).toBe(PI_CODING_AGENT_VERSION);
   });
 
+  it("reports each process's own start time, the daemon's from its runtime answer", async () => {
+    const daemon = daemonWithRuntime({ ...runningSessiondRuntime(), startedAt: 42 });
+
+    const status = await getPiWebVersionStatus(daemon);
+
+    expect(status.components.sessiond.startedAt).toBe(42);
+    expect(typeof status.components.web.startedAt).toBe("number");
+    expect(status.components.web.startedAt).not.toBe(42);
+  });
+
+  it("reports no start time for a daemon that predates the report, never the web's", async () => {
+    const daemon = daemonWithRuntime(runningSessiondRuntime());
+
+    const status = await getPiWebVersionStatus(daemon);
+
+    expect(status.components.sessiond).not.toHaveProperty("startedAt");
+  });
+
   it("detects session daemon package installs from the configured agent dir for runtime responses", async () => {
     disableDockerRuntimeEnv();
     const agentDir = await tempHome();
