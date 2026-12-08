@@ -93,6 +93,10 @@ describe("the news of a server that changed since this browser last saw it", () 
     });
   });
 
+  it("says a web version that went down as it says one that went up", () => {
+    expect(versionNews("1.0.0", { web: "2.0.0", daemon: "2.0.0" }, server("1.0.0", "2.0.0")).news).toBe("PI WEB is now 1.0.0 (was 2.0.0). The web server restarted; the session daemon still runs 2.0.0.");
+  });
+
   it("says nothing, and keeps what it knew, while the page is not the server's build or the server does not know its version", () => {
     const seen = { web: "1.0.0", daemon: "1.0.0" };
     expect([

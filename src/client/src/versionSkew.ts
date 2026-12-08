@@ -133,9 +133,9 @@ export function parseSeenVersions(stored: string | null | undefined): SeenVersio
  * the page's own build is not the server's: the page that says it is the one loaded from the new
  * build. A daemon that does not answer is not a change.
  *
- * One update is said once: a daemon that catches up with the web server later is kept and not said
- * (owner, 2026-12-08). A version that went down is said like one that went up: it is rare, and
- * seldom meant.
+ * One update is said once: a daemon whose version changes under the same web server (catching up
+ * later, or pointed back at an older build) is kept and not said (owner, 2026-12-08). A web version
+ * that went down is said like one that went up: it is rare, and seldom meant.
  */
 export function versionNews(pageVersion: string, seen: SeenVersions | undefined, facts: ServerVersionFacts): { readonly seen: SeenVersions | undefined; readonly news: string | undefined } {
   const web = facts.runtimeVersion;
