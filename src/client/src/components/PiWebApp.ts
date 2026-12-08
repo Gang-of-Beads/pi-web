@@ -343,6 +343,13 @@ function seenVersionsKey(): string {
 }
 /** How long the news of a changed server stays before it leaves by itself, unless the reader touched it. */
 const VERSION_NEWS_SHOWN_MS = 5_000;
+/**
+ * While the update line still owes what became of the daemon, the versions are asked for again this
+ * often, for five minutes: the socket that opens when the daemon is back is the selected machine's,
+ * which may be another one, and a read under way when it opens is not repeated (review r56-r58).
+ */
+const OWED_DAEMON_RECHECK_MS = 10_000;
+const OWED_DAEMON_RECHECKS = 30;
 
 /** The address this page's application lives at: its host, and its path where it is not the root. */
 function servedFrom(): string {
@@ -782,6 +789,8 @@ export class PiWebApp extends LitElement {
   private versionNewsHeld = false;
   private versionNewsTimer: number | undefined;
   private versionRecheckTimer: number | undefined;
+  private owedDaemonTimer: number | undefined;
+  private owedDaemonRechecks = 0;
   /** The unanswered row on screen and the machine whose row it is: its hold never carries over to another machine's row (r66). */
   private unansweredShown: { readonly machineId: string; readonly row: ShownUnanswered } | undefined;
   /** When the page last came into view, undefined while hidden: the row's grace counts only time in view (`graceLeftMs`). */
@@ -1694,7 +1703,10 @@ export class PiWebApp extends LitElement {
   /**
    * Says once, on the first page this browser opens after it, that the server was updated, and what
    * restarted with it (owner, 2026-12-07). The sentence leaves by itself after five seconds the page
-   * was looked at, unless the reader pressed it: then it stays until closed, to be copied.
+   * was looked at, unless the reader pressed it: then it stays until closed, to be copied. What
+   * became of a daemon that had not answered yet is added to a sentence still on screen, which keeps
+   * its hold: it usually arrives within those five seconds, and replaced the line being copied
+   * (review r56-r58).
    */
   private sayVersionNews(facts: ServerVersionFacts): void {
     /** A tab in the background would spend the one telling unseen: the tab that is looked at says it. */
@@ -1704,12 +1716,31 @@ export class PiWebApp extends LitElement {
     if (seen === undefined) return;
     const kept = JSON.stringify(seen);
     keepBrowserValue(key, kept);
+    this.followOwedDaemon(seen.daemonOwed === true);
     /** Said only once it is kept: a browser that cannot store it would say it again at every check. */
     if (news === undefined || readBrowserValue(key) !== kept) return;
-    this.versionNewsText = `${news} Noticed ${new Date().toISOString()}.`;
-    this.versionNewsHeld = false;
+    const said = `${news} Noticed ${new Date().toISOString()}.`;
+    const shown = this.versionNewsText;
+    if (shown === undefined) this.versionNewsHeld = false;
+    this.versionNewsText = shown === undefined ? said : `${shown} ${said}`;
     this.stopVersionNewsTimer();
     this.armVersionNewsTimer();
+  }
+
+  private followOwedDaemon(owed: boolean): void {
+    if (!owed) {
+      this.owedDaemonRechecks = 0;
+      if (this.owedDaemonTimer !== undefined) window.clearTimeout(this.owedDaemonTimer);
+      this.owedDaemonTimer = undefined;
+      return;
+    }
+    if (this.owedDaemonTimer !== undefined || this.owedDaemonRechecks >= OWED_DAEMON_RECHECKS) return;
+    this.owedDaemonRechecks += 1;
+    this.owedDaemonTimer = window.setTimeout(() => {
+      this.owedDaemonTimer = undefined;
+      this.followOwedDaemon(true);
+      void this.checkClientFreshness();
+    }, OWED_DAEMON_RECHECK_MS);
   }
 
   private stopVersionNewsTimer(): void {
@@ -2030,6 +2061,8 @@ export class PiWebApp extends LitElement {
     this.livenessTimer = undefined;
     if (this.versionRecheckTimer !== undefined) window.clearInterval(this.versionRecheckTimer);
     this.versionRecheckTimer = undefined;
+    if (this.owedDaemonTimer !== undefined) window.clearTimeout(this.owedDaemonTimer);
+    this.owedDaemonTimer = undefined;
     this.stopVersionNewsTimer();
     window.removeEventListener("online", this.onBrowserOnline);
     this.pluginRetry.dispose();
