@@ -108,6 +108,8 @@ export function restartHasLanded(facts: ServerVersionFacts | undefined, process:
 export interface SeenVersions {
   readonly web: string;
   readonly daemon?: string;
+  /** The update was said while the daemon did not answer: what became of the daemon is still to be said, once. */
+  readonly daemonOwed?: true;
 }
 
 export function parseSeenVersions(stored: string | null | undefined): SeenVersions | undefined {
@@ -117,7 +119,7 @@ export function parseSeenVersions(stored: string | null | undefined): SeenVersio
     const web: unknown = Reflect.get(Object(value), "web");
     const daemon: unknown = Reflect.get(Object(value), "daemon");
     if (typeof web !== "string" || web === "") return undefined;
-    return { web, ...(typeof daemon === "string" && daemon !== "" ? { daemon } : {}) };
+    return { web, ...(typeof daemon === "string" && daemon !== "" ? { daemon } : {}), ...(Reflect.get(Object(value), "daemonOwed") === true ? { daemonOwed: true } : {}) };
   } catch {
     return undefined;
   }
@@ -136,15 +138,29 @@ export function parseSeenVersions(stored: string | null | undefined): SeenVersio
  * One update is said once: a daemon whose version changes under the same web server (catching up
  * later, or pointed back at an older build) is kept and not said (owner, 2026-12-08). A web version
  * that went down is said like one that went up: it is rare, and seldom meant.
+ *
+ * The one exception completes the sentence, it does not repeat it: an update said while the daemon
+ * did not answer (an update from the Updates page restarts both, and the page is back before the
+ * daemon) named no daemon, so what became of the daemon is said once it answers (owner, same day).
+ * Its restart is when running sessions stopped.
  */
 export function versionNews(pageVersion: string, seen: SeenVersions | undefined, facts: ServerVersionFacts): { readonly seen: SeenVersions | undefined; readonly news: string | undefined } {
   const web = facts.runtimeVersion;
   if (web === undefined || web === "" || web === UNKNOWN_VERSION || web !== pageVersion) return { seen: undefined, news: undefined };
   const daemon = facts.daemonVersion ?? seen?.daemon;
   const next: SeenVersions = { web, ...(daemon === undefined ? {} : { daemon }) };
+  const owed: SeenVersions = { ...next, daemonOwed: true };
   if (seen === undefined) return { seen: next, news: undefined };
-  if (seen.web !== web) return { seen: next, news: `PI WEB is now ${web} (was ${seen.web}).${webNewsDaemonClause(seen.daemon, facts.daemonVersion)}` };
-  return { seen: next, news: undefined };
+  if (seen.web !== web) return { seen: facts.daemonVersion === undefined ? owed : next, news: `PI WEB is now ${web} (was ${seen.web}).${webNewsDaemonClause(seen.daemon, facts.daemonVersion)}` };
+  if (seen.daemonOwed !== true) return { seen: next, news: undefined };
+  if (facts.daemonVersion === undefined) return { seen: owed, news: undefined };
+  return { seen: next, news: lateDaemonNews(seen.daemon, facts.daemonVersion) };
+}
+
+/** What became of the daemon, for an update that was said before the daemon answered. */
+function lateDaemonNews(seenDaemon: string | undefined, daemon: string): string {
+  if (seenDaemon === undefined) return `The session daemon is back and runs ${daemon}.`;
+  return seenDaemon === daemon ? `The session daemon is back and still runs ${daemon}.` : `The session daemon restarted too and now runs ${daemon} (was ${seenDaemon}).`;
 }
 
 /**
