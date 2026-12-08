@@ -304,7 +304,7 @@ describe("Restart to finish", () => {
   });
 
   it("says a refused restart, and holds the key while one runs", () => {
-    const { page } = model(status({ update: { kind: "restart-daemon", installed: "2", running: "1", required: true } }), { restarting: true, restartFailure: "no service manager" });
+    const { page } = model(status({ update: { kind: "restart-daemon", installed: "2", running: "1", required: true } }), { restarting: true, restartFailure: { title: "The restart did not finish", detail: "no service manager" } });
     const found = group(page, "restart");
     expect([found?.rows.map((candidate) => candidate.id), found?.actions?.map((action) => [action.label, action.busy])]).toEqual([["restart-daemon", "restart-failure"], [["Restarting…", true]]]);
   });
@@ -411,11 +411,11 @@ describe("About this machine", () => {
 
   it("holds every row while one restart runs, and says under them that a restart did not start", () => {
     const held = model(status(), { restarting: true }).page;
-    const failed = model(status(), { restartFailure: "no service manager" }).page;
-    const due = model(status({ update: { kind: "restart-daemon", installed: "2", running: "1", required: true } }), { restartFailure: "no service manager" }).page;
+    const failed = model(status(), { restartFailure: { title: "The restart did not finish", detail: "no service manager" } }).page;
+    const due = model(status({ update: { kind: "restart-daemon", installed: "2", running: "1", required: true } }), { restartFailure: { title: "The restart did not finish", detail: "no service manager" } }).page;
     const ids = (page: typeof held): string[] => group(page, "machine")?.rows.map((candidate) => candidate.id) ?? [];
     expect(group(held, "machine")?.rows.slice(0, 3).map((candidate) => [candidate.action?.label, candidate.action?.disabled, candidate.action?.busy])).toEqual([["Restarting…", true, true], ["Restarting…", true, true], ["Restarting…", true, true]]);
-    expect([ids(failed).includes("manual-restart-failure"), row(failed, "machine", "manual-restart-failure")?.detail, ids(due).includes("manual-restart-failure")]).toEqual([true, "no service manager", false]);
+    expect([ids(failed).includes("manual-restart-failure"), row(failed, "machine", "manual-restart-failure")?.title, row(failed, "machine", "manual-restart-failure")?.detail, ids(due).includes("manual-restart-failure")]).toEqual([true, "The restart did not finish", "no service manager", false]);
   });
 });
 

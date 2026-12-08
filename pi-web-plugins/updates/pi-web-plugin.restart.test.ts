@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { replyLostToRestart, restartLanded } from "./pi-web-plugin.js";
+import { processStarts, replyLostToRestart, restartLanded } from "./pi-web-plugin.js";
 
 /**
  * A restart started from the Updates page is followed until the process it restarted is back and
@@ -53,5 +53,40 @@ describe("a restart request that failed", () => {
 
   it("is a failure when the server answered with a refusal, and always for the daemon alone, whose restart leaves the web server up", () => {
     expect([replyLostToRestart("web", refused), replyLostToRestart("all", refused), replyLostToRestart("sessiond", noAnswer), replyLostToRestart("sessiond", gatewayLostIt)]).toEqual([false, false, false, false]);
+  });
+});
+
+/**
+ * A restart nothing was due for leaves the status as it was: only another start time says the
+ * process is a new one (review r47, r49, bob).
+ */
+describe("a restart that changes nothing the status asks for", () => {
+  const at = (web: number | undefined, sessiond: number | undefined) => ({
+    update: { kind: "current" },
+    components: { web: { available: true, ...(web === undefined ? {} : { startedAt: web }) }, sessiond: { available: true, ...(sessiond === undefined ? {} : { startedAt: sessiond }) } },
+  });
+  const before = processStarts(at(100, 200));
+
+  it("reads each process's start time, and none where the machine reports none", () => {
+    expect([before, processStarts(at(undefined, undefined)), processStarts(undefined)]).toEqual([{ web: 100, sessiond: 200 }, {}, {}]);
+  });
+
+  it("is back only once the restarted process started anew", () => {
+    expect([
+      restartLanded(at(100, 200), "web", before),
+      restartLanded(at(150, 200), "web", before),
+      restartLanded(at(100, 200), "sessiond", before),
+      restartLanded(at(100, 250), "sessiond", before),
+      restartLanded(at(150, 200), "all", before),
+      restartLanded(at(150, 250), "all", before),
+    ]).toEqual([false, true, false, true, false, true]);
+  });
+
+  it("falls back to the status alone for a machine that reports no start time, before or after", () => {
+    expect([
+      restartLanded(at(100, 200), "all", {}),
+      restartLanded(at(undefined, undefined), "all", before),
+      restartLanded(at(undefined, 200), "web", before),
+    ]).toEqual([true, true, true]);
   });
 });

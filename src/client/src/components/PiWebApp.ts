@@ -1651,13 +1651,15 @@ export class PiWebApp extends LitElement {
   }
 
   /**
-   * A strip asking for a restart reads the versions again once the server answers after one. Plugins
+   * The versions are read again once the server answers after a gap: a socket that reopens is how a
+   * page meets a web server that restarted, and one updated behind it was noticed only by the
+   * five-minute check (release check, 2026-12-08). Plugins
    * that waited for the session daemon are published again once it is back (it starts its plugins
    * before it listens), so this page reads the plugin manifest and the status again: a restart made
    * from the Updates page or a terminal brings their pages back without a reload (owner, 2026-12-01).
    */
   private recheckRestartStrip(): void {
-    if (this.state.piWebStatus?.update?.kind === "restart-web") void this.checkClientFreshness();
+    void this.checkClientFreshness();
     if (this.ownWaitingPlugins().length === 0) return;
     this.followPluginChanges(LOCAL_MACHINE_ID);
     this.schedulePiWebStatusRefresh(0, { fresh: true });

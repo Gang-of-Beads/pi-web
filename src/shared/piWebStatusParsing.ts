@@ -33,6 +33,7 @@ export function parsePiWebRuntimeComponent(value: unknown): PiWebRuntimeComponen
   const label = value["label"];
   const runtimeVersion = value["runtimeVersion"];
   const piVersion = value["piVersion"];
+  const startedAt = value["startedAt"];
   const available = value["available"];
   const capabilities = parseKnownPiWebCapabilities(value["capabilities"]);
   const activeAgentProfileValue = value["activeAgentProfile"];
@@ -48,6 +49,7 @@ export function parsePiWebRuntimeComponent(value: unknown): PiWebRuntimeComponen
     label,
     ...(typeof runtimeVersion === "string" ? { runtimeVersion } : {}),
     ...(typeof piVersion === "string" ? { piVersion } : {}),
+    ...(typeof startedAt === "number" ? { startedAt } : {}),
     available,
     capabilities,
     ...(activeAgentProfile === undefined ? {} : { activeAgentProfile }),
@@ -99,6 +101,7 @@ export function parsePiWebComponentStatus(value: unknown): PiWebComponentStatus 
   const runtimeVersion = value["runtimeVersion"];
   const installedVersion = value["installedVersion"];
   const piVersion = value["piVersion"];
+  const startedAt = value["startedAt"];
   const stale = value["stale"];
   const available = value["available"];
   const error = value["error"];
@@ -111,6 +114,7 @@ export function parsePiWebComponentStatus(value: unknown): PiWebComponentStatus 
     ...(typeof runtimeVersion === "string" ? { runtimeVersion } : {}),
     ...(typeof installedVersion === "string" ? { installedVersion } : {}),
     ...(typeof piVersion === "string" ? { piVersion } : {}),
+    ...(typeof startedAt === "number" ? { startedAt } : {}),
     stale,
     available,
     ...(installation === undefined ? {} : { installation }),

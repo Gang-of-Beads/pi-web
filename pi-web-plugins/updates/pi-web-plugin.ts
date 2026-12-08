@@ -80,11 +80,13 @@ interface UpdatesPluginState {
   readonly modesSaved: Map<string, { readonly modes: PiWebUpdateModes; readonly at: number }>;
   readonly modesFailed: Map<string, UpdateSubject>;
   readonly restarting: Set<string>;
+  /** Machines whose restart is being asked about: no second question opens, and nothing says "Restarting" before the answer. */
+  readonly restartAsking: Set<string>;
   /** Machines whose PI WEB update the reader confirmed, until the machine's status has been read again. */
   readonly updateStarting: Set<string>;
   /** Machines whose update run row is open on its log. */
   readonly logOpen: Set<string>;
-  readonly restartFailures: Map<string, string>;
+  readonly restartFailures: Map<string, RestartFailure>;
   /** Machines whose "About this machine" row and whose settled extensions are open. */
   readonly aboutOpen: Set<string>;
   readonly restOpen: Set<string>;
@@ -177,6 +179,22 @@ function restartPath(machineId: string): string {
 
 const RESTART_TITLE: Readonly<Record<RestartProcess, string>> = { web: "Restart the web server?", sessiond: "Restart the session daemon?", all: "Restart both?" };
 
+/** When each process of a machine started, as far as its status says. */
+export type ProcessStarts = Readonly<Partial<Record<"web" | "sessiond", number>>>;
+
+export function processStarts(status: unknown): ProcessStarts {
+  const components = fieldOf(status, "components");
+  const web: unknown = fieldOf(fieldOf(components, "web"), "startedAt");
+  const sessiond: unknown = fieldOf(fieldOf(components, "sessiond"), "startedAt");
+  return { ...(typeof web === "number" ? { web } : {}), ...(typeof sessiond === "number" ? { sessiond } : {}) };
+}
+
+/** What the page says of a restart that went wrong: one the machine refused did not start, one that was taken and not seen back did not finish. */
+export interface RestartFailure {
+  readonly title: string;
+  readonly detail: string;
+}
+
 /** How long a started restart is followed before it is said not to have landed, and how often the status is read meanwhile. */
 const RESTART_HOLD_MS = 60_000;
 const RESTART_READ_MS = 5_000;
@@ -187,15 +205,21 @@ const RESTART_READ_MS = 5_000;
  * daemon answering on the installed version with nothing waiting for it, or both. A web restart is
  * judged by the web process alone: asked for while the daemon did not answer, it came back and was
  * still called not back after a minute (review r47-r49).
+ *
+ * A restart nothing was due for leaves the status as it was, so a process the machine reports a
+ * start time for is back only once that time is another one than before the restart: the first
+ * status that answered counted, which could be the process that had not restarted yet, or one the
+ * request never reached (review r47, r49, bob).
  */
-export function restartLanded(status: unknown, process: RestartProcess): boolean {
+export function restartLanded(status: unknown, process: RestartProcess, before: ProcessStarts = {}): boolean {
   const update = fieldOf(status, "update");
   const kind = fieldOf(update, "kind");
   const waiting = fieldOf(status, "waitingForDaemonRestart");
   const daemonAnswers = fieldOf(fieldOf(fieldOf(status, "components"), "sessiond"), "available") === true;
-  const web = kind !== "restart-web";
+  const anew = (component: "web" | "sessiond"): boolean => before[component] === undefined || processStarts(status)[component] !== before[component];
+  const web = kind !== "restart-web" && anew("web");
   /** A daemon still behind has not restarted yet (it may be draining a turn): the key stays held rather than offer a second restart. */
-  const daemon = daemonAnswers && kind !== "restart-daemon" && !(Array.isArray(waiting) && waiting.length > 0);
+  const daemon = daemonAnswers && kind !== "restart-daemon" && !(Array.isArray(waiting) && waiting.length > 0) && anew("sessiond");
   if (status === undefined) return false;
   return process === "web" ? web : process === "sessiond" ? daemon : web && daemon;
 }
@@ -204,7 +228,7 @@ export function restartLanded(status: unknown, process: RestartProcess): boolean
  * A restart the machine took is followed until its status no longer asks for one, then the page's
  * status is read again; one that has not landed within a minute says so, as the strip's does.
  */
-function followRestart(state: UpdatesPluginState, activation: PluginActivationContext, machineId: string, process: RestartProcess, landedThen: () => void): void {
+function followRestart(state: UpdatesPluginState, activation: PluginActivationContext, machineId: string, process: RestartProcess, before: ProcessStarts, landedThen: () => void): void {
   const started = Date.now();
   /** A shell that cannot read the status has nothing to follow with: the restart was taken, and the keys are let go. */
   if (activation.readPiWebStatus === undefined) {
@@ -215,13 +239,13 @@ function followRestart(state: UpdatesPluginState, activation: PluginActivationCo
   const look = (): void => {
     setTimeout(() => {
       void (activation.readPiWebStatus?.({ fresh: true }) ?? Promise.resolve(undefined)).catch(() => undefined).then((status) => {
-        const landed = restartLanded(status, process);
+        const landed = restartLanded(status, process, before);
         if (!landed && Date.now() - started < RESTART_HOLD_MS) {
           look();
           return;
         }
         state.restarting.delete(machineId);
-        if (!landed) state.restartFailures.set(machineId, "PI WEB did not come back restarted within a minute. Check its service, then try again.");
+        if (!landed) state.restartFailures.set(machineId, { title: "The restart did not finish", detail: "PI WEB did not come back restarted within a minute. Check its service, then try again." });
         else landedThen();
         state.rerenderPage?.();
       });
@@ -250,25 +274,29 @@ export function replyLostToRestart(process: RestartProcess, error: unknown): boo
  * Restart what has to restart through the machine's own restart route. A restart that stops
  * sessions asks first, naming them from a status read now; a web restart alone stops none.
  */
-function restartMachine(state: UpdatesPluginState, activation: PluginActivationContext, machineId: string, process: RestartProcess, landedThen: () => void): void {
+function restartMachine(state: UpdatesPluginState, activation: PluginActivationContext, machineId: string, process: RestartProcess, before: ProcessStarts, landedThen: () => void): void {
   const { fetchJson, ui } = activation;
   const confirm = ui?.confirm;
-  if (fetchJson === undefined || ui === undefined || confirm === undefined || state.restarting.has(machineId)) return;
+  if (fetchJson === undefined || ui === undefined || confirm === undefined || state.restarting.has(machineId) || state.restartAsking.has(machineId)) return;
   /** Held from the first press: two taps cannot stack two questions or start two restarts. */
-  state.restarting.add(machineId);
+  state.restartAsking.add(machineId);
   state.restartFailures.delete(machineId);
   state.rerenderPage?.();
   const release = (): void => {
+    state.restartAsking.delete(machineId);
     state.restarting.delete(machineId);
     state.rerenderPage?.();
   };
   const go = (): void => {
-    void fetchJson(restartPath(machineId), { method: "POST", body: { process } }).then(() => { followRestart(state, activation, machineId, process, landedThen); }, (error: unknown) => {
+    state.restartAsking.delete(machineId);
+    state.restarting.add(machineId);
+    state.rerenderPage?.();
+    void fetchJson(restartPath(machineId), { method: "POST", body: { process } }).then(() => { followRestart(state, activation, machineId, process, before, landedThen); }, (error: unknown) => {
       if (replyLostToRestart(process, error)) {
-        followRestart(state, activation, machineId, process, landedThen);
+        followRestart(state, activation, machineId, process, before, landedThen);
         return;
       }
-      state.restartFailures.set(machineId, ui.describeError(error));
+      state.restartFailures.set(machineId, { title: "The restart did not start", detail: ui.describeError(error) });
       release();
     });
   };
@@ -378,7 +406,7 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
     updateStarting: state.updateStarting.has(machineId),
     log: { open: state.logOpen.has(machineId), toggle: toggleIn(state.logOpen, machineId, rerender) },
     drawLog: (text) => drawLog(ui, text),
-    restart: activation.fetchJson === undefined || confirm === undefined ? undefined : (process) => { restartMachine(state, activation, machineId, process, () => { void check?.().catch(() => undefined); }); },
+    restart: activation.fetchJson === undefined || confirm === undefined ? undefined : (process) => { restartMachine(state, activation, machineId, process, processStarts(status), () => { void check?.().catch(() => undefined); }); },
     restarting: state.restarting.has(machineId),
     restartFailure: state.restartFailures.get(machineId),
     setUpdateCommand: context.openUpdateCommandSetting,
@@ -600,7 +628,7 @@ const plugin: PiWebPlugin = {
   name: "Updates",
   activate: (context) => {
     const { html, svg } = context;
-    const state: UpdatesPluginState = { checking: new Set(), updateFailures: new Map(), updaters: new Map(), modesSaving: new Map(), modesSaved: new Map(), modesFailed: new Map(), restarting: new Set(), updateStarting: new Set(), logOpen: new Set(), restartFailures: new Map(), aboutOpen: new Set(), restOpen: new Set(), lastStatus: new Map(), rerenderPage: undefined, considerOffer: undefined };
+    const state: UpdatesPluginState = { checking: new Set(), updateFailures: new Map(), updaters: new Map(), modesSaving: new Map(), modesSaved: new Map(), modesFailed: new Map(), restarting: new Set(), restartAsking: new Set(), updateStarting: new Set(), logOpen: new Set(), restartFailures: new Map(), aboutOpen: new Set(), restOpen: new Set(), lastStatus: new Map(), rerenderPage: undefined, considerOffer: undefined };
     const stopOffering = offerUpdates(context, state);
     return {
     dispose: stopOffering,

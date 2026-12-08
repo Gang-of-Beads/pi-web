@@ -304,6 +304,8 @@ export interface PiWebComponentStatus {
   component: PiWebServiceComponent;
   label: string;
   runtimeVersion?: string;
+  /** When this component's process started, in epoch milliseconds: a restart shows as a new value. Absent from a process that predates the report. */
+  startedAt?: number;
   installedVersion?: string;
   /** Version of the Pi coding agent library loaded by this component's process; omitted when the component does not report it. */
   piVersion?: string;

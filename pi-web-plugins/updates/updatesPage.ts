@@ -49,7 +49,7 @@ export interface UpdatesPageActions {
   readonly restart: ((process: RestartProcess) => void) | undefined;
   readonly restarting: boolean;
   /** Why the latest restart from this page did not start. */
-  readonly restartFailure: string | undefined;
+  readonly restartFailure: { readonly title: string; readonly detail: string } | undefined;
   /** Open the Settings field where the update command is saved; absent on older hosts. */
   readonly setUpdateCommand: (() => void) | undefined;
   /** Copy a command for the reader to run on the machine; absent where the page cannot. */
@@ -288,7 +288,7 @@ function dueRestart(status: PiWebStatusResponse, state: PiWebUpdateState, now: n
 function restartGroup(status: PiWebStatusResponse, due: DueRestart | undefined, actions: UpdatesPageActions): PluginListGroup[] {
   if (due === undefined) return [];
   const restart = canRestart(status, due.process) ? actions.restart : undefined;
-  const failure: PluginListRow[] = actions.restartFailure === undefined ? [] : [{ id: "restart-failure", title: "The restart did not start", status: { label: "failed", tone: "problem" }, detail: actions.restartFailure }];
+  const failure: PluginListRow[] = actions.restartFailure === undefined ? [] : [{ id: "restart-failure", title: actions.restartFailure.title, status: { label: "failed", tone: "problem" }, detail: actions.restartFailure.detail }];
   const byHand: PluginListRow[] = canRestart(status, due.process) ? [] : [{ id: "restart-by-hand", title: "Restart PI WEB the way it was started", detail: joined(" ", "This page cannot restart it here.", restartByHandCommand(status, due.process), "A restart of the session daemon stops running sessions.") }];
   return [{
     id: "restart",
@@ -427,7 +427,7 @@ function manualRestartRows(status: PiWebStatusResponse, due: DueRestart | undefi
     detail: MANUAL_RESTART[process].detail,
     action: { label: actions.restarting ? "Restarting…" : MANUAL_RESTART[process].label, busy: actions.restarting, disabled: actions.restarting, run: () => { restart(process); } },
   }));
-  const failure: PluginListRow[] = due !== undefined || actions.restartFailure === undefined ? [] : [{ id: "manual-restart-failure", title: "The restart did not start", status: { label: "failed", tone: "problem" }, detail: actions.restartFailure }];
+  const failure: PluginListRow[] = due !== undefined || actions.restartFailure === undefined ? [] : [{ id: "manual-restart-failure", title: actions.restartFailure.title, status: { label: "failed", tone: "problem" }, detail: actions.restartFailure.detail }];
   return [...rows, ...failure];
 }
 

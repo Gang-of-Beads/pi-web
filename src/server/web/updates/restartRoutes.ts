@@ -20,7 +20,7 @@ import {
 } from "../../../nativeServices/windowsTaskScheduler.js";
 import { errorMessage } from "../../../shared/unknownValues.js";
 import { supervisedByPiWebRun } from "../../../environment.js";
-import { installationRestartCheck, isTruthyEnv } from "../../shared/piWebStatus.js";
+import { insideContainer, installationRestartCheck, webServiceIds } from "../../shared/piWebStatus.js";
 import { currentNativeServiceBackendKind, startDetachedCommand, termuxLoginShell, type DetachedCommand } from "./detachedCommand.js";
 
 /**
@@ -90,13 +90,13 @@ function isRestartProcess(value: unknown): value is RestartProcess {
   return typeof value === "string" && RESTART_PROCESSES.has(value);
 }
 
-/** The processes a target names, the session daemon first so a web restart cannot cut its own reply short. */
-const restarted = (target: RestartProcess): readonly ("web" | "sessiond")[] => (target === "all" ? ["sessiond", "web"] : [target]);
+/** The services a target names, the session daemon first so a web restart cannot cut its own reply short. */
+const restarted = (target: RestartProcess): readonly ("web" | "sessiond" | "uiDev")[] => (target === "sessiond" ? ["sessiond"] : target === "web" ? webServiceIds() : ["sessiond", ...webServiceIds()]);
 
 export const detachedRestartRunners: Readonly<Record<NativeServiceBackendKind, (target: RestartProcess) => readonly DetachedCommand[] | Promise<readonly DetachedCommand[]>>> = {
   systemd: (target) => [{
     command: "systemd-run",
-    args: ["--user", "--collect", "--unit=pi-web-restart", "--", "systemctl", "--user", "restart", ...restarted(target).map((process) => `${process === "web" ? "pi-web" : "pi-web-sessiond"}.service`)],
+    args: ["--user", "--collect", "--unit=pi-web-restart", "--", "systemctl", "--user", "restart", ...restarted(target).map((service) => nativeServiceManagerRefs[service].systemdName)],
     launcher: "systemd-run",
   }],
   launchd: (target) => restarted(target).map((process) => nativeServiceManagerRefs[process]).map((ref) => ({
@@ -131,15 +131,6 @@ function restartAvailability(): RestartAvailability {
   return reason === undefined ? { kind: "available", backend } : { kind: "unavailable", reason };
 }
 
-function outsideContainer(): boolean {
-  // A Docker deployment has no user service manager, and the container image
-  // does not always set CONTAINER. Reporting "restart started" there was worse
-  // than reporting nothing: the caller was told work had begun that could never
-  // happen, and a fleet report inherited the same false claim for that machine.
-  if (isTruthyEnv("PI_WEB_DOCKER_RUNTIME")) return false;
-  return process.env["CONTAINER"] === undefined || process.env["CONTAINER"] === "";
-}
-
 /**
  * Why this deployment's processes are not the host's PI WEB services, or undefined when they are.
  * Under `pi-web run` a service manager may exist, but it does not own these processes, so
@@ -147,7 +138,7 @@ function outsideContainer(): boolean {
  */
 function deploymentRestartRefusal(): string | undefined {
   if (supervisedByPiWebRun(process.env)) return "Detached restart is unavailable under `pi-web run`; restart the container or the `pi-web run` process";
-  if (!outsideContainer()) return "Detached restart is unavailable inside a container";
+  if (insideContainer()) return "Detached restart is unavailable inside a container";
   return undefined;
 }
 

@@ -2435,6 +2435,7 @@ function parsePiWebComponentStatus(value: unknown): PiWebComponentStatus {
     ...optionalField("runtimeVersion", optionalString(record, "runtimeVersion")),
     ...optionalField("installedVersion", optionalString(record, "installedVersion")),
     ...optionalField("piVersion", optionalString(record, "piVersion")),
+    ...optionalField("startedAt", optionalNumber(record, "startedAt")),
     ...optionalField("platform", optionalPlatform(record["platform"])),
     stale: requireBoolean(record, "stale"),
     available: requireBoolean(record, "available"),
