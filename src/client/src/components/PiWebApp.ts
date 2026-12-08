@@ -1692,8 +1692,8 @@ export class PiWebApp extends LitElement {
   }
 
   /**
-   * Says once, on the first page this browser opens after it, that the server was updated or its
-   * daemon restarted (owner, 2026-12-07). The sentence leaves by itself after five seconds the page
+   * Says once, on the first page this browser opens after it, that the server was updated, and what
+   * restarted with it (owner, 2026-12-07). The sentence leaves by itself after five seconds the page
    * was looked at, unless the reader pressed it: then it stays until closed, to be copied.
    */
   private sayVersionNews(facts: ServerVersionFacts): void {

@@ -86,11 +86,15 @@ describe("the news of a server that changed since this browser last saw it", () 
     ]);
   });
 
-  it("says when the session daemon alone caught up later", () => {
+  it("keeps, and does not say, that the session daemon alone caught up later: one update is said once", () => {
     expect(versionNews("2.0.0", { web: "2.0.0", daemon: "1.0.0" }, server("2.0.0", "2.0.0"))).toEqual({
       seen: { web: "2.0.0", daemon: "2.0.0" },
-      news: "The session daemon restarted and now runs 2.0.0 (was 1.0.0).",
+      news: undefined,
     });
+  });
+
+  it("says a web version that went down as it says one that went up", () => {
+    expect(versionNews("1.0.0", { web: "2.0.0", daemon: "2.0.0" }, server("1.0.0", "2.0.0")).news).toBe("PI WEB is now 1.0.0 (was 2.0.0). The web server restarted; the session daemon still runs 2.0.0.");
   });
 
   it("says nothing, and keeps what it knew, while the page is not the server's build or the server does not know its version", () => {
