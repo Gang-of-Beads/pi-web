@@ -103,8 +103,7 @@ param(
       'npm:@gang-of-beads/pi-goal',
       'npm:@gang-of-beads/pi-web-voice',
       'npm:@gang-of-beads/pi-web-themes',
-      'npm:@gang-of-beads/pi-multi-account',
-      'npm:@gang-of-beads/pi-updater'
+      'npm:@gang-of-beads/pi-multi-account'
     )) {
       Invoke-Checked $pi @('install', $source)
     }
