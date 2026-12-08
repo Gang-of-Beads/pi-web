@@ -106,17 +106,19 @@ describe("the news of a server that changed since this browser last saw it", () 
       { seen: { web: "2.0.0", daemon: "2.0.0" }, news: undefined },
     ]);
     expect([
-      versionNews("2.0.0", { web: "2.0.0", daemon: "1.0.0", daemonOwed: true }, server("2.0.0", "1.0.0")).news,
-      versionNews("2.0.0", { web: "2.0.0", daemonOwed: true }, server("2.0.0", "2.0.0")).news,
+      versionNews("2.0.0", { web: "2.0.0", daemon: "1.0.0", daemonOwed: true }, server("2.0.0", "1.0.0")),
+      versionNews("2.0.0", { web: "2.0.0", daemonOwed: true }, server("2.0.0", "2.0.0")),
       versionNews("3.0.0", { web: "2.0.0", daemon: "1.0.0", daemonOwed: true }, server("3.0.0", "3.0.0")),
       parseSeenVersions(JSON.stringify({ web: "2.0.0", daemonOwed: true })),
       parseSeenVersions(JSON.stringify({ web: "2.0.0", daemonOwed: "yes" })),
+      versionNews("3.0.0", { web: "2.0.0", daemon: "1.0.0", daemonOwed: true }, server("3.0.0")),
     ]).toEqual([
-      "The session daemon is back and still runs 1.0.0.",
-      "The session daemon is back and runs 2.0.0.",
+      { seen: { web: "2.0.0", daemon: "1.0.0" }, news: "The session daemon still runs 1.0.0." },
+      { seen: { web: "2.0.0", daemon: "2.0.0" }, news: "The session daemon runs 2.0.0." },
       { seen: { web: "3.0.0", daemon: "3.0.0" }, news: "PI WEB is now 3.0.0 (was 2.0.0). The web server and the session daemon both restarted; the daemon now runs 3.0.0 (was 1.0.0)." },
       { web: "2.0.0", daemonOwed: true },
       { web: "2.0.0" },
+      { seen: { web: "3.0.0", daemon: "1.0.0", daemonOwed: true }, news: "PI WEB is now 3.0.0 (was 2.0.0)." },
     ]);
   });
 

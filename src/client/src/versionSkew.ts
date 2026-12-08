@@ -157,10 +157,13 @@ export function versionNews(pageVersion: string, seen: SeenVersions | undefined,
   return { seen: next, news: lateDaemonNews(seen.daemon, facts.daemonVersion) };
 }
 
-/** What became of the daemon, for an update that was said before the daemon answered. */
+/**
+ * What became of the daemon, for an update that was said before the daemon answered. One that runs
+ * the build it ran may only have been slow to answer, so nothing says it went away (review r56-r58).
+ */
 function lateDaemonNews(seenDaemon: string | undefined, daemon: string): string {
-  if (seenDaemon === undefined) return `The session daemon is back and runs ${daemon}.`;
-  return seenDaemon === daemon ? `The session daemon is back and still runs ${daemon}.` : `The session daemon restarted too and now runs ${daemon} (was ${seenDaemon}).`;
+  if (seenDaemon === undefined) return `The session daemon runs ${daemon}.`;
+  return seenDaemon === daemon ? `The session daemon still runs ${daemon}.` : `The session daemon restarted too and now runs ${daemon} (was ${seenDaemon}).`;
 }
 
 /**
