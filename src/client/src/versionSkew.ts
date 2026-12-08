@@ -132,6 +132,10 @@ export function parseSeenVersions(stored: string | null | undefined): SeenVersio
  * `seen` is what to keep, or undefined to keep what is kept. Nothing is said, and nothing kept, while
  * the page's own build is not the server's: the page that says it is the one loaded from the new
  * build. A daemon that does not answer is not a change.
+ *
+ * One update is said once: a daemon that catches up with the web server later is kept and not said
+ * (owner, 2026-12-08). A version that went down is said like one that went up: it is rare, and
+ * seldom meant.
  */
 export function versionNews(pageVersion: string, seen: SeenVersions | undefined, facts: ServerVersionFacts): { readonly seen: SeenVersions | undefined; readonly news: string | undefined } {
   const web = facts.runtimeVersion;
@@ -140,9 +144,6 @@ export function versionNews(pageVersion: string, seen: SeenVersions | undefined,
   const next: SeenVersions = { web, ...(daemon === undefined ? {} : { daemon }) };
   if (seen === undefined) return { seen: next, news: undefined };
   if (seen.web !== web) return { seen: next, news: `PI WEB is now ${web} (was ${seen.web}).${webNewsDaemonClause(seen.daemon, facts.daemonVersion)}` };
-  if (seen.daemon !== undefined && facts.daemonVersion !== undefined && seen.daemon !== facts.daemonVersion) {
-    return { seen: next, news: `The session daemon restarted and now runs ${facts.daemonVersion} (was ${seen.daemon}).` };
-  }
   return { seen: next, news: undefined };
 }
 

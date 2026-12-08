@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { describe, expect, it } from "vitest";
 
+/** A whole production build: on a busy machine it passed the default five seconds three times in two days (2026-12-07, 2026-12-08). */
+const BUILD_TIMEOUT_MS = 60_000;
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("production client build contents", () => {
@@ -43,7 +46,7 @@ describe("production client build contents", () => {
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }
-  });
+  }, BUILD_TIMEOUT_MS);
 });
 
 function htmlAssetReferences(html: string): string[] {
