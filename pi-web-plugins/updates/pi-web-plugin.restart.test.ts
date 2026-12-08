@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { restartLanded } from "./pi-web-plugin.js";
+import { replyLostToRestart, restartLanded } from "./pi-web-plugin.js";
 
 /**
  * A restart started from the Updates page is followed until the process it restarted is back and
@@ -12,12 +12,13 @@ describe("whether a page restart landed", () => {
   const silent = { components: { sessiond: { available: false } } };
   const status = (patch: Record<string, unknown>, daemon: object = answering) => ({ ...daemon, ...patch });
 
-  it("takes the web back once it is current, even when the daemon's restart is due next", () => {
+  it("takes the web back once it is current, even when the daemon's restart is due next or the daemon does not answer", () => {
     expect([
       restartLanded(status({ update: { kind: "restart-web" } }), "web"),
       restartLanded(status({ update: { kind: "restart-daemon", required: true } }), "web"),
       restartLanded(status({ update: { kind: "current" } }, silent), "web"),
-    ]).toEqual([false, true, false]);
+      restartLanded(undefined, "web"),
+    ]).toEqual([false, true, true, false]);
   });
 
   it("takes the daemon back once it answers on the installed version with nothing waiting", () => {
@@ -37,5 +38,20 @@ describe("whether a page restart landed", () => {
       restartLanded(status({ update: { kind: "current" }, waitingForDaemonRestart: ["Goal"] }), "all"),
       restartLanded(status({ update: { kind: "current" } }), "all"),
     ]).toEqual([false, false, true]);
+  });
+});
+
+/** A restart of the web server can take the connection down before its own reply arrives. */
+describe("a restart request that failed", () => {
+  const refused = Object.assign(new Error("PI WEB runs in a container"), { status: 409 });
+  const gatewayLostIt = Object.assign(new Error("Bad gateway"), { status: 502 });
+  const noAnswer = new TypeError("Failed to fetch");
+
+  it("is followed like one that was taken when the web server went away before it answered", () => {
+    expect([replyLostToRestart("web", noAnswer), replyLostToRestart("all", noAnswer), replyLostToRestart("web", gatewayLostIt), replyLostToRestart("all", "aborted")]).toEqual([true, true, true, true]);
+  });
+
+  it("is a failure when the server answered with a refusal, and always for the daemon alone, whose restart leaves the web server up", () => {
+    expect([replyLostToRestart("web", refused), replyLostToRestart("all", refused), replyLostToRestart("sessiond", noAnswer), replyLostToRestart("sessiond", gatewayLostIt)]).toEqual([false, false, false, false]);
   });
 });

@@ -175,7 +175,7 @@ function restartPath(machineId: string): string {
   return `api/machines/${encodeURIComponent(machineId)}/pi-web/restart`;
 }
 
-const RESTART_TITLE: Readonly<Record<RestartProcess, string>> = { web: "Restart the web server?", sessiond: "Restart the session daemon?", all: "Restart PI WEB?" };
+const RESTART_TITLE: Readonly<Record<RestartProcess, string>> = { web: "Restart the web server?", sessiond: "Restart the session daemon?", all: "Restart both?" };
 
 /** How long a started restart is followed before it is said not to have landed, and how often the status is read meanwhile. */
 const RESTART_HOLD_MS = 60_000;
@@ -184,7 +184,9 @@ const RESTART_READ_MS = 5_000;
 /**
  * Whether a status of any shape says the process restarted is back and current: the web process no
  * longer behind (another restart may be due next: the daemon's, which the page then offers), the
- * daemon answering on the installed version with nothing waiting for it, or both.
+ * daemon answering on the installed version with nothing waiting for it, or both. A web restart is
+ * judged by the web process alone: asked for while the daemon did not answer, it came back and was
+ * still called not back after a minute (review r47-r49).
  */
 export function restartLanded(status: unknown, process: RestartProcess): boolean {
   const update = fieldOf(status, "update");
@@ -195,7 +197,7 @@ export function restartLanded(status: unknown, process: RestartProcess): boolean
   /** A daemon still behind has not restarted yet (it may be draining a turn): the key stays held rather than offer a second restart. */
   const daemon = daemonAnswers && kind !== "restart-daemon" && !(Array.isArray(waiting) && waiting.length > 0);
   if (status === undefined) return false;
-  return process === "web" ? web && daemonAnswers : process === "sessiond" ? daemon : web && daemon;
+  return process === "web" ? web : process === "sessiond" ? daemon : web && daemon;
 }
 
 /**
@@ -204,6 +206,12 @@ export function restartLanded(status: unknown, process: RestartProcess): boolean
  */
 function followRestart(state: UpdatesPluginState, activation: PluginActivationContext, machineId: string, process: RestartProcess, landedThen: () => void): void {
   const started = Date.now();
+  /** A shell that cannot read the status has nothing to follow with: the restart was taken, and the keys are let go. */
+  if (activation.readPiWebStatus === undefined) {
+    state.restarting.delete(machineId);
+    state.rerenderPage?.();
+    return;
+  }
   const look = (): void => {
     setTimeout(() => {
       void (activation.readPiWebStatus?.({ fresh: true }) ?? Promise.resolve(undefined)).catch(() => undefined).then((status) => {
@@ -223,6 +231,21 @@ function followRestart(state: UpdatesPluginState, activation: PluginActivationCo
 }
 
 
+/** The statuses a gateway answers with when the machine behind it went away mid-request. */
+const GONE_MID_REQUEST: ReadonlySet<number> = new Set([502, 504]);
+
+/**
+ * Whether a restart's request failed because the restart took the web server down before its own
+ * reply arrived: only a refusal the server did answer is a failure (the strip's rule,
+ * `PiWebApp.restartFromStrip`). The page said "The restart did not start" for a web server that
+ * had restarted, and never read its status again (review r48).
+ */
+export function replyLostToRestart(process: RestartProcess, error: unknown): boolean {
+  if (process === "sessiond") return false;
+  const status: unknown = typeof error === "object" && error !== null ? Reflect.get(error, "status") : undefined;
+  return typeof status !== "number" || GONE_MID_REQUEST.has(status);
+}
+
 /**
  * Restart what has to restart through the machine's own restart route. A restart that stops
  * sessions asks first, naming them from a status read now; a web restart alone stops none.
@@ -241,6 +264,10 @@ function restartMachine(state: UpdatesPluginState, activation: PluginActivationC
   };
   const go = (): void => {
     void fetchJson(restartPath(machineId), { method: "POST", body: { process } }).then(() => { followRestart(state, activation, machineId, process, landedThen); }, (error: unknown) => {
+      if (replyLostToRestart(process, error)) {
+        followRestart(state, activation, machineId, process, landedThen);
+        return;
+      }
       state.restartFailures.set(machineId, ui.describeError(error));
       release();
     });

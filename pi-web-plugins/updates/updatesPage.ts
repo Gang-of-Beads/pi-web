@@ -8,8 +8,8 @@ import { modeRow, type ModeHost, type ModesActions, type UpdateSubject } from ".
  *
  * Four groups, each opening with the one row that says where things stand: "Restart to finish"
  * only while a restart is due, "PI WEB" with its version and how new versions arrive, "Extensions"
- * with what has a new version, and "This machine", whose install details and manual restart open
- * on request. A message is said on the row it is about; the page has no group repeating them.
+ * with what has a new version, and "This machine", with the restarts to start by hand and the
+ * install details, which open on request. A message is said on the row it is about; the page has no group repeating them.
  * Every action is a button; a command's text shows only where the machine cannot run it itself.
  */
 
@@ -282,7 +282,7 @@ function dueRestart(status: PiWebStatusResponse, state: PiWebUpdateState, now: n
   if (web !== undefined) rows.push({ id: "restart-web", title: `PI WEB ${web.installed} is installed`, status: { label: "restart", tone: "attention" }, detail: daemonInvolved || !keyed ? `The web server still runs ${web.running}.` : `The web server still runs ${web.running}. Restarting it does not stop sessions.` });
   if (daemon !== undefined) rows.push({ id: "restart-daemon", title: `PI WEB ${daemon.installed} is installed`, status: { label: "restart", tone: "attention" }, detail: waiting.length > 0 ? `The session daemon still runs ${daemon.running}.` : `The session daemon still runs ${daemon.running}. ${daemonStops}` });
   if (waiting.length > 0) rows.push({ id: "plugins-waiting", title: `${pluginsWait(waiting)} for a restart`, status: { label: "restart", tone: "attention" }, detail: `${waiting.length === 1 ? "Its page is" : "Their pages are"} not shown until the session daemon restarts. ${pluginStops}` });
-  return { process: web === undefined ? "sessiond" : daemonInvolved ? "all" : "web", rows };
+  return { process: restartsTogether(status) ? "all" : web === undefined ? "sessiond" : daemonInvolved ? "all" : "web", rows };
 }
 
 function restartGroup(status: PiWebStatusResponse, due: DueRestart | undefined, actions: UpdatesPageActions): PluginListGroup[] {
@@ -359,7 +359,18 @@ function canRestart(status: PiWebStatusResponse, process: RestartProcess): boole
   if (installationRestart(status) === "refused") return false;
   const web = hasText(status.commands.restartWeb);
   const daemon = hasText(status.commands.restartSessiond);
+  if (restartsTogether(status)) return daemon;
   return process === "web" ? web : process === "sessiond" ? daemon : web && daemon;
+}
+
+/**
+ * Windows has one restart, of both processes together (`pi-web restart`, which its status names as
+ * the daemon's command). Every restart there is that one and is asked for as what it is: the three
+ * manual rows drew a lone "Restart the session daemon" that restarted the web server too, and a due
+ * web restart said the page could not restart it (reviews r47-r49, bob).
+ */
+function restartsTogether(status: PiWebStatusResponse): boolean {
+  return status.components.web.platform === "win32";
 }
 
 const RESTART_OFFERED: ReadonlySet<PiWebServiceRestartState> = new Set(["runs-under-service", "installation-runs-under-service"]);
@@ -395,22 +406,28 @@ const MANUAL_RESTART: Readonly<Record<RestartProcess, { readonly title: string; 
 };
 const MANUAL_RESTARTS: readonly RestartProcess[] = ["web", "sessiond", "all"];
 
+/** The restarts this machine can be asked for by hand: its one restart where both go together. */
+function manualRestarts(status: PiWebStatusResponse): readonly RestartProcess[] {
+  if (restartsTogether(status)) return canRestart(status, "all") ? ["all"] : [];
+  return MANUAL_RESTARTS.filter((process) => canRestart(status, process));
+}
+
 /**
  * The restarts a reader starts by hand, one row each, always on the page where the services can
  * (owner, 2026-12-08: the one key under About was not found, and the web server, the daemon and both
- * are three things to ask for). A restart that did not start is said here unless a due restart's
- * group already says it.
+ * are three things to ask for). One restart runs at a time, so all rows are held and say so
+ * together. A restart that did not start is said here unless a due restart's group already says it.
  */
 function manualRestartRows(status: PiWebStatusResponse, due: DueRestart | undefined, actions: UpdatesPageActions): PluginListRow[] {
   const restart = actions.restart;
   if (restart === undefined) return [];
-  const rows = MANUAL_RESTARTS.filter((process) => canRestart(status, process)).map((process): PluginListRow => ({
-    id: `restart-${process}`,
+  const rows = manualRestarts(status).map((process): PluginListRow => ({
+    id: `manual-restart-${process}`,
     title: MANUAL_RESTART[process].title,
     detail: MANUAL_RESTART[process].detail,
-    action: { label: MANUAL_RESTART[process].label, disabled: actions.restarting, run: () => { restart(process); } },
+    action: { label: actions.restarting ? "Restarting…" : MANUAL_RESTART[process].label, busy: actions.restarting, disabled: actions.restarting, run: () => { restart(process); } },
   }));
-  const failure: PluginListRow[] = rows.length === 0 || due !== undefined || actions.restartFailure === undefined ? [] : [{ id: "manual-restart-failure", title: "The restart did not start", status: { label: "failed", tone: "problem" }, detail: actions.restartFailure }];
+  const failure: PluginListRow[] = due !== undefined || actions.restartFailure === undefined ? [] : [{ id: "manual-restart-failure", title: "The restart did not start", status: { label: "failed", tone: "problem" }, detail: actions.restartFailure }];
   return [...rows, ...failure];
 }
 
