@@ -87,7 +87,7 @@ describe("the Updates page's groups", () => {
     expect(page.groups.map((candidate) => [candidate.heading, candidate.rows.map((candidate) => candidate.id)])).toEqual([
       ["PI WEB", ["version", "mode:piWeb"]],
       ["Extensions", ["unreported", "mode:extensions"]],
-      ["This machine", ["about"]],
+      ["This machine", ["manual-restart-web", "manual-restart-sessiond", "manual-restart-all", "about"]],
     ]);
   });
 
@@ -363,14 +363,14 @@ describe("the Extensions group", () => {
     }));
     expect([group(page, "pi-packages")?.rows[0]?.title, group(page, "machine")?.rows.map((candidate) => candidate.title), page.groups.some((candidate) => candidate.id === "messages")]).toEqual([
       "A background update failed",
-      ["Session daemon version unavailable", "About this machine"],
+      ["Session daemon version unavailable", "Restart the web server", "Restart the session daemon", "Restart both", "About this machine"],
       false,
     ]);
   });
 });
 
 describe("About this machine", () => {
-  it("opens to the install, the update command with Change, both services and a manual restart", () => {
+  it("opens to the install, the update command with Change and both services", () => {
     const { page, recorded } = model(status());
     const about = row(page, "machine", "about");
     about?.expansion?.body();
@@ -379,8 +379,43 @@ describe("About this machine", () => {
       ["Update command", "npm install -g @gang-of-beads/pi-web", "Change"],
       ["Web/UI", "running 2.202612.0", undefined],
       ["Session daemon", "running 2.202612.0", undefined],
-      ["Restart PI WEB", "Restarts the web server and the session daemon.", "Restart…"],
     ]);
+  });
+
+  it("keeps the three restarts on the page itself, each starting its own process, and only where the services can", () => {
+    const { page, recorded } = model(status());
+    const restarts = ["manual-restart-web", "manual-restart-sessiond", "manual-restart-all"].map((id) => row(page, "machine", id));
+    for (const candidate of restarts) candidate?.action?.run();
+    expect(restarts.map((candidate) => [candidate?.title, candidate?.detail, candidate?.action?.label])).toEqual([
+      ["Restart the web server", "Sessions keep running; open pages reconnect.", "Restart"],
+      ["Restart the session daemon", "Stops running sessions and closes open PI WEB terminals.", "Restart…"],
+      ["Restart both", "The web server and the session daemon; stops running sessions.", "Restart…"],
+    ]);
+    expect(recorded.restarts).toEqual(["web", "sessiond", "all"]);
+    const elsewhere = model(status({ commands: {} })).page;
+    expect(group(elsewhere, "machine")?.rows.map((candidate) => candidate.id)).toEqual(["about"]);
+    const offered = (commands: PiWebStatusResponse["commands"]): string[] => group(model(status({ commands })).page, "machine")?.rows.map((candidate) => candidate.id) ?? [];
+    expect([offered({ restartWeb: "restart-web" }), offered({ restartSessiond: "restart-sessiond" })]).toEqual([["manual-restart-web", "about"], ["manual-restart-sessiond", "about"]]);
+  });
+
+  it("offers Windows its one restart as what it is: both", () => {
+    const windows = status({ components: { web: component({ platform: "win32", installation: { kind: "npm-global" } }), sessiond: component({ component: "sessiond", label: "Session daemon" }) }, commands: { restartSessiond: "pi-web restart" } });
+    const { page, recorded } = model(windows);
+    const rows = group(page, "machine")?.rows ?? [];
+    rows[0]?.action?.run();
+    expect([rows.map((candidate) => candidate.title), recorded.restarts]).toEqual([["Restart both", "About this machine"], ["all"]]);
+    const due = model({ ...windows, update: { kind: "restart-web", installed: "2", running: "1" } });
+    group(due.page, "restart")?.actions?.[0]?.run();
+    expect([group(due.page, "restart")?.rows.map((candidate) => candidate.id), due.recorded.restarts]).toEqual([["restart-web"], ["all"]]);
+  });
+
+  it("holds every row while one restart runs, and says under them that a restart did not start", () => {
+    const held = model(status(), { restarting: true }).page;
+    const failed = model(status(), { restartFailure: "no service manager" }).page;
+    const due = model(status({ update: { kind: "restart-daemon", installed: "2", running: "1", required: true } }), { restartFailure: "no service manager" }).page;
+    const ids = (page: typeof held): string[] => group(page, "machine")?.rows.map((candidate) => candidate.id) ?? [];
+    expect(group(held, "machine")?.rows.slice(0, 3).map((candidate) => [candidate.action?.label, candidate.action?.disabled, candidate.action?.busy])).toEqual([["Restarting…", true, true], ["Restarting…", true, true], ["Restarting…", true, true]]);
+    expect([ids(failed).includes("manual-restart-failure"), row(failed, "machine", "manual-restart-failure")?.detail, ids(due).includes("manual-restart-failure")]).toEqual([true, "no service manager", false]);
   });
 });
 
