@@ -90,23 +90,24 @@ function isRestartProcess(value: unknown): value is RestartProcess {
   return typeof value === "string" && RESTART_PROCESSES.has(value);
 }
 
+type WebServiceIds = readonly ("web" | "uiDev")[];
 /** The services a target names, the session daemon first so a web restart cannot cut its own reply short. */
-const restarted = (target: RestartProcess): readonly ("web" | "sessiond" | "uiDev")[] => (target === "sessiond" ? ["sessiond"] : target === "web" ? webServiceIds() : ["sessiond", ...webServiceIds()]);
+const restarted = (target: RestartProcess, web: WebServiceIds): readonly ("web" | "sessiond" | "uiDev")[] => [...(target === "web" ? [] : ["sessiond" as const]), ...(target === "sessiond" ? [] : web)];
 
-export const detachedRestartRunners: Readonly<Record<NativeServiceBackendKind, (target: RestartProcess) => readonly DetachedCommand[] | Promise<readonly DetachedCommand[]>>> = {
-  systemd: (target) => [{
+export const detachedRestartRunners: Readonly<Record<NativeServiceBackendKind, (target: RestartProcess, web?: WebServiceIds) => readonly DetachedCommand[] | Promise<readonly DetachedCommand[]>>> = {
+  systemd: (target, web = webServiceIds()) => [{
     command: "systemd-run",
-    args: ["--user", "--collect", "--unit=pi-web-restart", "--", "systemctl", "--user", "restart", ...restarted(target).map((service) => nativeServiceManagerRefs[service].systemdName)],
+    args: ["--user", "--collect", "--unit=pi-web-restart", "--", "systemctl", "--user", "restart", ...restarted(target, web).map((service) => nativeServiceManagerRefs[service].systemdName)],
     launcher: "systemd-run",
   }],
-  launchd: (target) => restarted(target).map((process) => nativeServiceManagerRefs[process]).map((ref) => ({
+  launchd: (target, web = webServiceIds()) => restarted(target, web).map((process) => nativeServiceManagerRefs[process]).map((ref) => ({
     command: "launchctl",
     args: ["kickstart", "-k", `gui/${String(userInfo().uid)}/${ref.launchdLabel}`],
     launcher: "launchctl",
   })),
-  termux: (target) => [{
+  termux: (target, web = webServiceIds()) => [{
     command: termuxLoginShell,
-    args: ["-lc", `sv ${termuxServiceActionArgs("restart", restarted(target).map((process) => termuxServiceDirectory(nativeServiceManagerRefs[process]))).join(" ")}`],
+    args: ["-lc", `sv ${termuxServiceActionArgs("restart", restarted(target, web).map((process) => termuxServiceDirectory(nativeServiceManagerRefs[process]))).join(" ")}`],
     launcher: termuxLoginShell,
   }],
   windows: windowsRestartHandOff,
@@ -162,7 +163,10 @@ export function createRestartService(
       if (availability.kind === "unavailable") throw new Error(`Detached restart is unavailable on this host (${availability.reason})`);
       const { refusal: installationRefusal } = await installation();
       if (installationRefusal !== undefined) throw new Error(installationRefusal);
-      const runners = await detachedRestartRunners[availability.backend](target);
+      /** The web server run by hand beside an installed daemon: a restart of no service was reported as started (bob, 2026-12-08). */
+      const web = availability.backend === "windows" ? undefined : webServiceIds();
+      if (target !== "sessiond" && web?.length === 0) throw new Error("PI WEB's web server does not run under a service here; restart it the way it was started");
+      const runners = await detachedRestartRunners[availability.backend](target, web);
       await Promise.all(runners.map((runner) => startDetachedCommand(runner, (error) => {
         logger?.warn({ err: error }, `${runner.launcher} failed to start restart`);
         return new Error(`the restart could not be started: ${error.message}`);

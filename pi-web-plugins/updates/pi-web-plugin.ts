@@ -195,8 +195,12 @@ export interface RestartFailure {
   readonly detail: string;
 }
 
-/** How long a started restart is followed before it is said not to have landed, and how often the status is read meanwhile. */
-const RESTART_HOLD_MS = 60_000;
+/**
+ * How long a started restart is followed before it is said not to have landed, and how often the
+ * status is read meanwhile. Two minutes: a daemon with a turn running takes up to one to stop, and a
+ * minute's follow called that restart unfinished while it was finishing (review r50-r52).
+ */
+const RESTART_HOLD_MS = 120_000;
 const RESTART_READ_MS = 5_000;
 
 /**
@@ -226,7 +230,7 @@ export function restartLanded(status: unknown, process: RestartProcess, before: 
 
 /**
  * A restart the machine took is followed until its status no longer asks for one, then the page's
- * status is read again; one that has not landed within a minute says so, as the strip's does.
+ * status is read again; one that has not landed in time says so, as the strip's does.
  */
 function followRestart(state: UpdatesPluginState, activation: PluginActivationContext, machineId: string, process: RestartProcess, before: ProcessStarts, landedThen: () => void): void {
   const started = Date.now();
@@ -245,7 +249,7 @@ function followRestart(state: UpdatesPluginState, activation: PluginActivationCo
           return;
         }
         state.restarting.delete(machineId);
-        if (!landed) state.restartFailures.set(machineId, { title: "The restart did not finish", detail: "PI WEB did not come back restarted within a minute. Check its service, then try again." });
+        if (!landed) state.restartFailures.set(machineId, { title: "The restart did not finish", detail: "PI WEB did not come back restarted within two minutes. Check its service, then try again." });
         else landedThen();
         state.rerenderPage?.();
       });
@@ -274,7 +278,7 @@ export function replyLostToRestart(process: RestartProcess, error: unknown): boo
  * Restart what has to restart through the machine's own restart route. A restart that stops
  * sessions asks first, naming them from a status read now; a web restart alone stops none.
  */
-function restartMachine(state: UpdatesPluginState, activation: PluginActivationContext, machineId: string, process: RestartProcess, before: ProcessStarts, landedThen: () => void): void {
+function restartMachine(state: UpdatesPluginState, activation: PluginActivationContext, machineId: string, process: RestartProcess, landedThen: () => void): void {
   const { fetchJson, ui } = activation;
   const confirm = ui?.confirm;
   if (fetchJson === undefined || ui === undefined || confirm === undefined || state.restarting.has(machineId) || state.restartAsking.has(machineId)) return;
@@ -287,7 +291,7 @@ function restartMachine(state: UpdatesPluginState, activation: PluginActivationC
     state.restarting.delete(machineId);
     state.rerenderPage?.();
   };
-  const go = (): void => {
+  const go = (before: ProcessStarts): void => {
     state.restartAsking.delete(machineId);
     state.restarting.add(machineId);
     state.rerenderPage?.();
@@ -300,14 +304,11 @@ function restartMachine(state: UpdatesPluginState, activation: PluginActivationC
       release();
     });
   };
-  if (process === "web") {
-    go();
-    return;
-  }
+  /** Read now, not taken from the page: a process restarted since the page was drawn would count as this restart (review r50, r52). */
   void (activation.readPiWebStatus?.({ fresh: true }) ?? Promise.resolve(undefined))
     .catch(() => undefined)
-    .then((status) => confirm({ title: RESTART_TITLE[process], message: restartConfirmation(status, Date.now()), confirmLabel: "Restart", tone: "danger" }))
-    .then((confirmed) => { if (confirmed) go(); else release(); }, release);
+    .then(async (status) => ({ before: processStarts(status), confirmed: process === "web" || await confirm({ title: RESTART_TITLE[process], message: restartConfirmation(status, Date.now()), confirmLabel: "Restart", tone: "danger" }) }))
+    .then(({ before, confirmed }) => { if (confirmed) go(before); else release(); }, release);
 }
 
 /** The host's clipboard, which also works on a plain-http page; a copy that failed says so in the console. */
@@ -406,7 +407,7 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
     updateStarting: state.updateStarting.has(machineId),
     log: { open: state.logOpen.has(machineId), toggle: toggleIn(state.logOpen, machineId, rerender) },
     drawLog: (text) => drawLog(ui, text),
-    restart: activation.fetchJson === undefined || confirm === undefined ? undefined : (process) => { restartMachine(state, activation, machineId, process, processStarts(status), () => { void check?.().catch(() => undefined); }); },
+    restart: activation.fetchJson === undefined || confirm === undefined ? undefined : (process) => { restartMachine(state, activation, machineId, process, () => { void check?.().catch(() => undefined); }); },
     restarting: state.restarting.has(machineId),
     restartFailure: state.restartFailures.get(machineId),
     setUpdateCommand: context.openUpdateCommandSetting,

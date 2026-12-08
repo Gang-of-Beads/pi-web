@@ -1658,7 +1658,7 @@ export class PiWebApp extends LitElement {
    * before it listens), so this page reads the plugin manifest and the status again: a restart made
    * from the Updates page or a terminal brings their pages back without a reload (owner, 2026-12-01).
    */
-  private recheckRestartStrip(): void {
+  private recheckAfterSocketOpen(): void {
     void this.checkClientFreshness();
     if (this.ownWaitingPlugins().length === 0) return;
     this.followPluginChanges(LOCAL_MACHINE_ID);
@@ -1672,7 +1672,15 @@ export class PiWebApp extends LitElement {
     forgetTabValue(VERSION_STRIP_DISMISSED_KEY);
   }
 
-  private async checkClientFreshness(): Promise<void> {
+  /** One version read at a time: the page's boot and its socket's first open ask at the same moment (review r50-r52). */
+  private freshnessCheck: Promise<void> | undefined;
+
+  private checkClientFreshness(): Promise<void> {
+    this.freshnessCheck ??= this.readClientFreshness().finally(() => { this.freshnessCheck = undefined; });
+    return this.freshnessCheck;
+  }
+
+  private async readClientFreshness(): Promise<void> {
     try {
       const facts = await piWebApi.webServerVersion();
       this.versionStrip = versionNotice(__PI_WEB_CLIENT_VERSION__, facts);
@@ -3105,7 +3113,7 @@ export class PiWebApp extends LitElement {
     this.realtime.connect(
       (event) => { this.handleRealtimeEvent(machineId, event); },
       () => {
-        this.recheckRestartStrip();
+        this.recheckAfterSocketOpen();
         this.refreshInterruptedRuns(machineId, { adoptEmpty: false });
         void this.sessions.askAgainForUnnamedStarts(machineId);
         if (this.openMissedSome(machineId)) {

@@ -83,7 +83,20 @@ describe("restarting one process", () => {
 
 describe("the command a restart runs", () => {
   it("names only the unit of the process asked for, and the session daemon first for both", async () => {
-    const units = async (target: "all" | "web" | "sessiond"): Promise<readonly string[]> => (await detachedRestartRunners.systemd(target))[0]?.args.slice(7) ?? [];
+    const units = async (target: "all" | "web" | "sessiond", web: readonly ("web" | "uiDev")[] = ["web"]): Promise<readonly string[]> => (await detachedRestartRunners.systemd(target, web))[0]?.args.slice(7) ?? [];
     expect([await units("web"), await units("sessiond"), await units("all")]).toEqual([["pi-web.service"], ["pi-web-sessiond.service"], ["pi-web-sessiond.service", "pi-web.service"]]);
+  });
+
+  it("restarts the service the web server runs as: a development install's has another name", async () => {
+    const units = async (target: "all" | "web" | "sessiond", web: readonly ("web" | "uiDev")[]): Promise<readonly string[]> => (await detachedRestartRunners.systemd(target, web))[0]?.args.slice(7) ?? [];
+    const labels = async (target: "all" | "web", web: readonly ("web" | "uiDev")[]): Promise<readonly string[]> => (await detachedRestartRunners.launchd(target, web)).map((command) => command.args[2]?.split("/").at(-1) ?? "");
+    expect([await units("web", ["uiDev"]), await units("all", ["uiDev"]), await units("web", ["web", "uiDev"]), await units("sessiond", ["uiDev"]), await units("web", [])]).toEqual([
+      ["pi-web-ui-dev.service"],
+      ["pi-web-sessiond.service", "pi-web-ui-dev.service"],
+      ["pi-web.service", "pi-web-ui-dev.service"],
+      ["pi-web-sessiond.service"],
+      [],
+    ]);
+    expect([await labels("web", ["uiDev"]), await labels("all", ["uiDev"])]).toEqual([["com.pi-web.ui-dev"], ["com.pi-web.sessiond", "com.pi-web.ui-dev"]]);
   });
 });

@@ -2387,6 +2387,7 @@ function parsePiWebRuntimeComponent(value: unknown): PiWebRuntimeComponent {
     label: requireString(record, "label"),
     ...optionalField("runtimeVersion", optionalString(record, "runtimeVersion")),
     ...optionalField("piVersion", optionalString(record, "piVersion")),
+    ...optionalField("startedAt", optionalNumber(record, "startedAt")),
     ...optionalField("platform", optionalPlatform(record["platform"])),
     available: requireBoolean(record, "available"),
     capabilities: parsePiWebCapabilities(record["capabilities"]),

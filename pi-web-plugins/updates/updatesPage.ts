@@ -48,7 +48,7 @@ export interface UpdatesPageActions {
   /** Restart what has to restart, asking first when that stops sessions; absent when this page cannot. */
   readonly restart: ((process: RestartProcess) => void) | undefined;
   readonly restarting: boolean;
-  /** Why the latest restart from this page did not start. */
+  /** What went wrong with the latest restart from this page: it did not start, or was not seen back. */
   readonly restartFailure: { readonly title: string; readonly detail: string } | undefined;
   /** Open the Settings field where the update command is saved; absent on older hosts. */
   readonly setUpdateCommand: (() => void) | undefined;

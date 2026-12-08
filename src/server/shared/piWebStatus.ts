@@ -204,7 +204,6 @@ export async function getPiWebVersionStatus(daemon: PiWebStatusDaemon = new Sess
   return (await readPiWebVersionStatus(daemon, options)).version;
 }
 
-
 async function readPiWebVersionStatus(daemon: PiWebStatusDaemon, options: PiWebStatusOptions): Promise<{ version: PiWebVersionResponse; sessiondOwnService: PiWebOwnService | undefined; activity: DaemonActivity }> {
   const [web, sessiond] = await Promise.all([
     getPiWebComponentStatus("web", options),
@@ -565,7 +564,8 @@ async function commandsFor(components: PiWebStatusResponse["components"], ownSer
 }): Promise<{ commands: PiWebStatusResponse["commands"]; restartStates?: ServiceRestartStates }> {
   const installation = preferredInstallation(components);
   if (installation?.kind === "docker") return { commands: dockerCommands(installation, options.declaredUpdate?.command) };
-  if (supervisedByPiWebRun(process.env)) return { commands: options.declaredUpdate === undefined ? {} : { update: options.declaredUpdate.command } };
+  /** Neither is restarted from here: the restart route refuses both, so no restart is named for the page to offer (review r47, r50-r52). */
+  if (supervisedByPiWebRun(process.env) || insideContainer()) return { commands: options.declaredUpdate === undefined ? {} : { update: options.declaredUpdate.command } };
 
   const scope = serviceRestartScope(ownServices);
   const declaredUpdate = ownDeclaredUpdate(options.declaredUpdate, installationRestartStateOf(scope));
@@ -808,8 +808,9 @@ const nativeServiceManagerCommands: Readonly<Record<ManagerCommandBackendKind, s
 
 /**
  * Whether these processes run in a container. A Docker deployment has no user service manager, and
- * the container image does not always set CONTAINER. The restart route refuses there, so the status
- * names no restart either: the page offered keys whose every press was refused (review r47).
+ * the container image does not always set CONTAINER. The restart route refuses there; the status
+ * names the host's `pi-web-docker` commands for the Docker deployment and no restart otherwise
+ * (`commandsFor`).
  */
 export function insideContainer(): boolean {
   if (isTruthyEnv("PI_WEB_DOCKER_RUNTIME")) return true;
@@ -821,17 +822,16 @@ export function insideContainer(): boolean {
  * `pi-web-ui-dev`, which runs the web server and has no `pi-web` beside it. The restart route
  * restarts these, the same ones the status names in `restartWeb`: it restarted `pi-web` alone,
  * which a development install does not have, and reported the restart as started (review r48).
+ * None where none is installed: the route refuses a restart of the web server there.
  */
 export function webServiceIds(): readonly ("web" | "uiDev")[] {
   const backend = managerCommandBackend();
   const installed = backend === undefined ? undefined : installedServiceIds(backend);
-  const ids = (["web", "uiDev"] as const).filter((id) => installed?.has(id) === true);
-  return ids.length === 0 ? ["web"] : ids;
+  return (["web", "uiDev"] as const).filter((id) => installed?.has(id) === true);
 }
 
-/** The backend the Updates page's commands drive: none on Windows, whose `pi-web restart` stays as before, on a host without a service manager, or in a container. */
+/** The backend the Updates page's commands drive: none on Windows, whose `pi-web restart` stays as before, or on a host without a service manager. */
 function managerCommandBackend(): ManagerCommandBackendKind | undefined {
-  if (insideContainer()) return undefined;
   const backend = nativeServiceBackendKind(process.platform, process.env);
   return backend === undefined || backend === "windows" ? undefined : backend;
 }
