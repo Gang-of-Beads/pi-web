@@ -17,6 +17,20 @@ export type AutoUpdateDecision = "off" | "start" | "wait";
 export const AUTO_UPDATE_RETRY_MS = 24 * 60 * 60 * 1000;
 const FIRST_CHECK_MS = 2 * 60 * 1000;
 const CHECK_EVERY_MS = 60 * 60 * 1000;
+/** How soon an update that had to wait for something else under way is tried again. */
+export const AUTO_UPDATE_BUSY_RETRY_MS = 5 * 60 * 1000;
+
+/**
+ * A background update that could not start because something else is under way that the update
+ * would cut off (a pi package update). It is tried again every five minutes while that lasts, not
+ * at the next hour:
+ * the package updater runs on the same hourly beat, so the next hour found it under way again, and
+ * a machine with extensions on Auto never installed a PI WEB release by itself (2.202612.3 fleet,
+ * 2026-12-09).
+ */
+export class AutoUpdateWaits extends Error {
+  override name = "AutoUpdateWaits";
+}
 
 /** The parts of a status this reads, so a caller can hand it a literal. */
 export type AutoUpdateStatusFacts = Pick<PiWebStatusResponse, "update" | "autoUpdate" | "commands"> & Partial<Pick<PiWebStatusResponse, "components" | "runningSessions" | "openTerminals" | "onMobileData">>;
@@ -57,7 +71,7 @@ export interface AutoUpdaterDeps {
   /** The reader's switch, read before anything is asked of the registry or the daemon: off costs nothing. */
   readonly enabled: () => boolean;
   readonly status: () => Promise<PiWebStatusResponse>;
-  /** Starts the background update as a tracked run for `version`; rejects when it could not be started. */
+  /** Starts the background update as a tracked run for `version`; rejects with AutoUpdateWaits when something under way makes it wait (retried after AUTO_UPDATE_BUSY_RETRY_MS), or with any other error when it could not be started. */
   readonly start: (version: string, command: string) => Promise<void>;
   readonly log: { info: (obj: unknown, msg: string) => void; warn: (obj: unknown, msg: string) => void };
   readonly now?: () => number;
@@ -88,10 +102,34 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): AutoUpdater {
     checking ??= decide().finally(() => { checking = undefined; });
     return checking;
   };
-  const tick = (): void => { check().catch((error: unknown) => { deps.log.warn({ err: error }, "background update check failed"); }); };
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const tick = (): void => {
+    check().catch((error: unknown) => {
+      if (error instanceof AutoUpdateWaits) {
+        deps.log.info({ reason: error.message }, "background update waits");
+        retrySoon();
+        return;
+      }
+      deps.log.warn({ err: error }, "background update check failed");
+    });
+  };
+  const retrySoon = (): void => {
+    if (stopped || retry !== undefined) return;
+    retry = setTimeout(() => { retry = undefined; tick(); }, AUTO_UPDATE_BUSY_RETRY_MS);
+    retry.unref();
+  };
   const first = setTimeout(tick, FIRST_CHECK_MS);
   const every = setInterval(tick, CHECK_EVERY_MS);
   first.unref();
   every.unref();
-  return { check, stop: () => { clearTimeout(first); clearInterval(every); } };
+  return {
+    check,
+    stop: () => {
+      stopped = true;
+      clearTimeout(first);
+      clearInterval(every);
+      if (retry !== undefined) clearTimeout(retry);
+    },
+  };
 }

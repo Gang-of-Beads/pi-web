@@ -286,7 +286,7 @@ A machine that saved the older switches keeps what it chose: `autoUpdate: true` 
 
 On a phone (Termux), a background install waits until the phone is on Wi-Fi, and an **Update** pressed while it is on mobile data asks first, since the download uses its data allowance. What counts is the machine's own network: `wlan0` with a routable address is Wi-Fi.
 
-With `updates.piWeb` set to `auto`, the web process checks two minutes after it starts and then once an hour and, when a release is newer than what is installed, runs the update:
+With `updates.piWeb` set to `auto`, the web process checks two minutes after it starts and then once an hour (every five minutes while a background extension update is under way, which the update would cut off) and, when a release is newer than what is installed, runs the update:
 
 - An npm install (`npm install -g`) updates fully by itself: it installs the new package and restarts the web process.
 - An npm install on Windows run by PI WEB's scheduled tasks waits until no session is running and no terminal is open, then stops PI WEB, installs the new version and starts both services again (see [Windows](install.md#windows)). A saved update command is not used there.
