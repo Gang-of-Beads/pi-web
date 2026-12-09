@@ -60,7 +60,7 @@ import { createRestartService, registerRestartRoutes, type RestartService } from
 import { createSelfUpdateService, registerSelfUpdateRoutes } from "./updates/selfUpdateRoutes.js";
 import { createUpdateOffer, registerUpdateOfferRoutes, updateOfferStorage, type UpdateOffer } from "./updates/updateOffer.js";
 import { trackPackageChanges } from "./updates/packageChanges.js";
-import { createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
+import { AutoUpdateWaits, createAutoUpdater, unmeteredNetwork } from "./updates/autoUpdate.js";
 import { createIdleDaemonRestarter } from "./updates/idleDaemonRestart.js";
 import { readDaemonActivity } from "../shared/runningSessions.js";
 import { clearUpdateRun, readUpdateRun, startUpdateRun } from "../shared/updateRun.js";
@@ -745,7 +745,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       status: () => piWebStatusCache.refresh(),
       start: async (version, command) => {
         /** The update restarts this process: a pi package update under way would be cut off in the middle. */
-        if (packagesUpdating()) throw new Error("a pi package update is under way; the PI WEB update waits for the next check");
+        if (packagesUpdating()) throw new AutoUpdateWaits("a pi package update is under way; the PI WEB update is tried again in five minutes");
         await startTrackedUpdate(version, "background", command);
       },
       log: app.log,

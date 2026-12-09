@@ -1,8 +1,8 @@
 import type { NetworkInterfaceInfo, networkInterfaces } from "node:os";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PiWebStatusResponse } from "../../../shared/apiTypes";
 import type { AutoUpdateStatusFacts } from "./autoUpdate.js";
-import { autoUpdateDecision, unmeteredNetwork } from "./autoUpdate.js";
+import { AUTO_UPDATE_BUSY_RETRY_MS, AutoUpdateWaits, autoUpdateDecision, createAutoUpdater, unmeteredNetwork } from "./autoUpdate.js";
 
 const NOW = Date.parse("2026-11-29T10:00:00.000Z");
 
@@ -77,5 +77,71 @@ describe("whether a phone is on Wi-Fi", () => {
       unmeteredNetwork("systemd", links({})),
       unmeteredNetwork(undefined, links({})),
     ]).toEqual([false, true, true]);
+  });
+});
+
+/**
+ * The pi package updater runs on the same hourly beat: a PI WEB update that found it under way waited
+ * for the next hour and found it under way again, so a machine with extensions on Auto never updated
+ * PI WEB by itself (2.202612.3 fleet, 2026-12-09).
+ */
+describe("a background update that has to wait for a pi package update", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  const due = (): PiWebStatusResponse => ({
+    packageName: "@gang-of-beads/pi-web",
+    generatedAt: "2026-12-09T10:00:00.000Z",
+    components: windowsComponents,
+    release: { packageName: "@gang-of-beads/pi-web", updateAvailable: true, latestVersion: "2.0.0" },
+    commands: { autoUpdate: "update-me" },
+    messages: [],
+    update: { kind: "background", version: "2.0.0" },
+    autoUpdate: { enabled: true },
+  });
+
+  it("is tried again in five minutes, once, and starts when the package update is over", async () => {
+    vi.useFakeTimers();
+    let packagesBusy = true;
+    const started: string[] = [];
+    const waits: unknown[] = [];
+    const updater = createAutoUpdater({
+      enabled: () => true,
+      status: () => Promise.resolve(due()),
+      start: (version) => {
+        if (packagesBusy) return Promise.reject(new AutoUpdateWaits("a pi package update is under way"));
+        started.push(version);
+        return Promise.resolve();
+      },
+      log: { info: (obj) => { waits.push(obj); }, warn: () => undefined },
+    });
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+    expect([started, waits.length]).toEqual([[], 1]);
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_BUSY_RETRY_MS - 1000);
+    expect(started).toEqual([]);
+    packagesBusy = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(started).toEqual(["2.0.0"]);
+    updater.stop();
+  });
+
+  it("does not retry soon after any other failure, and stops its retry when stopped", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const updater = createAutoUpdater({
+      enabled: () => true,
+      status: () => Promise.resolve(due()),
+      start: () => {
+        calls += 1;
+        return Promise.reject(calls === 1 ? new Error("npm is missing") : new AutoUpdateWaits("busy"));
+      },
+      log: { info: () => undefined, warn: () => undefined },
+    });
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000 + AUTO_UPDATE_BUSY_RETRY_MS);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000 - (2 * 60 * 1000 + AUTO_UPDATE_BUSY_RETRY_MS));
+    expect(calls).toBe(2);
+    updater.stop();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_BUSY_RETRY_MS * 2);
+    expect(calls).toBe(2);
   });
 });
