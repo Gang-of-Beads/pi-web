@@ -745,7 +745,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       status: () => piWebStatusCache.refresh(),
       start: async (version, command) => {
         /** The update restarts this process: a pi package update under way would be cut off in the middle. */
-        if (packagesUpdating()) throw new AutoUpdateWaits("a pi package update is under way; the PI WEB update is tried again in five minutes");
+        if (packagesUpdating()) throw new AutoUpdateWaits("a pi package update is under way; the PI WEB update waits for it");
         await startTrackedUpdate(version, "background", command);
       },
       log: app.log,

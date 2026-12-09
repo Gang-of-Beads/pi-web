@@ -99,7 +99,7 @@ describe("a background update that has to wait for a pi package update", () => {
     autoUpdate: { enabled: true },
   });
 
-  it("is tried again in five minutes, once, and starts when the package update is over", async () => {
+  it("is tried again in five minutes, and starts when the package update is over", async () => {
     vi.useFakeTimers();
     let packagesBusy = true;
     const started: string[] = [];
@@ -124,6 +124,29 @@ describe("a background update that has to wait for a pi package update", () => {
     updater.stop();
   });
 
+  it("keeps trying every five minutes while a long package update lasts", async () => {
+    vi.useFakeTimers();
+    const zero = Date.now();
+    let busyUntil = zero + 2 * 60 * 1000 + 3 * AUTO_UPDATE_BUSY_RETRY_MS - 1000;
+    const started: number[] = [];
+    const updater = createAutoUpdater({
+      enabled: () => true,
+      status: () => Promise.resolve(due()),
+      start: () => {
+        if (Date.now() < busyUntil) return Promise.reject(new AutoUpdateWaits("a pi package update is under way"));
+        started.push(Date.now());
+        busyUntil = Number.POSITIVE_INFINITY;
+        return Promise.resolve();
+      },
+      log: { info: () => undefined, warn: () => undefined },
+    });
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000 + 2 * AUTO_UPDATE_BUSY_RETRY_MS);
+    expect(started).toEqual([]);
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_BUSY_RETRY_MS);
+    expect(started.map((at) => at - zero)).toEqual([2 * 60 * 1000 + 3 * AUTO_UPDATE_BUSY_RETRY_MS]);
+    updater.stop();
+  });
+
   it("does not retry soon after any other failure, and stops its retry when stopped", async () => {
     vi.useFakeTimers();
     let calls = 0;
@@ -141,7 +164,24 @@ describe("a background update that has to wait for a pi package update", () => {
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000 - (2 * 60 * 1000 + AUTO_UPDATE_BUSY_RETRY_MS));
     expect(calls).toBe(2);
     updater.stop();
-    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_BUSY_RETRY_MS * 2);
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
     expect(calls).toBe(2);
+  });
+
+  it("never checks when stopped before the first check", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const updater = createAutoUpdater({
+      enabled: () => true,
+      status: () => Promise.resolve(due()),
+      start: () => {
+        calls += 1;
+        return Promise.resolve();
+      },
+      log: { info: () => undefined, warn: () => undefined },
+    });
+    updater.stop();
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
+    expect(calls).toBe(0);
   });
 });

@@ -147,7 +147,7 @@ function copyKey(state: PiWebUpdateState, command: string | undefined, copy: ((t
   return { label: "Copy", run: () => { copy(command); } };
 }
 
-/** Auto installs at its next hourly check; the reader can have it now (owner, 2026-12-05). */
+/** Auto installs at its next hourly check, or after an extension update under way; the reader can have it now (owner, 2026-12-05). */
 const UPDATE_LABEL = { available: "Update", failed: "Try again", background: "Update now" } as const;
 
 /**

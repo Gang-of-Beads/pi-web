@@ -22,13 +22,14 @@ export const AUTO_UPDATE_BUSY_RETRY_MS = 5 * 60 * 1000;
 
 /**
  * A background update that could not start because something else is under way that the update
- * would cut off (a pi package update). It is tried again in five minutes, not at the next hour:
+ * would cut off (a pi package update). It is tried again every five minutes while that lasts, not
+ * at the next hour:
  * the package updater runs on the same hourly beat, so the next hour found it under way again, and
  * a machine with extensions on Auto never installed a PI WEB release by itself (2.202612.3 fleet,
  * 2026-12-09).
  */
 export class AutoUpdateWaits extends Error {
-  override readonly name = "AutoUpdateWaits";
+  override name = "AutoUpdateWaits";
 }
 
 /** The parts of a status this reads, so a caller can hand it a literal. */
@@ -70,7 +71,7 @@ export interface AutoUpdaterDeps {
   /** The reader's switch, read before anything is asked of the registry or the daemon: off costs nothing. */
   readonly enabled: () => boolean;
   readonly status: () => Promise<PiWebStatusResponse>;
-  /** Starts the background update as a tracked run for `version`; rejects when it could not be started. */
+  /** Starts the background update as a tracked run for `version`; rejects with AutoUpdateWaits when something under way makes it wait (retried after AUTO_UPDATE_BUSY_RETRY_MS), or with any other error when it could not be started. */
   readonly start: (version: string, command: string) => Promise<void>;
   readonly log: { info: (obj: unknown, msg: string) => void; warn: (obj: unknown, msg: string) => void };
   readonly now?: () => number;
