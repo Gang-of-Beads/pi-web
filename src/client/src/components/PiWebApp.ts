@@ -135,7 +135,7 @@ import "./PromptEditor";
 import type { PromptEditor, TakeBackPath } from "./PromptEditor";
 import "./StatusBar";
 import "./CommandPicker";
-import { modelCommandChoice, type ModelPickerMode } from "./ModelPicker";
+import { modelCommandChoice, modelRowDetail, type ModelPickerMode } from "./ModelPicker";
 import "./ActionPalette";
 import "./AuthDialog";
 import { deepActiveElement, hasRenderedModal, isForegroundModalContent, onModalPresenceChange } from "./modalLayerRegistry";
@@ -6507,13 +6507,13 @@ export class PiWebApp extends LitElement {
     return provider !== undefined && id !== undefined ? `${provider}/${id}` : undefined;
   }
 
-  private modelDialogOptions(models: readonly Pick<SessionModel, "provider" | "id">[]): CommandOption[] {
+  private modelDialogOptions(models: readonly Pick<SessionModel, "provider" | "id" | "label">[]): CommandOption[] {
     const selectedValue = this.currentModelValue();
     return models.map((model) => {
       const provider = model.provider ?? "";
       const id = model.id ?? "";
       const value = `${provider}/${id}`;
-      return { value, label: `${id}${value === selectedValue ? " ✓ current" : ""}`, description: provider };
+      return { value, label: `${id}${value === selectedValue ? " ✓ current" : ""}`, description: modelRowDetail({ provider, ...(model.label === undefined ? {} : { label: model.label }) }) };
     });
   }
 

@@ -1522,7 +1522,7 @@ function parseTokens(value: unknown): SessionStatus["tokens"] {
 
 function parseSessionModel(value: unknown): SessionModel {
   const record = requireRecord(value);
-  return { ...optionalField("provider", optionalString(record, "provider")), ...optionalField("id", optionalString(record, "id")), ...optionalField("name", optionalString(record, "name")), ...optionalField("contextWindow", optionalNumber(record, "contextWindow")), ...optionalField("reasoning", record["reasoning"]) };
+  return { ...optionalField("provider", optionalString(record, "provider")), ...optionalField("id", optionalString(record, "id")), ...optionalField("name", optionalString(record, "name")), ...optionalField("contextWindow", optionalNumber(record, "contextWindow")), ...optionalField("reasoning", record["reasoning"]), ...optionalField("label", optionalString(record, "label")), ...optionalField("rank", optionalNumber(record, "rank")) };
 }
 
 function optionalModel(value: unknown): Pick<SessionStatus, "model"> | object {
@@ -1543,6 +1543,8 @@ function parseSessionModelCatalogEntry(value: unknown): SessionModelCatalogEntry
     ...optionalField("name", optionalString(record, "name")),
     ...optionalField("contextWindow", optionalNumber(record, "contextWindow")),
     ...optionalField("reasoning", record["reasoning"]),
+    ...optionalField("label", optionalString(record, "label")),
+    ...optionalField("rank", optionalNumber(record, "rank")),
     enabled: requireBoolean(record, "enabled"),
   };
 }

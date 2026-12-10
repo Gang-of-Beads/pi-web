@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CommandOption, SessionModelCatalogEntry } from "../api";
-import { filterModelOptions, modelCatalogEntryValue, modelCatalogView } from "./ModelPicker";
+import { filterModelOptions, modelCatalogEntryValue, modelCatalogView, modelRowDetail } from "./ModelPicker";
 
 function entry(provider: string, id: string, enabled: boolean, name?: string): SessionModelCatalogEntry {
   return { provider, id, enabled, ...(name === undefined ? {} : { name }) };
@@ -48,6 +48,29 @@ describe("filterModelOptions", () => {
     expect(filterModelOptions(options, "copilot opus-5").map((option) => option.value)).toEqual(["github-copilot/claude-opus-5"]);
     // Every word still has to land, so an absent one rules the row out.
     expect(filterModelOptions(options, "opus-5 gemini")).toEqual([]);
+  });
+});
+
+describe("pi labels and ranks", () => {
+  const llama: SessionModelCatalogEntry[] = [
+    { provider: "llama", id: "qwen3.8-draft", enabled: true, label: "draft for qwen3.8", rank: 2 },
+    { provider: "llama", id: "qwen3.8", enabled: true, label: "preset" },
+    { provider: "llama", id: "qwen3.8-gguf", enabled: false, label: "hf cache", rank: 1 },
+  ];
+
+  it("matches the label and lists search matches by rank, list order breaking ties", () => {
+    expect(modelCatalogView(llama, "qwen3.8").rows.map((row) => row.id)).toEqual(["qwen3.8", "qwen3.8-gguf", "qwen3.8-draft"]);
+    expect(modelCatalogView(llama, "hf cache").rows.map((row) => row.id)).toEqual(["qwen3.8-gguf"]);
+    expect(modelCatalogView(llama, "").rows.map((row) => row.id)).toEqual(["qwen3.8-draft", "qwen3.8", "qwen3.8-gguf"]);
+  });
+
+  it("orders Enabled-mode matches by the rank it is given and shows the label beside the provider", () => {
+    const ranks = new Map(llama.map((row) => [modelCatalogEntryValue(row), row.rank]));
+    const options: CommandOption[] = llama.map((row) => ({ value: modelCatalogEntryValue(row), label: row.id, description: modelRowDetail(row) }));
+    expect(filterModelOptions(options, "qwen", (value) => ranks.get(value)).map((option) => option.label)).toEqual(["qwen3.8", "qwen3.8-gguf", "qwen3.8-draft"]);
+    expect(filterModelOptions(options, "preset").map((option) => option.label)).toEqual(["qwen3.8"]);
+    expect(modelRowDetail({ provider: "openai" })).toBe("openai");
+    expect(modelRowDetail({ provider: "llama", label: "preset" })).toBe("llama · preset");
   });
 });
 

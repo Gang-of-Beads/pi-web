@@ -7704,12 +7704,16 @@ function modelToClientModel(model: PiAgentSession["model"]): ClientSessionModel 
   if (model === undefined) return {};
   const name = getString(model, "name");
   const reasoning = getProperty(model, "reasoning");
+  const label = getString(model, "label");
+  const rank = getProperty(model, "rank");
   return {
     provider: model.provider,
     id: model.id,
     ...(name === undefined ? {} : { name }),
     contextWindow: model.contextWindow,
     ...(reasoning === undefined ? {} : { reasoning }),
+    ...(label === undefined || label === "" ? {} : { label }),
+    ...(typeof rank === "number" && Number.isFinite(rank) ? { rank } : {}),
   };
 }
 
