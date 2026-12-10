@@ -4076,7 +4076,11 @@ export class PiWebApp extends LitElement {
       },
       toggleSheet: () => { this.toggleGoToSheet(); },
     };
-    run[goToAction({ pagesInColumn: this.columnGoTo(), columnOnScreen: this.workspacePanelOnScreen(), pageShown: this.pageShown(), foldedOverPage: this.reopensOnPage() })]();
+    run[this.goToActionNow()]();
+  }
+
+  private goToActionNow(): GoToAction {
+    return goToAction({ pagesInColumn: this.columnGoTo(), columnOnScreen: this.workspacePanelOnScreen(), pageShown: this.pageShown(), foldedOverPage: this.reopensOnPage() });
   }
 
   /** Whether Go to, with the column folded, opens it on the page it was folded over. */
@@ -7320,6 +7324,7 @@ export class PiWebApp extends LitElement {
   }
 
   private renderContextBar() {
+    const goTo = this.goToActionNow();
     return html`
       <app-context-bar
         .session=${this.state.selectedSession}
@@ -7333,8 +7338,8 @@ export class PiWebApp extends LitElement {
         ?navigationOpensDialog=${this.appShell.isMobileNavigationLayout && this.hasChatSubject()}
         .leadingKey=${leadingKeyOf(this.cornerKeys(), "conversation")}
         ?goToKeyHidden=${this.cornerKeys().goTo !== "conversation"}
-        ?goToCloses=${this.pageShown() && !this.columnGoTo()}
-        ?goToOpensPage=${this.columnGoTo() && !this.workspacePanelOnScreen() && this.reopensOnPage()}
+        ?goToCloses=${goTo === "closePage"}
+        ?goToSkipsList=${goTo === "foldColumn" || goTo === "openColumnPage"}
         .onBack=${() => { this.goBackToGoTo(); }}
         .onTogglePanel=${() => { this.pressConversationGridKey(); }}
         .onOpenNavigation=${() => { this.openStandardNavigation(); }}

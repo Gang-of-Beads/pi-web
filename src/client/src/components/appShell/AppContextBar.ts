@@ -34,8 +34,8 @@ export class AppContextBar extends LitElement {
   @property({ type: Boolean }) goToKeyHidden = false;
   /** Over a page, Go to closes the page instead of opening the list. */
   @property({ type: Boolean }) goToCloses = false;
-  /** Go to opens a page, not the Go to list, so it announces no dialog. */
-  @property({ type: Boolean }) goToOpensPage = false;
+  /** Go to folds the column or opens a page, not the Go to list, so it announces no dialog. */
+  @property({ type: Boolean }) goToSkipsList = false;
   @property({ attribute: false }) onBack?: () => void;
   @property({ attribute: false }) onTogglePanel?: () => void;
   /** Opens standard navigation for session selection; absent makes the title a label. */
@@ -103,7 +103,7 @@ export class AppContextBar extends LitElement {
           data-corner-key="goTo"
           title=${toggleLabel}
           aria-label=${toggleLabel}
-          aria-haspopup=${this.toggleTarget === "menu" && !this.goToCloses && !this.goToOpensPage ? "dialog" : nothing}
+          aria-haspopup=${this.toggleTarget === "menu" && !this.goToCloses && !this.goToSkipsList ? "dialog" : nothing}
           aria-expanded=${this.toggleTarget === "menu" ? nothing : this.panelOpen ? "true" : "false"}
           @click=${() => { if (this.toggleTarget === "menu" && this.onOpenGoTo !== undefined) this.onOpenGoTo(); else this.onTogglePanel?.(); }}
         >
