@@ -12,10 +12,20 @@ class MemoryDisclosureStorage implements ChatDisclosureStorage {
   write(sessionId: string, snapshot: ChatDisclosureSnapshot): void {
     this.snapshots.set(sessionId, cloneSnapshot(snapshot));
   }
+
+  liveOpen: boolean | undefined;
+
+  readLiveOpen(): boolean | undefined {
+    return this.liveOpen;
+  }
+
+  writeLiveOpen(open: boolean): void {
+    this.liveOpen = open;
+  }
 }
 
 function cloneSnapshot(snapshot: ChatDisclosureSnapshot): ChatDisclosureSnapshot {
-  return { open: [...snapshot.open], closedDefaultOpen: [...snapshot.closedDefaultOpen] };
+  return { open: [...snapshot.open], closedDefaultOpen: [...snapshot.closedDefaultOpen], ...(snapshot.liveOpen === undefined ? {} : { liveOpen: snapshot.liveOpen }) };
 }
 
 describe("ChatDisclosureController", () => {
