@@ -7704,12 +7704,14 @@ function modelToClientModel(model: PiAgentSession["model"]): ClientSessionModel 
   if (model === undefined) return {};
   const name = getString(model, "name");
   const reasoning = getProperty(model, "reasoning");
+  const label = getString(model, "label");
   return {
     provider: model.provider,
     id: model.id,
     ...(name === undefined ? {} : { name }),
     contextWindow: model.contextWindow,
     ...(reasoning === undefined ? {} : { reasoning }),
+    ...(label === undefined || label === "" ? {} : { label }),
   };
 }
 
@@ -7719,7 +7721,9 @@ function sessionScopeSource(session: PiAgentSession): { settingsManager: PiAgent
 }
 
 function catalogEntryToClientModel(entry: EnabledModelCatalogEntry<AgentModel>): ClientSessionModelCatalogEntry {
-  return { ...modelToClientModel(entry.model), provider: entry.model.provider, id: entry.model.id, enabled: entry.enabled };
+  const rank = getProperty(entry.model, "rank");
+  const boundedRank = typeof rank === "number" && !Number.isNaN(rank) ? Math.max(-Number.MAX_SAFE_INTEGER, Math.min(Number.MAX_SAFE_INTEGER, rank)) : undefined;
+  return { ...modelToClientModel(entry.model), ...(boundedRank === undefined ? {} : { rank: boundedRank }), provider: entry.model.provider, id: entry.model.id, enabled: entry.enabled };
 }
 function notificationIdentityForSession(session: PiAgentSession): { sessionId: string; cwd: string } {
   return {

@@ -16,7 +16,7 @@ import { interactiveSurfaceStyles } from "./shared";
  */
 export type ModelPickerMode = "enabled" | "all";
 
-/** Filtered All-mode catalog view. Catalog order (enabled first) is preserved. */
+/** Filtered All-mode catalog view: unfiltered, the catalog's order (enabled first); search matches in rank order. */
 export interface ModelCatalogView {
   rows: SessionModelCatalogEntry[];
   /** Group headers only help the unfiltered list; while searching, one flat list is clearer. */
@@ -28,19 +28,32 @@ export function modelCatalogEntryValue(entry: Pick<SessionModelCatalogEntry, "pr
   return `${entry.provider}/${entry.id}`;
 }
 
-/** Case-insensitive word filter over the Enabled-mode options (CommandPicker semantics). */
-export function filterModelOptions(options: readonly CommandOption[], query: string): CommandOption[] {
-  const normalized = normalizeSearchQuery(query);
-  if (normalized === "") return [...options];
-  return options.filter((option) => matchesAllQueryWords(`${option.label} ${option.description ?? ""} ${option.value}`, normalized));
+/** The small line under a model: its provider, and pi's label for it when it has one ("preset", "hf cache"). */
+export function modelRowDetail(model: { readonly provider?: string | undefined; readonly label?: string | undefined }): string {
+  return [model.provider, model.label].filter((part) => part !== undefined && part !== "").join(" · ");
 }
 
-/** Case-insensitive word filter over the All-mode catalog, mirroring pi's model search text (id, provider, name). */
+/**
+ * Search matches in pi's rank order: a lower `rank` first, unset is 0, ties keep list order. pi uses the rank as a
+ * penalty on a fuzzy score; this search matches words, so every match is equally good and the rank alone orders them.
+ */
+function inRankOrder<T>(rows: readonly T[], rankOf: (row: T) => number | undefined): T[] {
+  return [...rows].sort((a, b) => (rankOf(a) ?? 0) - (rankOf(b) ?? 0));
+}
+
+/** Case-insensitive word filter over the Enabled-mode options (CommandPicker semantics), ranked by `rankOf` (value to rank). */
+export function filterModelOptions(options: readonly CommandOption[], query: string, rankOf: (value: string) => number | undefined = () => undefined): CommandOption[] {
+  const normalized = normalizeSearchQuery(query);
+  if (normalized === "") return [...options];
+  return inRankOrder(options.filter((option) => matchesAllQueryWords(`${option.label} ${option.description ?? ""} ${option.value}`, normalized)), (option) => rankOf(option.value));
+}
+
+/** Case-insensitive word filter over the All-mode catalog, mirroring pi's model search text (id, provider, name, label), in rank order. */
 export function modelCatalogView(catalog: readonly SessionModelCatalogEntry[], query: string): ModelCatalogView {
   const normalized = normalizeSearchQuery(query);
   const rows = normalized === ""
     ? [...catalog]
-    : catalog.filter((entry) => matchesAllQueryWords(`${entry.provider} ${entry.id} ${entry.name ?? ""}`, normalized));
+    : inRankOrder(catalog.filter((entry) => matchesAllQueryWords(`${entry.provider} ${entry.id} ${entry.name ?? ""} ${entry.label ?? ""}`, normalized)), (entry) => entry.rank);
   const showGroupHeaders = normalized === "" && rows.some((entry) => entry.enabled) && rows.some((entry) => !entry.enabled);
   return { rows, showGroupHeaders };
 }
@@ -149,7 +162,7 @@ export class ModelPicker extends LitElement {
   }
 
   private renderEnabledList(): TemplateResult[] {
-    return filterModelOptions(this.options, this.query).map((option, index) => html`
+    return this.enabledRows().map((option, index) => html`
       <button
         class=${index === this.selectedIndex ? "selected" : ""}
         aria-current=${index === this.selectedIndex ? "true" : nothing}
@@ -161,6 +174,11 @@ export class ModelPicker extends LitElement {
         ${option.description !== undefined && option.description !== "" ? html`<small>${option.description}</small>` : null}
       </button>
     `);
+  }
+
+  private enabledRows(): CommandOption[] {
+    const ranks = new Map(this.catalog.map((entry) => [modelCatalogEntryValue(entry), entry.rank]));
+    return filterModelOptions(this.options, this.query, (value) => ranks.get(value));
   }
 
   private renderCatalogList(): TemplateResult[] {
@@ -197,7 +215,7 @@ export class ModelPicker extends LitElement {
           @click=${() => this.onPick?.(value)}
         >
           <span>${entry.id}${value === this.selectedValue ? " ✓ current" : ""}</span>
-          <small>${entry.provider}</small>
+          <small>${modelRowDetail(entry)}</small>
         </button>
       </div>
     `;
@@ -207,7 +225,7 @@ export class ModelPicker extends LitElement {
     if (this.mode === "all") {
       return modelCatalogView(this.catalog, this.query).rows.map((entry) => ({ value: modelCatalogEntryValue(entry), entry }));
     }
-    return filterModelOptions(this.options, this.query).map((option) => ({ value: option.value }));
+    return this.enabledRows().map((option) => ({ value: option.value }));
   }
 
   private anchorSelectionToSelectedValue(): void {
