@@ -2343,7 +2343,7 @@ export class ChatView extends LitElement {
     const firstKey = memberKeys[0] ?? positionalRowKey(startIndex);
     const lastKey = memberKeys.at(-1) ?? positionalRowKey(group.endIndex);
     const disclosureKey = this.groupDisclosureKey(firstKey, lastKey, defaultOpen);
-    const open = this.disclosures.isOpen(disclosureKey, defaultOpen);
+    const open = defaultOpen ? this.disclosures.isLiveGroupOpen(disclosureKey) : this.disclosures.isOpen(disclosureKey, false);
     return html`
       ${this.renderScrollMarker(groupMarkerKey(lastKey))}
       <details class=${chatMessageGroupClassName(defaultOpen)} data-index=${startIndex} data-scroll-anchor-id=${groupRowKey(firstKey)} ?open=${open} @toggle=${(event: Event) => { this.onGroupToggle(disclosureKey, event, defaultOpen); }}>
@@ -2688,7 +2688,8 @@ export class ChatView extends LitElement {
   private onGroupToggle(key: string, event: Event, defaultOpen: boolean) {
     const details = event.currentTarget;
     if (!(details instanceof HTMLDetailsElement)) return;
-    if (this.disclosures.applyToggle(key, details.open, defaultOpen)) this.requestUpdate();
+    const changed = defaultOpen ? this.disclosures.applyLiveGroupToggle(key, details.open) : this.disclosures.applyToggle(key, details.open, false);
+    if (changed) this.requestUpdate();
   }
 
   private onScroll() {
