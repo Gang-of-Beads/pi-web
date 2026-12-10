@@ -1,4 +1,5 @@
 import { isRecord } from "../../shared/unknownValues";
+import { browserLocalStorage } from "./browserLocalStorage";
 
 export interface ChatDisclosureSnapshot {
   open: string[];
@@ -41,8 +42,7 @@ const browserChatDisclosureStorage: ChatDisclosureStorage = {
 
   readLiveOpen(): boolean | undefined {
     try {
-      if (typeof localStorage === "undefined") return undefined;
-      const raw = localStorage.getItem(LIVE_OPEN_STORAGE_KEY);
+      const raw = browserLocalStorage()?.getItem(LIVE_OPEN_STORAGE_KEY);
       return raw === "open" ? true : raw === "folded" ? false : undefined;
     } catch {
       return undefined;
@@ -51,8 +51,7 @@ const browserChatDisclosureStorage: ChatDisclosureStorage = {
 
   writeLiveOpen(open: boolean): void {
     try {
-      if (typeof localStorage === "undefined") return;
-      localStorage.setItem(LIVE_OPEN_STORAGE_KEY, open ? "open" : "folded");
+      browserLocalStorage()?.setItem(LIVE_OPEN_STORAGE_KEY, open ? "open" : "folded");
     } catch {
       // Ignore storage failures; the choice still holds for this page.
     }
@@ -65,13 +64,16 @@ const browserChatDisclosureStorage: ChatDisclosureStorage = {
  * A live events group (the tail of a turn still running) opens the way the reader last left one
  * (owner, 2026-12-10): folding one keeps later live groups of that session folded, opening one keeps
  * them open, and a session where the reader has not touched one yet follows how they last left one in
- * any session. Open until the reader has ever folded one, as before.
+ * any session. With no choice stored anywhere, live groups start open, as before. Only one live group
+ * exists at a time, so the choice is kept per session, not per group, and nothing accumulates.
  */
 export class ChatDisclosureController {
   private sessionId = "";
   private openGroupKeys = new Set<string>();
   private closedDefaultOpenGroupKeys = new Set<string>();
   private sessionLiveOpen: boolean | undefined;
+  /** The browser-wide last choice, read once and kept in step with this page's own writes. */
+  private lastLiveOpen: boolean | undefined | null = null;
 
   constructor(private readonly storage: ChatDisclosureStorage = browserChatDisclosureStorage) {}
 
@@ -84,31 +86,26 @@ export class ChatDisclosureController {
     this.sessionLiveOpen = snapshot?.liveOpen;
   }
 
-  /** Whether a live events group is open: as the reader left this one, else as they last left any. */
-  isLiveGroupOpen(groupKey: string): boolean {
-    if (this.closedDefaultOpenGroupKeys.has(groupKey)) return false;
-    if (this.openGroupKeys.has(groupKey)) return true;
-    return this.sessionLiveOpen ?? this.storage.readLiveOpen() ?? true;
+  /** Whether a live events group is open: as the reader last left one in this session, else in any. */
+  isLiveGroupOpen(): boolean {
+    if (this.lastLiveOpen === null) this.lastLiveOpen = this.storage.readLiveOpen();
+    return this.sessionLiveOpen ?? this.lastLiveOpen ?? true;
   }
 
-  /** The reader opened or folded a live events group: it stays so, and later live groups follow. */
+  /**
+   * A live events group of `groupKey` was opened or folded. Only a change from what it was drawn as is the
+   * reader's choice: a `<details>` element also fires `toggle` when the page itself draws it open or folded,
+   * and recording those would make the "last choice" follow the page instead of the reader. A toggle that
+   * arrives for another session than the open one (queued across a session switch) is not this session's.
+   */
   applyLiveGroupToggle(groupKey: string, open: boolean): boolean {
-    const wasOpen = this.isLiveGroupOpen(groupKey);
-    const nextOpenKeys = new Set(this.openGroupKeys);
-    const nextClosedKeys = new Set(this.closedDefaultOpenGroupKeys);
-    if (open) {
-      nextOpenKeys.add(groupKey);
-      nextClosedKeys.delete(groupKey);
-    } else {
-      nextClosedKeys.add(groupKey);
-      nextOpenKeys.delete(groupKey);
-    }
-    this.openGroupKeys = nextOpenKeys;
-    this.closedDefaultOpenGroupKeys = nextClosedKeys;
+    if (this.sessionId === "" || !groupKey.startsWith(`${this.sessionId}:`)) return false;
+    if (open === this.isLiveGroupOpen()) return false;
     this.sessionLiveOpen = open;
+    this.lastLiveOpen = open;
     this.storage.writeLiveOpen(open);
     this.persist();
-    return wasOpen !== open;
+    return true;
   }
 
   isOpen(groupKey: string, defaultOpen: boolean): boolean {
