@@ -934,6 +934,8 @@ export class PiWebApp extends LitElement {
   @state() private goToSheetOpen = false;
   /** Go to opened inside the page column, on the wide layout (`columnGoTo`). */
   @state() private columnGoToOpen = false;
+  /** The column was folded with a page on it, not the list, so Go to opens it on that page again. */
+  private columnFoldedOverPage = false;
   /** Whether the column list was open at the last render; closing it hands the focus on (followCornerKeyFocus). */
   private columnListWasOpen = false;
   /** What the Navigate page that opened Go to listed; undefined when a chat or plugin page opened it. */
@@ -4056,12 +4058,13 @@ export class PiWebApp extends LitElement {
   /**
    * Go to, in the window's top-right corner, mirrors the grid key in the top-left (owner,
    * 2026-10-16): with no page or list on screen it opens the Go to list (the page column with the
-   * list over it on the wide layout, the menu sheet elsewhere); with one on screen it closes it,
-   * and the next Go to starts from the list again.
+   * list over it on the wide layout, the menu sheet elsewhere); with one on screen it closes it.
+   * The column opens again on the page it was folded over (owner, 2026-12-10), the list otherwise.
    */
   private openGoTo(): void {
     const run: Record<GoToAction, () => void> = {
       foldColumn: () => { this.foldColumn(); },
+      openColumnPage: () => { this.openColumnPage(); },
       openColumnList: () => { this.openColumnList(); },
       closePage: () => {
         this.selectMainView("chat");
@@ -4069,10 +4072,11 @@ export class PiWebApp extends LitElement {
       },
       toggleSheet: () => { this.toggleGoToSheet(); },
     };
-    run[goToAction({ pagesInColumn: this.columnGoTo(), columnOnScreen: this.workspacePanelOnScreen(), pageShown: this.pageShown() })]();
+    run[goToAction({ pagesInColumn: this.columnGoTo(), columnOnScreen: this.workspacePanelOnScreen(), pageShown: this.pageShown(), foldedOverPage: this.columnFoldedOverPage && this.shownPageId() !== undefined })]();
   }
 
   private foldColumn(): void {
+    this.columnFoldedOverPage = this.pageShown();
     this.goToOpenedFrom = undefined;
     this.columnGoToOpen = false;
     this.panelCollapse.toggleWorkspacePanel();
@@ -4110,6 +4114,14 @@ export class PiWebApp extends LitElement {
   private closeMenu(): void {
     this.goToSheetOpen = false;
     if (this.pageShown() && !this.navigateOpen) this.selectMainView("chat");
+    this.followCornerKeyFocus("goTo");
+  }
+
+  /** The page column again on the page it was folded over. */
+  private openColumnPage(): void {
+    this.goToOpenedFrom = undefined;
+    this.panelCollapse.expandWorkspacePanel();
+    this.columnGoToOpen = false;
     this.followCornerKeyFocus("goTo");
   }
 
