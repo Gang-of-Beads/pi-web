@@ -1,5 +1,12 @@
 # @gang-of-beads/pi-web
 
+## 2.202612.5
+
+### Patch Changes
+
+- 1b07548: PI WEB on Auto now installs new releases by itself on machines whose extensions are on Auto too. The extension updater runs on the same hourly beat, so the PI WEB update found it under way every hour and waited for the next one, without end; it now tries again every five minutes until the extension update is over. A machine already on an affected version gets this release by itself after its web server restarts once: its first check, two minutes after it starts, comes before the extension updater's. On 2.202612.4 use **Restart the web server** on the Updates page, which keeps sessions running; on older versions restart the `pi-web` service, or run `pi-web restart`, which restarts the session daemon too.
+- 5fc0edc: The Gang of Beads installer preset no longer installs `@gang-of-beads/pi-updater`, and it is removed from the packages list. PI WEB's Updates page handles PI WEB and extension updates; earlier preset installs can remove it with `pi remove npm:@gang-of-beads/pi-updater`.
+
 ## 2.202612.4
 
 ### Patch Changes
