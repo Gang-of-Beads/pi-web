@@ -934,8 +934,12 @@ export class PiWebApp extends LitElement {
   @state() private goToSheetOpen = false;
   /** Go to opened inside the page column, on the wide layout (`columnGoTo`). */
   @state() private columnGoToOpen = false;
-  /** The column was folded with a page on it, not the list, so Go to opens it on that page again. */
-  private columnFoldedOverPage = false;
+  /**
+   * The page the column was folded over, not the list, so Go to opens it on that page again; only
+   * while that page is still the one the column would show (its plugin loaded, its workspace current).
+   * In memory: a reload opens on the list.
+   */
+  @state() private columnFoldedOverPage: string | undefined;
   /** Whether the column list was open at the last render; closing it hands the focus on (followCornerKeyFocus). */
   private columnListWasOpen = false;
   /** What the Navigate page that opened Go to listed; undefined when a chat or plugin page opened it. */
@@ -4064,19 +4068,24 @@ export class PiWebApp extends LitElement {
   private openGoTo(): void {
     const run: Record<GoToAction, () => void> = {
       foldColumn: () => { this.foldColumn(); },
-      openColumnPage: () => { this.openColumnPage(); },
-      openColumnList: () => { this.openColumnList(); },
+      openColumnPage: () => { this.openColumn(false); },
+      openColumnList: () => { this.openColumn(true); },
       closePage: () => {
         this.selectMainView("chat");
         this.followCornerKeyFocus("goTo");
       },
       toggleSheet: () => { this.toggleGoToSheet(); },
     };
-    run[goToAction({ pagesInColumn: this.columnGoTo(), columnOnScreen: this.workspacePanelOnScreen(), pageShown: this.pageShown(), foldedOverPage: this.columnFoldedOverPage && this.shownPageId() !== undefined })]();
+    run[goToAction({ pagesInColumn: this.columnGoTo(), columnOnScreen: this.workspacePanelOnScreen(), pageShown: this.pageShown(), foldedOverPage: this.reopensOnPage() })]();
+  }
+
+  /** Whether Go to, with the column folded, opens it on the page it was folded over. */
+  private reopensOnPage(): boolean {
+    return this.columnFoldedOverPage !== undefined && this.columnFoldedOverPage === this.shownPageId();
   }
 
   private foldColumn(): void {
-    this.columnFoldedOverPage = this.pageShown();
+    this.columnFoldedOverPage = this.pageShown() ? this.shownPageId() : undefined;
     this.goToOpenedFrom = undefined;
     this.columnGoToOpen = false;
     this.panelCollapse.toggleWorkspacePanel();
@@ -4117,19 +4126,11 @@ export class PiWebApp extends LitElement {
     this.followCornerKeyFocus("goTo");
   }
 
-  /** The page column again on the page it was folded over. */
-  private openColumnPage(): void {
+  /** The page column, opening it first when it is away: on the page it was folded over, or with the Go to list over it. */
+  private openColumn(withList: boolean): void {
     this.goToOpenedFrom = undefined;
     this.panelCollapse.expandWorkspacePanel();
-    this.columnGoToOpen = false;
-    this.followCornerKeyFocus("goTo");
-  }
-
-  /** The page column with the Go to list over it, opening the column first when it is away. */
-  private openColumnList(): void {
-    this.goToOpenedFrom = undefined;
-    this.panelCollapse.expandWorkspacePanel();
-    this.columnGoToOpen = true;
+    this.columnGoToOpen = withList;
     this.followCornerKeyFocus("goTo");
   }
 
@@ -4320,7 +4321,7 @@ export class PiWebApp extends LitElement {
     if (!overlay) return undefined;
     return (scope) => {
       this.leaveNavigate();
-      if (this.columnGoTo()) this.openColumnList();
+      if (this.columnGoTo()) this.openColumn(true);
       else this.toggleGoToSheet(scope);
     };
   }
@@ -7333,6 +7334,7 @@ export class PiWebApp extends LitElement {
         .leadingKey=${leadingKeyOf(this.cornerKeys(), "conversation")}
         ?goToKeyHidden=${this.cornerKeys().goTo !== "conversation"}
         ?goToCloses=${this.pageShown() && !this.columnGoTo()}
+        ?goToOpensPage=${this.columnGoTo() && !this.workspacePanelOnScreen() && this.reopensOnPage()}
         .onBack=${() => { this.goBackToGoTo(); }}
         .onTogglePanel=${() => { this.pressConversationGridKey(); }}
         .onOpenNavigation=${() => { this.openStandardNavigation(); }}

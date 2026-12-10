@@ -49,8 +49,10 @@ What Go to lists:
 
 Go to lists pages only: the session list and the chat are not among them (owner, 2026-10-14; the
 grid key reaches Navigate). Go to opens the list and closes whatever it shows, list or page
-(owner, 2026-10-16); the next Go to starts from the list again. On the wide layout the list and
-its pages sit in the page column, and Go to folds the column. Over a page, Back in the top-left of
+(owner, 2026-10-16). On the wide layout the list and its pages sit in the page column: a cross in
+the column's corner folds it, and Go to opens it again on the page it was folded over, or on the
+list when the list was showing or that page is gone (owner, 2026-12-10). Elsewhere the next Go to
+starts from the list. Over a page, Back in the top-left of
 that place (the column's bar, `AppColumnBar.ts`, or the conversation's bar where pages replace the
 chat) returns to the list; there it covers the grid key, so the menu sheet carries the grid key.
 
