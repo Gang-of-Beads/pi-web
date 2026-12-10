@@ -50,13 +50,18 @@ export function cornerKeyBars(layout: CornerKeyLayout): CornerKeyBars {
 
 /**
  * What Go to does now (owner, 2026-10-16): Go to closes whatever it shows, the list or a page, and
- * opens the list when nothing is shown. On the wide layout that is the page column, folded or opened
- * with the list over it; elsewhere a page shown in place of the chat closes, or the menu sheet toggles.
+ * opens the list when nothing is shown. On the wide layout that is the page column, folded or opened;
+ * it opens on the page it was folded over, and on the list otherwise (owner, 2026-12-10: reopening
+ * on the list made the page one more click away). Elsewhere a page shown in place of the chat closes,
+ * or the menu sheet toggles.
  */
-export type GoToAction = "foldColumn" | "openColumnList" | "closePage" | "toggleSheet";
+export type GoToAction = "foldColumn" | "openColumnPage" | "openColumnList" | "closePage" | "toggleSheet";
 
-export function goToAction(state: { pagesInColumn: boolean; columnOnScreen: boolean; pageShown: boolean }): GoToAction {
-  if (state.pagesInColumn) return state.columnOnScreen ? "foldColumn" : "openColumnList";
+export function goToAction(state: { pagesInColumn: boolean; columnOnScreen: boolean; pageShown: boolean; foldedOverPage: boolean }): GoToAction {
+  if (state.pagesInColumn) {
+    if (state.columnOnScreen) return "foldColumn";
+    return state.foldedOverPage ? "openColumnPage" : "openColumnList";
+  }
   return state.pageShown ? "closePage" : "toggleSheet";
 }
 

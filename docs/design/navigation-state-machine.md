@@ -33,7 +33,7 @@ stateDiagram-v2
 
     Chat --> Navigate: session title or grid key ⊞ (phone, over the session) / panel (desktop)
     Chat --> Tool: Go to ≡ picks a tool
-    Tool --> Chat: Go to ≡ closes the page (phone, medium) / the chat beside it (wide)
+    Tool --> Chat: Go to ≡ closes the page (phone, medium) / the column's ✕ folds it (wide; Go to reopens it on that page)
     Tool --> GoTo: Back ‹ returns to the Go to list
     Tool --> Tool: Go to ≡ picks another tool
     Tool --> Navigate: grid key ⊞ (wide; where Back covers it, the Go to menu's grid key)

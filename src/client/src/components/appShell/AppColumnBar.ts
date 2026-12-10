@@ -2,13 +2,14 @@ import { LitElement, css, html } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import { barKeyStyles } from "./panelHeaderStyles";
 import { interactiveSurfaceStyles } from "../shared";
-import { renderBackIcon, renderGridIcon, renderMenuIcon } from "../uiIcons";
+import { renderBackIcon, renderCrossIcon, renderGridIcon } from "../uiIcons";
 
 /**
  * The bar of the column that shows pages beside the chat on the wide layout: it names the page,
  * in the chat title's type, so the three bars read as one row. Go to holds the window's top-right
  * corner, so while the column is on screen it stands here and folds the column away, list or page
- * (owner, 2026-10-16). Over a page, the column's top-left holds Back, which shows the Go to list
+ * (owner, 2026-10-16); here it is drawn as a cross, since the menu icon read as "open a menu" on a
+ * key that closes (owner, 2026-12-10). Over a page, the column's top-left holds Back, which shows the Go to list
  * again (owner, 2026-10-16: a plugin page needs a way back to the menu). A page holding the whole
  * canvas hides the other bars, so over its list this bar carries the grid key too (cornerKeys).
  * One bar per column: the row under the app bar stays gone (96e054e1: two stacked rows looked
@@ -28,7 +29,7 @@ export class AppColumnBar extends LitElement {
       ${this.renderLeadingKey()}
       <span class="column-title">${this.pageTitle}</span>
       ${this.goToKey
-        ? html`<button type="button" class="bar-key" data-corner-key="goTo" title="Close the page column" aria-label="Close the page column" aria-expanded="true" @click=${() => { this.onGoTo?.(); }}>${renderMenuIcon()}</button>`
+        ? html`<button type="button" class="bar-key" data-corner-key="goTo" title="Close the page column" aria-label="Close the page column" aria-expanded="true" @click=${() => { this.onGoTo?.(); }}>${renderCrossIcon()}</button>`
         : html`<span class="key-space" aria-hidden="true"></span>`}
     </div>`;
   }
