@@ -6513,7 +6513,7 @@ export class PiWebApp extends LitElement {
       const provider = model.provider ?? "";
       const id = model.id ?? "";
       const value = `${provider}/${id}`;
-      return { value, label: `${id}${value === selectedValue ? " ✓ current" : ""}`, description: modelRowDetail({ provider, ...(model.label === undefined ? {} : { label: model.label }) }) };
+      return { value, label: `${id}${value === selectedValue ? " ✓ current" : ""}`, description: modelRowDetail({ provider, label: model.label }) };
     });
   }
 

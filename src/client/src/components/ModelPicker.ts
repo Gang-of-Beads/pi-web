@@ -16,7 +16,7 @@ import { interactiveSurfaceStyles } from "./shared";
  */
 export type ModelPickerMode = "enabled" | "all";
 
-/** Filtered All-mode catalog view. Catalog order (enabled first) is preserved. */
+/** Filtered All-mode catalog view: unfiltered, the catalog's order (enabled first); search matches in rank order. */
 export interface ModelCatalogView {
   rows: SessionModelCatalogEntry[];
   /** Group headers only help the unfiltered list; while searching, one flat list is clearer. */
@@ -29,8 +29,8 @@ export function modelCatalogEntryValue(entry: Pick<SessionModelCatalogEntry, "pr
 }
 
 /** The small line under a model: its provider, and pi's label for it when it has one ("preset", "hf cache"). */
-export function modelRowDetail(model: Pick<SessionModelCatalogEntry, "provider" | "label">): string {
-  return model.label === undefined || model.label === "" ? model.provider : `${model.provider} · ${model.label}`;
+export function modelRowDetail(model: { readonly provider?: string | undefined; readonly label?: string | undefined }): string {
+  return [model.provider, model.label].filter((part) => part !== undefined && part !== "").join(" · ");
 }
 
 /**
@@ -38,7 +38,7 @@ export function modelRowDetail(model: Pick<SessionModelCatalogEntry, "provider" 
  * penalty on a fuzzy score; this search matches words, so every match is equally good and the rank alone orders them.
  */
 function inRankOrder<T>(rows: readonly T[], rankOf: (row: T) => number | undefined): T[] {
-  return rows.map((row, index) => ({ row, index, rank: rankOf(row) ?? 0 })).sort((a, b) => a.rank - b.rank || a.index - b.index).map(({ row }) => row);
+  return [...rows].sort((a, b) => (rankOf(a) ?? 0) - (rankOf(b) ?? 0));
 }
 
 /** Case-insensitive word filter over the Enabled-mode options (CommandPicker semantics), ranked by `rankOf` (value to rank). */

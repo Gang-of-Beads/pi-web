@@ -7706,6 +7706,7 @@ function modelToClientModel(model: PiAgentSession["model"]): ClientSessionModel 
   const reasoning = getProperty(model, "reasoning");
   const label = getString(model, "label");
   const rank = getProperty(model, "rank");
+  const boundedRank = typeof rank === "number" && !Number.isNaN(rank) ? Math.max(-Number.MAX_SAFE_INTEGER, Math.min(Number.MAX_SAFE_INTEGER, rank)) : undefined;
   return {
     provider: model.provider,
     id: model.id,
@@ -7713,7 +7714,7 @@ function modelToClientModel(model: PiAgentSession["model"]): ClientSessionModel 
     contextWindow: model.contextWindow,
     ...(reasoning === undefined ? {} : { reasoning }),
     ...(label === undefined || label === "" ? {} : { label }),
-    ...(typeof rank === "number" && Number.isFinite(rank) ? { rank } : {}),
+    ...(boundedRank === undefined ? {} : { rank: boundedRank }),
   };
 }
 

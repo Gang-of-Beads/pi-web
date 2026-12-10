@@ -1366,7 +1366,7 @@ export interface SessionModel {
   reasoning?: unknown;
   /** pi's short note shown next to the model and matched by search, such as "preset" or "hf cache" (pi 1.9). */
   label?: string;
-  /** pi's place among similar search matches: lower first, unset is 0 (pi 1.9). */
+  /** pi's place among search matches: lower first, unset is 0 (pi 1.9). */
   rank?: number;
 }
 
@@ -1381,7 +1381,9 @@ export interface SessionModelCatalogEntry {
   name?: string;
   contextWindow?: number;
   reasoning?: unknown;
+  /** pi's short note shown next to the model and matched by search, such as "preset" or "hf cache" (pi 1.9). */
   label?: string;
+  /** pi's place among search matches: lower first, unset is 0 (pi 1.9). */
   rank?: number;
   enabled: boolean;
 }
