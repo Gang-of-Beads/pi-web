@@ -20,6 +20,8 @@ describe("rowDecision", () => {
       "a request sent after the row appeared, inside the hold": rowDecision({ notice: false, unanswered: { since: now - 100, miss: linkDown }, shown: { at: now - 500, miss: serverError }, lookingSince: 0, now }),
       "answered inside the hold": rowDecision({ notice: false, unanswered: undefined, shown: { at: now - 500, miss: serverError }, lookingSince: 0, now }),
       "answered past the hold": rowDecision({ notice: false, unanswered: undefined, shown: { at: now - BANNER_MIN_VISIBLE_MS, miss: linkDown }, lookingSince: 0, now }),
+      "a hidden page past the grace": rowDecision({ notice: false, unanswered: { since: now - TRANSIENT_GRACE_MS, miss: linkDown }, shown: undefined, lookingSince: undefined, now }),
+      "a hidden page holding a shown row": rowDecision({ notice: false, unanswered: undefined, shown: { at: now - 100, miss: linkDown }, lookingSince: undefined, now }),
     };
     expect(cases).toEqual({
       "quiet": { claim: { kind: "none" } },
@@ -32,6 +34,8 @@ describe("rowDecision", () => {
       "a request sent after the row appeared, inside the hold": { claim: { kind: "unanswered", miss: serverError }, recheckInMs: Math.min(BANNER_MIN_VISIBLE_MS - 500, TRANSIENT_GRACE_MS - 100) },
       "answered inside the hold": { claim: { kind: "unanswered", miss: serverError }, recheckInMs: BANNER_MIN_VISIBLE_MS - 500 },
       "answered past the hold": { claim: { kind: "none" } },
+      "a hidden page past the grace": { claim: { kind: "none" } },
+      "a hidden page holding a shown row": { claim: { kind: "none" } },
     });
   });
 });

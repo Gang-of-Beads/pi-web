@@ -85,7 +85,7 @@ export function rowDecision(input: RowInput): RowDecision {
   if (unanswered !== undefined && graceLeft !== undefined && earnsRow(unanswered, graceLeft, shown)) return { claim: { kind: "unanswered", miss: unanswered.miss } };
   const holdLeft = shown === undefined ? 0 : BANNER_MIN_VISIBLE_MS - (now - shown.at);
   if (shown !== undefined && holdLeft > 0) return { claim: { kind: "unanswered", miss: shown.miss }, recheckInMs: Math.min(holdLeft, graceLeft ?? holdLeft) };
-  return graceLeft === undefined || graceLeft <= 0 ? { claim: NONE } : { claim: NONE, recheckInMs: graceLeft };
+  return graceLeft === undefined ? { claim: NONE } : { claim: NONE, recheckInMs: graceLeft };
 }
 
 /** When the page last heard from what a miss is about: its own server, or the machine on screen. */
