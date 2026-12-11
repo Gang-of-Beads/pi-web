@@ -53,20 +53,25 @@ export function stripChoice(pageStale: "reload" | "restart" | "none", state: PiW
 }
 
 /**
+ * What an update under way draws, by who started it: the reader's is said; one Auto installs by
+ * itself draws nothing at all (owner, 2026-12-11), not even the daemon's strip, whose Restart would
+ * start the daemon from a package the install is still replacing.
+ */
+const UPDATING_STRIP: Readonly<Record<PiWebUpdateRun["by"], UpdateStrip>> = { reader: "updating", background: "none" };
+
+/**
  * A plugin waiting for the session daemon makes its restart one the reader needs (owner,
  * 2026-12-01): until then the plugin's page is withheld, and the strip is the one place that says
- * why. An update under way, a failed one and a web restart are said first, one strip at a time; the
- * daemon's strip comes back once they are settled, since none of them restarts the daemon.
+ * why. An update the reader started, a failed one and a web restart are said first, one strip at a
+ * time; the daemon's strip comes back once they are settled, since none of them restarts the daemon.
+ * An update Auto installs by itself says nothing while it runs, the daemon's strip included.
  */
-/** An update Auto installs by itself says nothing while it runs (owner, 2026-12-11); one the reader started says it is under way. */
-const UPDATING_STRIP: Readonly<Record<PiWebUpdateRun["by"], boolean>> = { reader: true, background: false };
-
 export function updateStrip(state: PiWebUpdateState | undefined, waiting: readonly string[] = []): UpdateStrip {
   const daemonNeeded: UpdateStrip = waiting.length > 0 ? "restart-daemon" : "none";
   if (state === undefined) return daemonNeeded;
   switch (state.kind) {
     case "updating":
-      return UPDATING_STRIP[state.by] ? "updating" : daemonNeeded;
+      return UPDATING_STRIP[state.by];
     case "failed":
     case "restart-web":
       return state.kind;

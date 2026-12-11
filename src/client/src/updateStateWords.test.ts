@@ -84,7 +84,7 @@ describe("plugins that wait for the session daemon", () => {
     });
     expect([updateStrip(undefined, waiting), stripChoice("reload", { kind: "current" }, waiting)]).toEqual(["restart-daemon", "reload"]);
     const background = { ...STATES[0], by: "background" } as const;
-    expect([updateStrip(background), updateStrip(background, waiting)]).toEqual(["none", "restart-daemon"]);
+    expect([updateStrip(background), updateStrip(background, waiting)]).toEqual(["none", "none"]);
   });
 
   it("key a closed strip by who waits, so a plugin that starts waiting later shows again", () => {

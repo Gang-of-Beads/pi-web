@@ -39,9 +39,10 @@ core a face turned on since it started), has its browser half withheld until the
 so its pages go missing. The status names those plugins in `waitingForDaemonRestart` (the plugins
 whose `pluginRestartVerdict` is `daemon`), by the name their server half gave, else by their id made
 readable, and only while the daemon answers. The strip asks for the daemon's restart whatever the
-state, after an update under way, a failed one and the web process's own restart have been said: none
-of those restarts the daemon. The Updates page says it in its "Restart to finish" group. Where the
-subject that installed it is on Auto (PI WEB for `restart-daemon`, extensions for waiting plugins),
+state, after an update the reader started, a failed one and the web process's own restart have been
+said: none of those restarts the daemon, and while an update Auto installs by itself runs nothing
+is said, the daemon's restart included. The Updates page says it in its "Restart to finish" group. Where the subject that
+installed it is on Auto (PI WEB for `restart-daemon`, extensions for waiting plugins),
 the web process restarts the daemon itself once `runningSessions` is known and empty and
 `openTerminals` is 0 (`idleDaemonRestart.ts`: every five minutes, confirmed on a fresh status and
 on the daemon's own last answer; one restart per reason, a PI WEB version or a waiting plugin,
