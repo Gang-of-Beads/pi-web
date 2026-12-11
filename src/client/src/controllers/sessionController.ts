@@ -399,6 +399,8 @@ export class SessionController {
   private locatedAfterGone: string | undefined;
   /** The id of the unsent new session last made again after its daemon forgot it: a later not-found for it is already answered. */
   private remadeSessionId: string | undefined;
+  /** Sessions this page created, so a not-found for one of them is a forgotten creation, not a session deleted elsewhere. */
+  private readonly createdHere = new Set<string>();
   /** The latest machine-wide locate a session-not-found answer started (`locateAnsweredGone`). */
   private goneLocate: Promise<void> | undefined;
   private readonly transcripts: ChatTranscriptStore;
@@ -2785,15 +2787,17 @@ export class SessionController {
    * forgets it. The open path makes it again (`recreateCachedNewSession`); every other read used
    * to send it to the locate, which found nothing and left the page with no session while the
    * reader was typing (owner, 2026-12-11, on a machine whose daemon another process restarted).
-   * Any read that hears the open new session is gone now makes it again in place, draft kept. A
-   * create still under way (the browser's pending row) is not such a session: its not-found answers
-   * a token, not a forgotten session. Reads that fail together are answered by the first.
+   * Any read that hears the open new session is gone now makes it again in place, draft kept, when
+   * this page created it (another device's, deleted there on purpose, still goes to the locate) and
+   * the latest status still calls it unwritten with nothing in it (a written session that was deleted
+   * is never replaced by an empty one). A create still under way (the browser's pending row) is not
+   * such a session: its not-found answers a token. Reads that fail together are answered by the first.
    */
   private failedFor(session: { readonly id: string }, error: unknown): void {
     const state = this.getState();
     const open = state.selectedSession;
     if (isSessionNotFoundError(error) && session.id === this.remadeSessionId) return;
-    if (open?.id === session.id && !isClientPendingStartSessionInfo(open) && (isCachedNewSessionInfo(open) || open.persisted === false) && isSessionNotFoundError(error)) {
+    if (open?.id === session.id && isSessionNotFoundError(error) && this.forgottenCreation(open)) {
       this.remadeSessionId = open.id;
       this.recreateCachedNewSession(open, { updateUrl: false });
       return;
@@ -2801,6 +2805,12 @@ export class SessionController {
     const route = sessionFailureRoute(error, session.id, state.selectedSession?.id, state.sessionTarget?.sessionId);
     if (route === "notice") this.setState(errorNoticePatch(error));
     if (route === "locate") this.goneLocate = this.locateAnsweredGone(session.id, error);
+  }
+
+  private forgottenCreation(open: SessionInfo): boolean {
+    if (isClientPendingStartSessionInfo(open)) return false;
+    if (!isCachedNewSessionInfo(open) && !this.createdHere.has(open.id)) return false;
+    return isTransientNewSessionInfo(open, this.statusForSession(open)) && open.messageCount === 0 && this.getState().messages.length === 0;
   }
 
   /**
@@ -3105,6 +3115,7 @@ export class SessionController {
       return;
     }
 
+    this.createdHere.add(session.id);
     if (pending.ask === "create" || stillHeld) rememberCachedNewSession(session, pending.machineId);
     this.moveComposerState(pending.machineId, tempId, session.id);
     const cachedSession = markCachedNewSessionInfo(session, pending.machineId);
@@ -3387,7 +3398,6 @@ export class SessionController {
     this.pendingSessionStarts.set(pending.tempId, pending);
     this.moveComposerState(machineId, session.id, pending.tempId);
     forgetCachedNewSession(session.id, machineId);
-    this.setState({ sendingPrompts: moveRecordKey(this.getState().sendingPrompts, session.id, pending.tempId) });
     const sessions = [pending.session, ...state.sessions.filter((candidate) => candidate.id !== session.id)];
     this.selectClientPendingStartSession(pending.session, { updateUrl: false, sessions });
     this.updateUrl(options?.updateUrl === false ? { replace: true } : undefined);
