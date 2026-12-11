@@ -1,5 +1,17 @@
 # @gang-of-beads/pi-web
 
+## 2.202612.6
+
+### Patch Changes
+
+- 56a693a: Security updates: ws 8.23.1 (with @fastify/websocket 11.3.8), dompurify 3.5.1 (used by the Mermaid diagram plugin) and cross-spawn 7.1.2 (development tooling), closing the open advisories for these packages. The session daemon uses ws too, so restart it (or let it restart by itself when idle) to run the new version.
+- 74b1773: On the wide layout, the key that closes the page column is now a cross instead of the menu icon, and Go to opens the column again on the page it was closed on (on the Go to list only if the list was showing). Go to list rows are 44 px high, as on a phone, instead of 56 px.
+- cc7ce2c: Live events open the way you last left them: fold a live events group and later live events in that session start folded; open one and they start open. A session where you have not touched one yet follows your last choice in any session. Stored in this browser.
+- 7368861: A new session you are typing in no longer disappears when its machine's session daemon restarts before the first message. The page used to switch to "This session no longer exists" and leave a stray "New session" row; it now starts the session again in place, keeping what you typed.
+- e45fa6a: The progress line at the top of the page no longer runs every time a session opens or catches up. It appears only when the server is not answering: an open still waiting after 10 seconds, or a request unanswered for 10 seconds. A quick open shows on the tapped session alone.
+- 78c051d: PI WEB builds against pi 1.9.1. Its sessions get pi's fixes and changes: the system prompt names the model it is sent to, MCP servers that leave a process behind no longer hang a reload, and Radius sign-in appears in the login list. They need pi 1.9.1 installed and a restart of the session daemon.
+- 3a9bf38: PI WEB builds against pi 1.9. The model picker shows pi's model labels next to the provider (for example `preset` or `hf cache` for llama.cpp models), matches them in search, and lists search matches in pi's rank order, so a preset comes before its cached copy and draft models. pi 1.9's new sign-ins, such as Google AI Ultra, appear in PI WEB's login list. Both need pi 1.9 installed and a restart of the session daemon.
+
 ## 2.202612.5
 
 ### Patch Changes
