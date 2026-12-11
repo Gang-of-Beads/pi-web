@@ -199,7 +199,7 @@ When a group is set to **Ask** and a new version is known, Updates opens one pop
 - **Skip these versions** settles the offered versions; a newer version is offered again.
 - **Install new versions automatically** sets the listed groups to **Auto**. It is left out when nothing listed can be installed automatically.
 
-The strip above the session view says when an update is under way, did not install, or waits for a restart, and when this browser tab runs an older build than its server (**Reload**). A restart strip has **Restart**, which restarts only what has to restart and asks first when that stops sessions, or **Open Updates** where PI WEB's own services cannot restart it. The restart and update strips are left out while this server's Updates page is on screen, whose first group says the same.
+The strip above the session view says when an update you started is under way (an update **Auto** installs by itself says nothing), did not install, or waits for a restart, and when this browser tab runs an older build than its server (**Reload**). A restart strip has **Restart**, which restarts only what has to restart and asks first when that stops sessions, or **Open Updates** where PI WEB's own services cannot restart it. The restart and update strips are left out while this server's Updates page is on screen, whose first group says the same.
 
 ## Project-local plugins
 

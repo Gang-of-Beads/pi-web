@@ -1577,7 +1577,7 @@ export class PiWebApp extends LitElement {
         const version = state?.kind === "updating" ? state.version : "";
         return html`
           <div class="reload-banner" role="status" aria-live="polite">
-            <span>Updating PI WEB to ${version}${state?.kind === "updating" && state.by === "background" ? " in the background" : ""}…</span>${dismiss}
+            <span>Updating PI WEB to ${version}…</span>${dismiss}
           </div>`;
       }
       case "failed":
