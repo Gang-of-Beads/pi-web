@@ -175,7 +175,7 @@ import { readPinnedProjectIds, togglePinnedProjectId, writePinnedProjectIds } fr
 import { markPinsHandedOver, pinsHandedOver } from "../pinHandover";
 import { observeTransportRecovery } from "../api/transportHealth";
 import { ackWatch } from "../api/ackWatch";
-import { appRowText, infoRowView, noticeExpiryMs, noticeRowView, syncingRowView, unansweredRowView, type RowView } from "./errorBanner";
+import { appRowText, infoRowView, noticeExpiryMs, noticeRowView, unansweredRowView, type RowView } from "./errorBanner";
 import type { RowNames } from "../sync/rowWords";
 import type { TransportClaim } from "../api/transportClaim";
 import { graceLeftMs, rowDecision, stillUnheard, type HeardClocks, type ShownUnanswered } from "../sync/connectionSummary";
@@ -7189,13 +7189,9 @@ export class PiWebApp extends LitElement {
     const unanswered = [...sources.map((source) => stillUnheard(source, heard)), ...outbox].reduce(earliestUnanswered, undefined);
     const now = Date.now();
     const shown = this.unansweredShown?.machineId === machineId ? this.unansweredShown.row : undefined;
-    const decision = rowDecision({ notice: noticeShown, unanswered, shown, behind: this.state.streamBehind, lookingSince: this.lookingSince, now });
+    const decision = rowDecision({ notice: noticeShown, unanswered, shown, lookingSince: this.lookingSince, now });
     if (this.reconnectingRecheck !== undefined) globalThis.clearTimeout(this.reconnectingRecheck);
     this.reconnectingRecheck = decision.recheckInMs === undefined ? undefined : globalThis.setTimeout(() => { this.reconnectingRecheck = undefined; this.requestUpdate(); }, decision.recheckInMs);
-    if (decision.claim.kind === "syncing") {
-      this.unansweredShown = undefined;
-      return syncingRowView(this.machineName(decision.claim.machineId));
-    }
     if (decision.claim.kind !== "unanswered") {
       this.unansweredShown = undefined;
       return null;
@@ -7448,16 +7444,19 @@ export class PiWebApp extends LitElement {
   }
 
   /**
-   * The line at the top edge, visible whatever scrolled away, drawn once for either reason: the
-   * chrome's half of a pending open (D8), or the app row in a sync state (owner, 2026-10-19: the bar
-   * replaces "Trying to reach", "Trying to sync with" and "Syncing with"). Each reason keeps its own
-   * spoken announcement: the open names its target in every phase, and the sync state says its sentence.
+   * The line at the top edge, visible whatever scrolled away. It means the machine is not answering
+   * (owner, 2026-12-11: no bar while a session opens or syncs, only once the server is confirmed out
+   * of reach): an open still pending when it stalls (D8, 10 s), or the app row in a sync state, which
+   * a read earns only after the same 10 s unanswered (owner, 2026-10-19: the bar replaces "Trying to
+   * reach" and "Trying to sync with"). A quick or merely slow open shows on the tapped item alone. Each
+   * reason keeps its own spoken announcement: the open names its target in every phase, and the sync
+   * state says its sentence.
    */
   private renderNavigationProgress() {
     const pending = this.navigation.view();
     const row = this.appRowView;
     const syncSentence = row?.kind === "bar" ? row.sentence : "";
-    const navigating = pending !== undefined && pending.phase !== "failed";
+    const navigating = pending?.phase === "stalled";
     return html`
       ${navigating || syncSentence !== "" ? html`<div class="navigation-progress" aria-hidden="true"></div>` : nothing}
       <div class="navigation-announcer" role="status" aria-live="polite" data-live-behind-modal>${pending === undefined ? "" : openingAnnouncement(pending)}</div>

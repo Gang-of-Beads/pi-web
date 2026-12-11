@@ -574,7 +574,7 @@ export class SessionController {
     // session must not cancel the in-flight upload indicator of the session
     // that is still sending; the per-session entry is cleared by send()'s
     // finally block when the request settles.
-    this.setState({ selectedSession: undefined, transcriptSync: undefined, streamBehind: undefined, messages: [], messagePageStart: 0, messagePageEnd: 0, messagePageTotal: 0, newerPendingCount: 0, pageReadEnd: undefined, status: undefined, activity: undefined, pendingDialogs: [], settledDialogIds: [], availableThinkingLevels: [], treeDialog: undefined });
+    this.setState({ selectedSession: undefined, transcriptSync: undefined, messages: [], messagePageStart: 0, messagePageEnd: 0, messagePageTotal: 0, newerPendingCount: 0, pageReadEnd: undefined, status: undefined, activity: undefined, pendingDialogs: [], settledDialogIds: [], availableThinkingLevels: [], treeDialog: undefined });
   }
 
   deselectSession(options?: { forgetRememberedSelection?: boolean | undefined; updateUrl?: boolean | undefined }) {
@@ -927,7 +927,6 @@ export class SessionController {
     this.socket.close();
     this.streamWatermark = undefined;
     this.gapRepair = undefined;
-    this.clearBehind();
     this.cancelTranscriptRetry();
     // A new selection is a new dialog surface with its own revision space; the
     // previous scope's counter must not judge it, and its freshness must not
@@ -1020,8 +1019,7 @@ export class SessionController {
         resync: () => {
           if (this.gapRepair !== repair) return;
           this.onStreamLost?.({ machineId, sessionId: session.id });
-          this.markBehind(machineId);
-          void this.refreshSelectedSession(session.id).finally(() => { if (this.gapRepair === repair) this.clearBehind(); });
+          void this.refreshSelectedSession(session.id);
         },
         caughtUp: () => { if (this.gapRepair === repair) this.confirmCaughtUp(repair, transcriptKey); },
       });
@@ -1048,7 +1046,6 @@ export class SessionController {
         },
         onGap: () => {
           if (this.gapRepair !== repair) return;
-          this.markBehind(machineId);
           this.catchUpFromFrontier(repair, transcriptKey);
         },
       });
@@ -1412,19 +1409,6 @@ export class SessionController {
   }
 
   /**
-   * The open session's stream is known to be behind its machine: a frame number skipped, a read
-   * again after "resync", or an answer naming a head this page has not reached (the row's
-   * "Syncing with", owner 2026-10-14).
-   */
-  private markBehind(machineId: string): void {
-    if (this.getState().streamBehind === undefined) this.setState({ streamBehind: { machineId, since: Date.now() } });
-  }
-
-  private clearBehind(): void {
-    if (this.getState().streamBehind !== undefined) this.setState({ streamBehind: undefined });
-  }
-
-  /**
    * A batch's answer names the stream's head. The frames up to it are usually already on their
    * way; still short of it a moment later, the page has missed something and fetches it - the
    * answer's half of the acknowledgement, checking the stream as the stream checks the answer.
@@ -1436,7 +1420,6 @@ export class SessionController {
     if (!short()) return;
     setTimeout(() => {
       if (!short()) return;
-      this.markBehind(scope.machineId);
       this.catchUpFromFrontier(repair, this.sessionCacheKey(scope.sessionId));
     }, STREAM_HEAD_GRACE_MS);
   }
@@ -2686,15 +2669,11 @@ export class SessionController {
 
   /**
    * A gap the socket saw, a heartbeat's head among them: the frames after the frontier are owed.
-   * Before the join seeded a frontier the join's own read is under way and answers it, and the
-   * page is not behind.
+   * Before the join seeded a frontier the join's own read is under way and answers it.
    */
   private catchUpFromFrontier(repair: SessionGapRepair, key: string): void {
     const pending = repair.catchUp();
-    if (pending === undefined) {
-      this.clearBehind();
-      return;
-    }
+    if (pending === undefined) return;
     this.syncTranscript({ type: "check", key });
   }
 
@@ -2704,7 +2683,6 @@ export class SessionController {
    * The socket learns the position, so its next heartbeat is compared with what the page holds.
    */
   private confirmCaughtUp(repair: SessionGapRepair, key: string): void {
-    this.clearBehind();
     this.flushPendingUpdates();
     const position = repair.position;
     if (position !== undefined) this.socket.noteApplied?.(position);
