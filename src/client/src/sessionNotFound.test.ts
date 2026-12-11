@@ -32,12 +32,14 @@ describe("where a failed read or change of one session goes (P2 slice b part 2)"
     const other = new HttpError("Internal error", 500, "local");
 
     expect({
-      "the code, the open session": sessionFailureRoute(code, "a", "a", undefined),
-      "the code, the named target": sessionFailureRoute(code, "a", undefined, "a"),
-      "the code, another row": sessionFailureRoute(code, "b", "a", undefined),
-      "the code, nothing open": sessionFailureRoute(code, "a", undefined, undefined),
-      "another failure, the open session": sessionFailureRoute(other, "a", "a", undefined),
-      "another failure, the named target": sessionFailureRoute(other, "a", undefined, "a"),
+      "the code, the open session": sessionFailureRoute(code, "a", "a", undefined, undefined, false),
+      "the code, the named target": sessionFailureRoute(code, "a", undefined, "a", undefined, false),
+      "the code, another row": sessionFailureRoute(code, "b", "a", undefined, undefined, false),
+      "the code, nothing open": sessionFailureRoute(code, "a", undefined, undefined, undefined, false),
+      "another failure, the open session": sessionFailureRoute(other, "a", "a", undefined, undefined, false),
+      "another failure, the named target": sessionFailureRoute(other, "a", undefined, "a", undefined, false),
+      "the code, the remade session": sessionFailureRoute(code, "a", "a", undefined, "a", false),
+      "the code, the open forgotten creation": sessionFailureRoute(code, "a", "a", undefined, undefined, true),
     }).toEqual({
       "the code, the open session": "locate",
       "the code, the named target": "already-located",
@@ -45,6 +47,8 @@ describe("where a failed read or change of one session goes (P2 slice b part 2)"
       "the code, nothing open": "notice",
       "another failure, the open session": "notice",
       "another failure, the named target": "notice",
+      "the code, the remade session": "already-answered",
+      "the code, the open forgotten creation": "remake",
     });
   });
 });

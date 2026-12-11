@@ -2788,29 +2788,30 @@ export class SessionController {
    * to send it to the locate, which found nothing and left the page with no session while the
    * reader was typing (owner, 2026-12-11, on a machine whose daemon another process restarted).
    * Any read that hears the open new session is gone now makes it again in place, draft kept, when
-   * this page created it (another device's, deleted there on purpose, still goes to the locate) and
-   * the latest status still calls it unwritten with nothing in it (a written session that was deleted
-   * is never replaced by an empty one). A create still under way (the browser's pending row) is not
-   * such a session: its not-found answers a token. Reads that fail together are answered by the first.
+   * this browser created it, now or before a reload (the cached new session marker outlives
+   * the page); another device's, deleted there on purpose, still goes to the locate, and
+   * the latest status still calls it unwritten and the machine has nothing in it (a written session
+   * that was deleted is never replaced by an empty one). A create still under way (the browser's
+   * pending row) is not such a session: its not-found answers a token. Reads that fail together are
+   * answered by the first.
    */
   private failedFor(session: { readonly id: string }, error: unknown): void {
     const state = this.getState();
     const open = state.selectedSession;
-    if (isSessionNotFoundError(error) && session.id === this.remadeSessionId) return;
-    if (open?.id === session.id && isSessionNotFoundError(error) && this.forgottenCreation(open)) {
-      this.remadeSessionId = open.id;
-      this.recreateCachedNewSession(open, { updateUrl: false });
-      return;
-    }
-    const route = sessionFailureRoute(error, session.id, state.selectedSession?.id, state.sessionTarget?.sessionId);
+    const route = sessionFailureRoute(error, session.id, open?.id, state.sessionTarget?.sessionId, this.remadeSessionId, open !== undefined && this.forgottenCreation(open));
     if (route === "notice") this.setState(errorNoticePatch(error));
     if (route === "locate") this.goneLocate = this.locateAnsweredGone(session.id, error);
+    if (route === "remake" && open !== undefined) {
+      this.remadeSessionId = open.id;
+      this.recreateCachedNewSession(open, { updateUrl: false });
+    }
   }
 
   private forgottenCreation(open: SessionInfo): boolean {
     if (isClientPendingStartSessionInfo(open)) return false;
     if (!isCachedNewSessionInfo(open) && !this.createdHere.has(open.id)) return false;
-    return isTransientNewSessionInfo(open, this.statusForSession(open)) && open.messageCount === 0 && this.getState().messages.length === 0;
+    if (!isTransientNewSessionInfo(open, this.statusForSession(open)) || open.messageCount !== 0) return false;
+    return this.transcripts.cachedView(this.sessionCacheKey(open.id)).messages.length === 0;
   }
 
   /**
