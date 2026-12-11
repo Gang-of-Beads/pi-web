@@ -593,8 +593,7 @@ named by a fact rather than guessed.
 row. The row stays empty and the top progress bar sweeps: the same 2 px line
 that crosses the top when a session's open has stalled (D8, 10 s), drawn once
 when both are true, above any dialog. A quick or slow open draws no bar: the
-tapped item answers where it is in view (the desktop list), and an empty chat
-says "Loading this session…" (owner, 2026-12-11). The sentence, with any evidence the page
+tapped item answers until the session's first page is read (owner, 2026-12-11). The sentence, with any evidence the page
 composed after it, goes to a visually hidden status, so a screen reader still
 hears it. A notice the reader must act on and an answer "*m*: *reason*" stay
 text in the row. Machine lists (Settings, Go to) keep their per-machine words.

@@ -7452,7 +7452,7 @@ export class PiWebApp extends LitElement {
    * of reach): an open still pending when it stalls (D8, `STALLED_AFTER_MS`), or the app row in a sync
    * state, which a read earns only after `TRANSIENT_GRACE_MS` unanswered (owner, 2026-10-19: the bar
    * replaces "Trying to reach" and "Trying to sync with"). Both waits are 10 s. A quicker open shows on
-   * the tapped item, where one is in view, and as "Loading this session…" in an empty chat. Once drawn
+   * the tapped item until the session's first page is read. Once drawn
    * for a stalled open the line stays at least `BANNER_MIN_VISIBLE_MS`, as the row does. The open's
    * announcement names its target in every phase and the sync state says its sentence; catching up on
    * what the page missed is silent, to the eye and to a screen reader.
