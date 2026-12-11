@@ -2,7 +2,7 @@ import { html, type TemplateResult } from "lit";
 import type { RetiredBy } from "../notice.js";
 import type { TransportClaim } from "../api/transportClaim.js";
 import type { ReadMiss } from "../sync/readPhase.js";
-import { reachWords, syncingWords, syncWords, type RowNames } from "../sync/rowWords.js";
+import { reachWords, syncWords, type RowNames } from "../sync/rowWords.js";
 
 /**
  * The shared error banner. Every state in the app row is momentary (owner,
@@ -16,10 +16,10 @@ import { reachWords, syncingWords, syncWords, type RowNames } from "../sync/rowW
  * the phone UI.
  */
 /**
- * What the app row shows. A sync state - "Trying to reach p…", "Trying to sync with m…",
- * "Syncing with m…" - is the top progress bar alone (owner, 2026-10-19: "no more Syncing and Trying
- * to sync, the loading bar is enough, like the one that sweeps across the top while a session
- * opens"); its sentence is kept for assistive technology only. Any other notice is text in the row.
+ * What the app row shows. A sync state - "Trying to reach p…", "Trying to sync with m…" - is the
+ * top progress bar alone (owner, 2026-10-19: "the loading bar is enough"); its sentence is kept for
+ * assistive technology only. Catching up on what the page missed is no sync state and shows nothing
+ * (owner, 2026-12-11). Any other notice is text in the row.
  */
 export type RowView =
   | { readonly kind: "bar"; readonly sentence: string }
@@ -108,12 +108,6 @@ export function unansweredRowView<K extends MissKind>(miss: MissOf<K>, nameOf: M
 export function infoRowView(text: string): RowView {
   return { kind: "info", text };
 }
-
-/** The app row while the page fetches what it knows it missed from a machine (owner, 2026-10-14). */
-export function syncingRowView(machineName: string): RowView {
-  return barView(syncingWords(machineName));
-}
-
 
 /**
  * How long a self-healing message stays before it withdraws itself.

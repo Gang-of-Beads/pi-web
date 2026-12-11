@@ -17,7 +17,7 @@ import { chosenListTiles } from "../listTiles";
 import { createPluginHostUi, type PluginDialogHost } from "../plugins/pluginHostUi";
 import { describeError, noticeAboutMachine, noticeForReader, noticeForSession, RetiredBy } from "../notice";
 import { clearPlaceholderFrame, isNavigateFrame, layerFrameState, notePlaceholderFrame, placeholderFrameOutstanding } from "../historyWrites";
-import { bannerHoldDecision, TRANSIENT_GRACE_MS } from "./bannerHold";
+import { BANNER_MIN_VISIBLE_MS, bannerHoldDecision, TRANSIENT_GRACE_MS } from "./bannerHold";
 import { routeMatchesUrl } from "../routeMatch";
 import { autoFocusesComposer } from "../appShell/appShellController";
 import { dismissKeyboardIfRaised, letGoOfTouchSelection, touchPrimaryPointer } from "../keyboardDismissal";
@@ -175,7 +175,7 @@ import { readPinnedProjectIds, togglePinnedProjectId, writePinnedProjectIds } fr
 import { markPinsHandedOver, pinsHandedOver } from "../pinHandover";
 import { observeTransportRecovery } from "../api/transportHealth";
 import { ackWatch } from "../api/ackWatch";
-import { appRowText, infoRowView, noticeExpiryMs, noticeRowView, syncingRowView, unansweredRowView, type RowView } from "./errorBanner";
+import { appRowText, infoRowView, noticeExpiryMs, noticeRowView, unansweredRowView, type RowView } from "./errorBanner";
 import type { RowNames } from "../sync/rowWords";
 import type { TransportClaim } from "../api/transportClaim";
 import { graceLeftMs, rowDecision, stillUnheard, type HeardClocks, type ShownUnanswered } from "../sync/connectionSummary";
@@ -797,6 +797,9 @@ export class PiWebApp extends LitElement {
   private lookingSince: number | undefined;
   private workspaceChangedWhileHidden: WorkspaceScope | undefined;
   private reconnectingRecheck: ReturnType<typeof setTimeout> | undefined;
+  /** When the line was first drawn for a stalled open, so an open that settles just after it never flashes the line. */
+  private stalledOpenShownAt: number | undefined;
+  private stalledOpenRecheck: ReturnType<typeof setTimeout> | undefined;
   private lastInteractionLivenessAt = 0;
   private lastReaderInputAt = 0;
   private readonly workspaceDeletionRunReads = new TrailingRefreshCoordinator<string>();
@@ -7166,7 +7169,7 @@ export class PiWebApp extends LitElement {
 
   /**
    * What the app row shows this render: the notice when one holds it, else the machine in use
-   * going unanswered past the grace period or catching up (both the top bar), held for the minimum
+   * going unanswered past the grace period (the top bar), held for the minimum
    * visible time after it recovers. One claim at a time (owner, 2026-09-30).
    */
   private renderAppRow(error: string, claim: TransportClaim | undefined): RowView | null {
@@ -7189,13 +7192,9 @@ export class PiWebApp extends LitElement {
     const unanswered = [...sources.map((source) => stillUnheard(source, heard)), ...outbox].reduce(earliestUnanswered, undefined);
     const now = Date.now();
     const shown = this.unansweredShown?.machineId === machineId ? this.unansweredShown.row : undefined;
-    const decision = rowDecision({ notice: noticeShown, unanswered, shown, behind: this.state.streamBehind, lookingSince: this.lookingSince, now });
+    const decision = rowDecision({ notice: noticeShown, unanswered, shown, lookingSince: this.lookingSince, now });
     if (this.reconnectingRecheck !== undefined) globalThis.clearTimeout(this.reconnectingRecheck);
     this.reconnectingRecheck = decision.recheckInMs === undefined ? undefined : globalThis.setTimeout(() => { this.reconnectingRecheck = undefined; this.requestUpdate(); }, decision.recheckInMs);
-    if (decision.claim.kind === "syncing") {
-      this.unansweredShown = undefined;
-      return syncingRowView(this.machineName(decision.claim.machineId));
-    }
     if (decision.claim.kind !== "unanswered") {
       this.unansweredShown = undefined;
       return null;
@@ -7448,21 +7447,42 @@ export class PiWebApp extends LitElement {
   }
 
   /**
-   * The line at the top edge, visible whatever scrolled away, drawn once for either reason: the
-   * chrome's half of a pending open (D8), or the app row in a sync state (owner, 2026-10-19: the bar
-   * replaces "Trying to reach", "Trying to sync with" and "Syncing with"). Each reason keeps its own
-   * spoken announcement: the open names its target in every phase, and the sync state says its sentence.
+   * The line at the top edge, visible whatever scrolled away. It means the machine is not answering
+   * (owner, 2026-12-11: no bar while a session opens or syncs, only once the server is confirmed out
+   * of reach): an open still pending when it stalls (D8, `STALLED_AFTER_MS`), or the app row in a sync
+   * state, which a read earns only after `TRANSIENT_GRACE_MS` unanswered (owner, 2026-10-19: the bar
+   * replaces "Trying to reach" and "Trying to sync with"). Both waits are 10 s. A quicker open shows on
+   * the tapped item until the session's first page is read. Once drawn
+   * for a stalled open the line stays at least `BANNER_MIN_VISIBLE_MS`, as the row does. The open's
+   * announcement names its target in every phase and the sync state says its sentence; catching up on
+   * what the page missed is silent, to the eye and to a screen reader.
    */
   private renderNavigationProgress() {
     const pending = this.navigation.view();
     const row = this.appRowView;
     const syncSentence = row?.kind === "bar" ? row.sentence : "";
-    const navigating = pending !== undefined && pending.phase !== "failed";
+    const navigating = this.stalledOpenDrawn(pending?.phase === "stalled", Date.now());
     return html`
       ${navigating || syncSentence !== "" ? html`<div class="navigation-progress" aria-hidden="true"></div>` : nothing}
       <div class="navigation-announcer" role="status" aria-live="polite" data-live-behind-modal>${pending === undefined ? "" : openingAnnouncement(pending)}</div>
       <div class="sync-announcer" role="status" aria-live="polite" data-live-behind-modal>${syncSentence}</div>
     `;
+  }
+
+  /** Whether the line is drawn for a stalled open: while it stalls, and for the rest of its minimum time after. */
+  private stalledOpenDrawn(stalled: boolean, now: number): boolean {
+    if (stalled) {
+      this.stalledOpenShownAt ??= now;
+      return true;
+    }
+    const holdLeft = this.stalledOpenShownAt === undefined ? 0 : BANNER_MIN_VISIBLE_MS - (now - this.stalledOpenShownAt);
+    if (holdLeft <= 0) {
+      this.stalledOpenShownAt = undefined;
+      return false;
+    }
+    if (this.stalledOpenRecheck !== undefined) globalThis.clearTimeout(this.stalledOpenRecheck);
+    this.stalledOpenRecheck = globalThis.setTimeout(() => { this.stalledOpenRecheck = undefined; this.requestUpdate(); }, holdLeft);
+    return true;
   }
 
   override render() {

@@ -60,8 +60,6 @@ export interface AppState {
   outboxUnanswered: readonly { readonly machineId: string; readonly since: number; readonly miss: ReadMiss }[];
   /** Notes about single messages, shown under them (messageNotes.ts). */
   messageNotes: readonly MessageNote[];
-  /** The machine the open session's stream is known to be behind, since when: a frame number skipped, or a read again after "resync". */
-  streamBehind: { readonly machineId: string; readonly since: number } | undefined;
   /**
    * The browser's record of every command it issued: the receipt a slash
    * command's invisible route never produced. Rows carry the session key they
@@ -264,7 +262,6 @@ export function initialAppState(): AppState {
     isOpeningSession: false,
     sendingPrompts: {},
     outboxUnanswered: [],
-    streamBehind: undefined,
     messageNotes: [],
     commandLedger: [],
     startingSessionCount: 0,

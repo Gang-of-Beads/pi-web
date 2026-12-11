@@ -21,7 +21,7 @@ Anything that does not exist today is marked **new**. Where the inventories lack
 
 **Presentation (binding, owner 2026-09-30).** The one app-level row (`components/errorBanner.ts`, rendered by `PiWebApp.renderErrorBanner`, `PiWebApp.ts:4186`, `:4394`) shows one claim at a time: reconnecting for the machine in use, a definite failure, or a server's error reason. Syncing is never visible. The one exception is the first read of a transcript with nothing known, which shows "Loading this session…" (§1.7). There is no per-panel marker, no "Try now" and no skeleton. Known same-key data stays live and actionable. A panel with nothing known shows no empty-state text until a read has answered. Opening a session fails only for *deleted* or *archived*, and each is shown as itself.
 
-**Intent acknowledgement is not sync state** (owner, Q2). The row spinner, "Opening…" after 1 s and the D8 progress line stay: they answer "did my tap register". "Still opening…" (`navigationIntent.ts:130-135`) and "Loading projects…" / "Loading workspaces…" (`PiWebApp.ts:3117-3137`) are deleted; after the grace period the app row speaks.
+**Intent acknowledgement is not sync state** (owner, Q2). The row spinner and "Opening…" after 1 s stay: they answer "did my tap register". The D8 progress line no longer does: since 2026-12-11 (owner) it draws only once an open has stalled (10 s), meaning the server is not answering. "Still opening…" (`navigationIntent.ts:130-135`) and "Loading projects…" / "Loading workspaces…" (`PiWebApp.ts:3117-3137`) are deleted; after the grace period the app row speaks.
 
 ---
 
@@ -697,7 +697,7 @@ Status (2026-10-14): **P1** built (slices 1–6). **P2** built (slices a–c). *
 ## 7. Owner decisions (2026-09-30)
 
 - **Q1, the row**: one claim at a time; a definite failure is not reconnecting (§2.3).
-- **Q2, tap acknowledgement**: the spinner, "Opening…" and the progress line stay; "Still opening…" and the Loading titles go (header, §1.18).
+- **Q2, tap acknowledgement**: the spinner and "Opening…" stay (the progress line only after 10 s since 2026-12-11); "Still opening…" and the Loading titles go (header, §1.18).
 - **Q3, the first transcript read**: "Loading this session…" (§1.7).
 - **Q4, an unanswered source**: only the machine in use shows in the row; other machines and single sources retry silently (§1.5, §2.3).
 - **Q5, other actions**: fire now, pending, never replayed; an unknown outcome is said (§1.11).

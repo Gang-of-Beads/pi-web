@@ -25,7 +25,7 @@ import type { Unanswered } from "./scopedResource";
  * was true for every healthy read in flight, and waiving the grace for it let
  * the row stay up while the server answered everything (review 2026-10-07).
  */
-export type RowClaim = { readonly kind: "none" } | { readonly kind: "notice" } | { readonly kind: "unanswered"; readonly miss: ReadMiss } | { readonly kind: "syncing"; readonly machineId: string };
+export type RowClaim = { readonly kind: "none" } | { readonly kind: "notice" } | { readonly kind: "unanswered"; readonly miss: ReadMiss };
 
 export interface RowDecision {
   readonly claim: RowClaim;
@@ -46,21 +46,12 @@ export interface RowInput {
   readonly unanswered: Unanswered | undefined;
   /** The unanswered row, if it is showing. */
   readonly shown: ShownUnanswered | undefined;
-  /**
-   * The machine the page knows it is behind, and since when: it is fetching what it missed (owner,
-   * 2026-10-14: Syncing is a known gap being filled, not a list drawn from memory). The quietest
-   * claim, and only once the fetch has taken `SYNCING_AFTER_MS` (catching up for more than a second).
-   */
-  readonly behind: { readonly machineId: string; readonly since: number } | undefined;
   /** When the page last came into view; undefined while it is hidden (`graceLeftMs`). */
   readonly lookingSince: number | undefined;
   readonly now: number;
 }
 
 const NONE: RowClaim = { kind: "none" };
-
-/** How long a fetch of what the page missed runs before the row says Syncing; most land in well under it. */
-export const SYNCING_AFTER_MS = 1000;
 
 /**
  * How much of the grace a claim that began at `since` has left; zero or less means it has earned
@@ -80,9 +71,11 @@ function inViewLeftMs(waitMs: number, since: number, lookingSince: number, now: 
 }
 
 /**
- * A hidden page shows no row: it earns no unanswered row, keeps no held one, and claims no
- * Syncing; a notice still wins. No recheck is scheduled while hidden; the caller decides again on
- * visibilitychange, and a return never inherits a row because the grace starts again in view.
+ * A hidden page shows no row: it earns no unanswered row and keeps no held one; a notice still
+ * wins. No recheck is scheduled while hidden; the caller decides again on visibilitychange, and a
+ * return never inherits a row because the grace starts again in view. Catching up on what the
+ * page missed shows nothing: the bar is for a machine that stopped answering, not for a read in
+ * progress (owner, 2026-12-11, replacing the 2026-10-14 Syncing bar).
  */
 export function rowDecision(input: RowInput): RowDecision {
   if (input.notice) return { claim: { kind: "notice" } };
@@ -92,10 +85,7 @@ export function rowDecision(input: RowInput): RowDecision {
   if (unanswered !== undefined && graceLeft !== undefined && earnsRow(unanswered, graceLeft, shown)) return { claim: { kind: "unanswered", miss: unanswered.miss } };
   const holdLeft = shown === undefined ? 0 : BANNER_MIN_VISIBLE_MS - (now - shown.at);
   if (shown !== undefined && holdLeft > 0) return { claim: { kind: "unanswered", miss: shown.miss }, recheckInMs: Math.min(holdLeft, graceLeft ?? holdLeft) };
-  const behindLeft = input.behind === undefined ? undefined : inViewLeftMs(SYNCING_AFTER_MS, input.behind.since, lookingSince, now);
-  const claim: RowClaim = input.behind !== undefined && behindLeft !== undefined && behindLeft <= 0 ? { kind: "syncing", machineId: input.behind.machineId } : NONE;
-  const recheck = [graceLeft, behindLeft].filter((left): left is number => left !== undefined && left > 0);
-  return recheck.length === 0 ? { claim } : { claim, recheckInMs: Math.min(...recheck) };
+  return graceLeft === undefined ? { claim: NONE } : { claim: NONE, recheckInMs: graceLeft };
 }
 
 /** When the page last heard from what a miss is about: its own server, or the machine on screen. */

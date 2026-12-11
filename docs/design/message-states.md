@@ -572,26 +572,28 @@ named by a fact rather than guessed.
   unanswered for *n* while nothing at all came from *m* since it was sent (a
   slow read on a live link is not an outage). When the page cannot reach the
   machine that serves it at all, the row says "Trying to reach *p*…".
-- **Syncing with *m*** - the page knows it is behind *m* and is fetching what it
+- **Catching up** - the page knows it is behind *m* and is fetching what it
   missed: a frame number skipped, a probe or an answer reported a head beyond
   what was applied, or *m* restarted (another epoch) and the view is read
-  again. It shows once the fetch has taken more than 1 s (owner: catching up for
-  more than one second).
+  again. It shows nothing (owner, 2026-12-11: the bar is for a server that is
+  confirmed out of reach, not for a read in progress; until then "Syncing with
+  *m*" showed after 1 s).
 - **Normal** - everything else, including a list drawn from what this browser
   remembered: not knowing is not being behind, and the first read after the page
   opens is a probe, bounded by *n* like any other.
 - **Every machine counts**, the one on screen and any the page sends to in the
   background, and the row names each one it is about (owner: always show the machine's
   name).
-  Precedence: a notice the reader must act on, then Trying, then Syncing.
+  Precedence: a notice the reader must act on, then Trying.
 - **An answer is never an outage.** A machine that answered with an error has
   stated a fact, which shows as "*m*: *reason*".
 
 **How the two states show** (owner, 2026-10-19: the loading bar is enough).
-"Trying to reach *p*…", "Trying to sync with *m*…" and "Syncing with *m*…" draw
-no words on the app row. The row stays empty and the top progress bar sweeps:
-the same 2 px line that crosses the top while a session opens, drawn once when
-both are true, above any dialog. The sentence, with any evidence the page
+"Trying to reach *p*…" and "Trying to sync with *m*…" draw no words on the app
+row. The row stays empty and the top progress bar sweeps: the same 2 px line
+that crosses the top when a session's open has stalled (D8, 10 s), drawn once
+when both are true, above any dialog. A quick or slow open draws no bar: the
+tapped item answers until the session's first page is read (owner, 2026-12-11). The sentence, with any evidence the page
 composed after it, goes to a visually hidden status, so a screen reader still
 hears it. A notice the reader must act on and an answer "*m*: *reason*" stay
 text in the row. Machine lists (Settings, Go to) keep their per-machine words.
@@ -599,7 +601,7 @@ text in the row. Machine lists (Settings, Go to) keep their per-machine words.
 **The probe.** When nothing has come from *m* on its stream for *x* (the quiet
 window, a setting per device, 15 s by default, distinct from *n*), the page asks
 *m* for everything after the last frame it applied. The answer is empty (in
-step), the missed frames (applied in order), or "read again" (Syncing). The
+step), the missed frames (applied in order), or "read again" (catching up). The
 machine sends a quiet stream a heartbeat carrying its head every 0.6 *x*, so a
 healthy idle link never needs a probe. Only frames on the stream restart *x*:
 an HTTP answer does not, because a stream can die while requests still work.
