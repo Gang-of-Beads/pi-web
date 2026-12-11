@@ -116,7 +116,7 @@ background's alike:
   while that machine is selected, plus a page older than its own server (which reads as reload, on
   any machine). With another machine selected its state is on its Updates page, and this server's
   waits for the reader to come back: the strip's Restart restarts this server, so it never speaks for
-  another. Never a state that is only news. Closable per state and version: the dismissal is the
+  another. Never a state that is only news, nor an update Auto installs by itself while it runs. Closable per state and version: the dismissal is the
   drawn strip's. While a run is under way the page reads the status again every ten seconds, so its
   end shows at once. The page reloads itself once per server version per tab.
 - Pop-up: `available`, and `manual` with the command to run on the machine and Copy, unless PI WEB's

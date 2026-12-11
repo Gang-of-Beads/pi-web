@@ -1,4 +1,4 @@
-import type { PiWebUpdateState } from "../../shared/pluginApiTypes";
+import type { PiWebUpdateRun, PiWebUpdateState } from "../../shared/pluginApiTypes";
 import { daemonRestartEnding, pluginsWait } from "../../shared/serviceRestart";
 
 /**
@@ -58,11 +58,15 @@ export function stripChoice(pageStale: "reload" | "restart" | "none", state: PiW
  * why. An update under way, a failed one and a web restart are said first, one strip at a time; the
  * daemon's strip comes back once they are settled, since none of them restarts the daemon.
  */
+/** An update Auto installs by itself says nothing while it runs (owner, 2026-12-11); one the reader started says it is under way. */
+const UPDATING_STRIP: Readonly<Record<PiWebUpdateRun["by"], boolean>> = { reader: true, background: false };
+
 export function updateStrip(state: PiWebUpdateState | undefined, waiting: readonly string[] = []): UpdateStrip {
   const daemonNeeded: UpdateStrip = waiting.length > 0 ? "restart-daemon" : "none";
   if (state === undefined) return daemonNeeded;
   switch (state.kind) {
     case "updating":
+      return UPDATING_STRIP[state.by] ? "updating" : daemonNeeded;
     case "failed":
     case "restart-web":
       return state.kind;
