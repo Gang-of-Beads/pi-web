@@ -2778,9 +2778,20 @@ export class SessionController {
    * about the session the reader has open is not a notice: the session becomes a named target
    * and the machine-wide locate decides what the reader sees (`sessionFailureRoute`). Session
    * ids are UUIDv7, so the id alone names the session across machines.
+   *
+   * A new session nothing was sent to yet exists only in its daemon's memory, so a daemon restart
+   * forgets it. The open path makes it again (`recreateCachedNewSession`); every other read used
+   * to send it to the locate, which found nothing and left the page with no session while the
+   * reader was typing (owner, 2026-12-11, on a machine whose daemon another process restarted).
+   * Any read that hears the open new session is gone now makes it again in place, draft kept.
    */
   private failedFor(session: { readonly id: string }, error: unknown): void {
     const state = this.getState();
+    const open = state.selectedSession;
+    if (open?.id === session.id && (isCachedNewSessionInfo(open) || open.persisted === false) && isSessionNotFoundError(error)) {
+      this.recreateCachedNewSession(open, { updateUrl: false });
+      return;
+    }
     const route = sessionFailureRoute(error, session.id, state.selectedSession?.id, state.sessionTarget?.sessionId);
     if (route === "notice") this.setState(errorNoticePatch(error));
     if (route === "locate") this.goneLocate = this.locateAnsweredGone(session.id, error);
