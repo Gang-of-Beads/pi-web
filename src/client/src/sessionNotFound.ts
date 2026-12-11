@@ -62,6 +62,11 @@ export function isSessionNotFoundError(error: unknown): boolean {
 /**
  * Where a failed read or change of one session goes (P2 slice b part 2; state-diagram D8).
  *
+ * - `remake`: the code about the open session this page created and still holds unwritten and
+ *   empty, whose daemon restarted and forgot it — the page makes it again in place, draft kept
+ *   (owner, 2026-12-11).
+ * - `already-answered`: the code about the session this page just made again; a read that was
+ *   on its way says nothing new.
  * - `locate`: the daemon's code about the session the reader has open. The page does not
  *   report a failure: the session becomes a named target, and the machine-wide locate says
  *   whether it is gone, archived or recorded elsewhere (owner, 2026-10-01: report that it
@@ -70,10 +75,11 @@ export function isSessionNotFoundError(error: unknown): boolean {
  *   that was on its way. It says nothing new.
  * - `notice`: anything else, including the code about a row the reader does not have open.
  */
-export type SessionFailureRoute = "locate" | "already-located" | "notice";
+export type SessionFailureRoute = "locate" | "remake" | "already-answered" | "already-located" | "notice";
 
-export function sessionFailureRoute(error: unknown, sessionId: string, openSessionId: string | undefined, targetSessionId: string | undefined): SessionFailureRoute {
+export function sessionFailureRoute(error: unknown, sessionId: string, openSessionId: string | undefined, targetSessionId: string | undefined, remadeSessionId: string | undefined, forgottenOpen: boolean): SessionFailureRoute {
   if (!isSessionNotFoundError(error)) return "notice";
-  if (sessionId === openSessionId) return "locate";
+  if (sessionId === remadeSessionId) return "already-answered";
+  if (sessionId === openSessionId) return forgottenOpen ? "remake" : "locate";
   return sessionId === targetSessionId ? "already-located" : "notice";
 }
