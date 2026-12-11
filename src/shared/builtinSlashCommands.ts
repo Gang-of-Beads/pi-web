@@ -2,7 +2,7 @@
  * pi's built-in slash commands and how PI WEB handles each one.
  *
  * The SDK keeps its list in `BUILTIN_SLASH_COMMANDS` (pi-coding-agent `dist/core/slash-commands.js`) and does not
- * export it, so PI WEB keeps this copy of pi 1.6.0's 24 menu commands, with pi's descriptions and argument
+ * export it, so PI WEB keeps this copy of pi's 24 menu commands (checked against 1.9.1), with pi's descriptions and argument
  * hints, plus the three hidden commands pi's terminal matches, whose descriptions PI WEB wrote. Compare
  * it with that file on every SDK upgrade: a command pi adds must get a row here, and the Record makes a row without a
  * handling a type error.
