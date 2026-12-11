@@ -109,7 +109,6 @@ export function infoRowView(text: string): RowView {
   return { kind: "info", text };
 }
 
-
 /**
  * How long a self-healing message stays before it withdraws itself.
  *
