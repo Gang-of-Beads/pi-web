@@ -397,6 +397,8 @@ export class SessionController {
   private seamLocating: string | undefined;
   /** A session the resolver opened after that locate, until its open answers with anything but the code. */
   private locatedAfterGone: string | undefined;
+  /** The id of the unsent new session last made again after its daemon forgot it: a later not-found for it is already answered. */
+  private remadeSessionId: string | undefined;
   /** The latest machine-wide locate a session-not-found answer started (`locateAnsweredGone`). */
   private goneLocate: Promise<void> | undefined;
   private readonly transcripts: ChatTranscriptStore;
@@ -2783,12 +2785,16 @@ export class SessionController {
    * forgets it. The open path makes it again (`recreateCachedNewSession`); every other read used
    * to send it to the locate, which found nothing and left the page with no session while the
    * reader was typing (owner, 2026-12-11, on a machine whose daemon another process restarted).
-   * Any read that hears the open new session is gone now makes it again in place, draft kept.
+   * Any read that hears the open new session is gone now makes it again in place, draft kept. A
+   * create still under way (the browser's pending row) is not such a session: its not-found answers
+   * a token, not a forgotten session. Reads that fail together are answered by the first.
    */
   private failedFor(session: { readonly id: string }, error: unknown): void {
     const state = this.getState();
     const open = state.selectedSession;
-    if (open?.id === session.id && (isCachedNewSessionInfo(open) || open.persisted === false) && isSessionNotFoundError(error)) {
+    if (isSessionNotFoundError(error) && session.id === this.remadeSessionId) return;
+    if (open?.id === session.id && !isClientPendingStartSessionInfo(open) && (isCachedNewSessionInfo(open) || open.persisted === false) && isSessionNotFoundError(error)) {
+      this.remadeSessionId = open.id;
       this.recreateCachedNewSession(open, { updateUrl: false });
       return;
     }
@@ -3381,6 +3387,7 @@ export class SessionController {
     this.pendingSessionStarts.set(pending.tempId, pending);
     this.moveComposerState(machineId, session.id, pending.tempId);
     forgetCachedNewSession(session.id, machineId);
+    this.setState({ sendingPrompts: moveRecordKey(this.getState().sendingPrompts, session.id, pending.tempId) });
     const sessions = [pending.session, ...state.sessions.filter((candidate) => candidate.id !== session.id)];
     this.selectClientPendingStartSession(pending.session, { updateUrl: false, sessions });
     this.updateUrl(options?.updateUrl === false ? { replace: true } : undefined);
