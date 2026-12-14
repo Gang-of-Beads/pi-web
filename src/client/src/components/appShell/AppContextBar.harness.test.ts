@@ -44,13 +44,14 @@ describe("the resident row hands off to standard navigation", () => {
     expect(toggles).toHaveLength(1);
   });
 
-  it("opens standard navigation from the session name", async () => {
+  it("renames from the session name in the wide layout", async () => {
+    const renames: SessionInfo[] = [];
     const switches: boolean[] = [];
-    const bar = await mount({ session: session({ name: "Ship the release" }), onOpenNavigation: () => { switches.push(true); } });
+    const bar = await mount({ session: session({ name: "Ship the release" }), onRenameRequest: (target) => { renames.push(target); }, onOpenNavigation: () => { switches.push(true); } });
 
     required(bar.renderRoot, ".session-title").click();
-
-    expect(switches).toHaveLength(1);
+    expect(switches).toHaveLength(0);
+    expect(renames).toHaveLength(1);
   });
 
   it("offers the empty honestly when no session is selected", async () => {
@@ -81,7 +82,7 @@ describe("the resident row hands off to standard navigation", () => {
   });
 
   it("names navigation and menu controls for the surfaces they open", async () => {
-    const bar = await mount({ onOpenNavigation: () => undefined, onOpenGoTo: () => undefined, toggleTarget: "menu", navigationTarget: "page", navigationOpensDialog: true });
+    const bar = await mount({ onOpenNavigation: () => undefined, onOpenGoTo: () => undefined, onRenameRequest: () => undefined, toggleTarget: "menu", navigationTarget: "page", navigationOpensDialog: true });
     const navigation = required(bar.renderRoot, ".panel-toggle.go-to");
     const menu = required(bar.renderRoot, ".panel-toggle:not(.go-to)");
 
@@ -101,8 +102,8 @@ describe("the resident row hands off to standard navigation", () => {
     bar.toggleTarget = "panel";
     await bar.updateComplete;
     expect(navigation.getAttribute("aria-label")).toBe("Close navigation panel");
-    expect(required(bar.renderRoot, ".session-title").getAttribute("aria-haspopup")).toBeNull();
-    expect(required(bar.renderRoot, ".session-title").getAttribute("aria-expanded")).toBe("true");
+    expect(required(bar.renderRoot, ".session-title").getAttribute("aria-haspopup")).toBe("dialog");
+    expect(required(bar.renderRoot, ".session-title").getAttribute("aria-expanded")).toBeNull();
     expect(menu.getAttribute("aria-label")).toBe("Close panel");
 
     bar.panelOpen = false;

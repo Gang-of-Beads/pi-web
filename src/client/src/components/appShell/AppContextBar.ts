@@ -6,7 +6,7 @@ import { sessionLabel } from "../../sessionLabels";
 import { renderBackIcon, renderGridIcon, renderMenuIcon } from "../uiIcons";
 import { LongPressTracker } from "../../longPress";
 
-/** The resident row opens navigation and names the session; state belongs in the dock and footer. */
+/** The resident row opens navigation and names the session, which a click renames in the wide layout; state belongs in the dock and footer. */
 @customElement("app-context-bar")
 export class AppContextBar extends LitElement {
   @property({ attribute: false }) session?: SessionInfo;
@@ -20,8 +20,9 @@ export class AppContextBar extends LitElement {
    *  phone reaches from this bar. The icon is a menu glyph either way, so the
    *  words have to say which surface answers it. */
   @property({ type: String }) toggleTarget: "panel" | "menu" = "panel";
-  /** What the grid key and the session title open: a panel that stays beside the
-   *  session, or a page that takes the screen. Both are navigation; only the words differ. */
+  /** What the grid key opens: a panel that stays beside the session, or a page that
+   *  takes the screen. Over the panel the session title renames instead of navigating
+   *  (titleClickRenames), and still navigates when the shell offers no rename. */
   @property({ type: String }) navigationTarget: "panel" | "page" = "panel";
   /** A phone with a chat opens navigation over it; a sessionless page changes the main view. */
   @property({ type: Boolean }) navigationOpensDialog = false;
@@ -42,7 +43,7 @@ export class AppContextBar extends LitElement {
   @property({ attribute: false }) onOpenNavigation?: () => void;
   /** Opens the Go to sheet; absent on layouts where the navigation panel lists the views itself. */
   @property({ attribute: false }) onOpenGoTo?: () => void;
-  /** Holding the session name asks to rename it; absent where the shell offers no rename. */
+  /** Clicking the session name (wide layout) or holding it (phone) asks to rename it; absent where the session cannot be renamed. */
   @property({ attribute: false }) onRenameRequest?: (session: SessionInfo) => void;
   private readonly titleHold = new LongPressTracker({
     onLongPress: () => { if (this.session !== undefined) this.onRenameRequest?.(this.session); },
@@ -82,6 +83,7 @@ export class AppContextBar extends LitElement {
               aria-label=${`Session: ${sessionLabel(this.session)}. Rename.`}
               aria-haspopup="dialog"
               @click=${() => { if (this.session !== undefined) this.onRenameRequest?.(this.session); }}
+              @contextmenu=${(event: Event) => { event.preventDefault(); }}
             ><span class="session-title-text">${this.titleText(this.session)}</span></button>`
           : this.onOpenNavigation === undefined
           ? html`<span

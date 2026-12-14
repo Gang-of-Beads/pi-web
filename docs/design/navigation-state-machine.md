@@ -31,7 +31,7 @@ stateDiagram-v2
     Navigate --> Navigate: tap a level on the path (path widens)
     Navigate --> Chat: + New session
 
-    Chat --> Navigate: session title or grid key ⊞ (phone, over the session) / panel (desktop)
+    Chat --> Navigate: grid key ⊞, or the session title on a phone (over the session) / panel (desktop)
     Chat --> Tool: Go to ≡ picks a tool
     Tool --> Chat: Go to ≡ closes the page (phone, medium) / the column's ✕ folds it (wide; Go to reopens it on that page)
     Tool --> GoTo: Back ‹ returns to the Go to list
@@ -42,8 +42,11 @@ stateDiagram-v2
 
 Rules that make the place layer closed:
 
-1. The session title opens standard Navigate, as the grid entry does: the resident panel on desktop,
-   the navigation layer over a phone's chat, or the navigation main view when no chat is open.
+1. On a phone the session title opens standard Navigate, as the grid entry does: the navigation layer
+   over the chat, or the navigation main view when no chat is open; holding it renames the session. In
+   the wide layout a click on the title renames the session (owner, 2026-12-14), and the grid key opens
+   the resident panel. A session that cannot be renamed (archived, or still being created) keeps the
+   title opening Navigate.
    Navigate is reachable from every place through the grid key in
    the window's top-left corner on every layout (owner, 2026-10-16), which on
    desktop opens and folds the navigation panel. Go to holds the top-right
@@ -141,7 +144,7 @@ stateDiagram-v2
 
 The built-in context sheet has no default entry. Its workspace selection/management UI, `workspaceLabels` display, per-worktree Trusted toggle, details and actions are retired rather than moved into another Navigate layer, so the path narrows machine → project: a folder other than a project's own is reached through its sessions, keyboard session search, or by adding it as a project. Physical directories, Git worktree links, session files and saved trust decisions are not deleted. Generic provider/page APIs and existing session-location and folder-rename safety remain; plugins can supply their own workspace-management page.
 
-The standard navigation overlay uses `ModalSurface` for dialog semantics, focus containment/restoration and Escape. A sessionless phone navigation view and the desktop resident panel remain non-modal. Desktop title activation expands the existing panel instead of introducing a separate full-window title picker.
+The standard navigation overlay uses `ModalSurface` for dialog semantics, focus containment/restoration and Escape. A sessionless phone navigation view and the desktop resident panel remain non-modal. Desktop title activation opens the rename dialog; the grid key, not the title, expands the panel.
 
 ## What a change to navigation must prove
 
