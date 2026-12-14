@@ -50,6 +50,14 @@ export class AppContextBar extends LitElement {
     clearTimer: (handle) => { window.clearTimeout(handle); },
   });
 
+  /**
+   * In the wide layout the navigation panel sits beside the bar, so a click on the session name
+   * renames it (owner, 2026-12-14); on a phone a tap opens navigation and a hold renames.
+   */
+  private titleClickRenames(): boolean {
+    return this.navigationTarget === "panel" && this.onRenameRequest !== undefined;
+  }
+
   override render() {
     const toggleLabel = this.toggleTarget === "menu" ? (this.goToCloses ? "Close this page" : "Go to a view") : this.panelOpen ? "Close panel" : "Open panel";
     return html`
@@ -66,6 +74,15 @@ export class AppContextBar extends LitElement {
               aria-expanded=${this.navigationTarget === "panel" ? String(this.panelOpen) : nothing}
               @click=${() => { this.onOpenNavigation?.(); }}
             ><span class="session-title-text">${this.activeSurface === "" ? "Sessions" : this.activeSurface}</span></button>`
+          : this.titleClickRenames()
+          ? html`<button
+              type="button"
+              class="session-title"
+              title=${this.session.path}
+              aria-label=${`Session: ${sessionLabel(this.session)}. Rename.`}
+              aria-haspopup="dialog"
+              @click=${() => { if (this.session !== undefined) this.onRenameRequest?.(this.session); }}
+            ><span class="session-title-text">${this.titleText(this.session)}</span></button>`
           : this.onOpenNavigation === undefined
           ? html`<span
               class="session-title static"

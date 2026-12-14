@@ -15,6 +15,7 @@ async function mount(): Promise<{ bar: AppContextBar; renames: SessionInfo[]; sw
   const switches: number[] = [];
   const bar = new AppContextBar();
   bar.session = session;
+  bar.navigationTarget = "page";
   bar.onRenameRequest = (target) => { renames.push(target); };
   bar.onOpenNavigation = () => { switches.push(1); };
   document.body.append(bar);
