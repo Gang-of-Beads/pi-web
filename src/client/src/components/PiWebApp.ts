@@ -7322,6 +7322,11 @@ export class PiWebApp extends LitElement {
     return this.heldErrorBanner;
   }
 
+  /** The daemon refuses `/name` on an archived session, and a session still being created has no id it knows yet; the list offers neither a Rename either. */
+  private barRenames(session: SessionInfo | undefined): boolean {
+    return session !== undefined && session.archived !== true && !isPendingStartSessionInfo(session);
+  }
+
   private renderContextBar() {
     const goTo = this.goToActionNow();
     return html`
@@ -7330,7 +7335,7 @@ export class PiWebApp extends LitElement {
         .activeSurface=${this.columnGoTo() ? "" : this.activeSurfaceLabel()}
         .startsIn=${this.startsIn()?.project ?? ""}
         .onOpenGoTo=${() => { this.openGoTo(); }}
-        .onRenameRequest=${(session: SessionInfo) => { this.renameFromBar = { session, machineId: selectedMachineId(this.state) }; }}
+        .onRenameRequest=${this.barRenames(this.state.selectedSession) ? (session: SessionInfo) => { this.renameFromBar = { session, machineId: selectedMachineId(this.state) }; } : undefined}
         ?panelOpen=${this.shellPanelOpen()}
         .toggleTarget=${"menu"}
         .navigationTarget=${this.appShell.isMobileNavigationLayout ? "page" : "panel"}
