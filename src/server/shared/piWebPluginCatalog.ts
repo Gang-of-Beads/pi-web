@@ -547,10 +547,30 @@ interface PackageHashState {
   entries: number;
   byteLength: number;
   capture?: PackageArtifactCapture;
+  /** Hash each file's size, times and inode instead of reading it: the fingerprint that says whether the package changed. */
+  statOnly?: true;
 }
 
+/** The last content revision of each package, with the fingerprint of the tree it was read from. */
+const packageRevisions = new Map<string, { fingerprint: string; revision: string }>();
+
+/**
+ * A package's content revision, read again only when its tree changed (perf, 2026-12-15): every
+ * manifest, plugin list and restart check used to read and hash every file of every plugin package,
+ * about half a second of CPU per request on a loaded machine, each read also scanned by an
+ * antivirus. Walking the tree with stat (names, sizes, modification and change times, inodes) says
+ * whether anything changed without opening a file; the revision itself is the same content hash as
+ * before, so the browser's module URLs and the web/daemon comparison see the same values. An npm
+ * install writes new inodes and change times even where it keeps sizes and fixed modification times.
+ */
 export async function computePiWebPluginPackageRevision(packageRoot: string): Promise<string> {
-  return (await scanPiWebPluginPackage(packageRoot)).revision;
+  const canonicalRoot = await realpath(packageRoot);
+  const fingerprint = (await scanPiWebPluginPackage(canonicalRoot, undefined, true)).revision;
+  const known = packageRevisions.get(canonicalRoot);
+  if (known?.fingerprint === fingerprint) return known.revision;
+  const { revision } = await scanPiWebPluginPackage(canonicalRoot);
+  packageRevisions.set(canonicalRoot, { fingerprint, revision });
+  return revision;
 }
 
 export async function readPiWebPluginPackageArtifact(
@@ -565,10 +585,11 @@ export async function readPiWebPluginPackageArtifact(
 async function scanPiWebPluginPackage(
   packageRoot: string,
   capture?: PackageArtifactCapture,
+  statOnly?: true,
 ): Promise<{ revision: string; byteLength: number }> {
   const canonicalRoot = await realpath(packageRoot);
   const hash = createHash("sha256");
-  const state: PackageHashState = { entries: 0, byteLength: 0, ...(capture === undefined ? {} : { capture }) };
+  const state: PackageHashState = { entries: 0, byteLength: 0, ...(capture === undefined ? {} : { capture }), ...(statOnly === undefined ? {} : { statOnly }) };
   await hashPackageDirectory(hash, canonicalRoot, canonicalRoot, "", new Set<string>(), state);
   return { revision: `sha256:${hash.digest("hex")}`, byteLength: state.byteLength };
 }
@@ -613,6 +634,12 @@ async function hashPackageDirectory(
         continue;
       }
       const remainingBytes = PI_WEB_PLUGIN_ARTIFACT_MAX_BYTES - state.byteLength;
+      if (state.statOnly === true) {
+        state.byteLength += candidateStat.size;
+        if (candidateStat.size > remainingBytes) throw new Error(`PI WEB plugin package exceeds the ${String(PI_WEB_PLUGIN_ARTIFACT_MAX_BYTES)} byte artifact limit`);
+        updatePackageHash(hash, "file", logicalPath, relative(packageRoot, canonicalPath), `${String(candidateStat.size)}:${String(candidateStat.mtimeMs)}:${String(candidateStat.ctimeMs)}:${String(candidateStat.ino)}`);
+        continue;
+      }
       const content = await readBoundedPackageFile(candidate, remainingBytes);
       state.byteLength += content.byteLength;
       if (state.capture !== undefined
