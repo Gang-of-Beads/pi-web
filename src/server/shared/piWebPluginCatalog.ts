@@ -547,9 +547,19 @@ interface PackageHashState {
   entries: number;
   byteLength: number;
   capture?: PackageArtifactCapture;
-  /** Hash each file's size, times and inode instead of reading it: the fingerprint that says whether the package changed. */
+  /** Hash each file's size, times, device and inode instead of reading it: the fingerprint that says whether the package changed. */
   statOnly?: true;
+  /** The newest modification or change time a stat-only walk met. */
+  newestMs: number;
 }
+
+/**
+ * How recent a file's time may be for a fingerprint to be trusted, as git's racy-clean rule: a
+ * rewrite of the same size within one timestamp tick (2 s on FAT and exFAT) keeps every time a
+ * fingerprint can see, so a package touched that recently is hashed again on every read until the
+ * window has passed.
+ */
+const RACY_WINDOW_MS = 3_000;
 
 /** The last content revision of each package, with the fingerprint of the tree it was read from. */
 const packageRevisions = new Map<string, { fingerprint: string; revision: string }>();
@@ -565,11 +575,14 @@ const packageRevisions = new Map<string, { fingerprint: string; revision: string
  */
 export async function computePiWebPluginPackageRevision(packageRoot: string): Promise<string> {
   const canonicalRoot = await realpath(packageRoot);
-  const fingerprint = (await scanPiWebPluginPackage(canonicalRoot, undefined, true)).revision;
+  const before = await scanPiWebPluginPackage(canonicalRoot, undefined, true);
   const known = packageRevisions.get(canonicalRoot);
-  if (known?.fingerprint === fingerprint) return known.revision;
+  if (known?.fingerprint === before.revision) return known.revision;
   const { revision } = await scanPiWebPluginPackage(canonicalRoot);
-  packageRevisions.set(canonicalRoot, { fingerprint, revision });
+  const after = await scanPiWebPluginPackage(canonicalRoot, undefined, true);
+  /** Kept only for a tree that stood still while it was read and was not touched within the racy window. */
+  if (after.revision === before.revision && Date.now() - before.newestMs > RACY_WINDOW_MS) packageRevisions.set(canonicalRoot, { fingerprint: before.revision, revision });
+  else packageRevisions.delete(canonicalRoot);
   return revision;
 }
 
@@ -586,12 +599,12 @@ async function scanPiWebPluginPackage(
   packageRoot: string,
   capture?: PackageArtifactCapture,
   statOnly?: true,
-): Promise<{ revision: string; byteLength: number }> {
+): Promise<{ revision: string; byteLength: number; newestMs: number }> {
   const canonicalRoot = await realpath(packageRoot);
   const hash = createHash("sha256");
-  const state: PackageHashState = { entries: 0, byteLength: 0, ...(capture === undefined ? {} : { capture }), ...(statOnly === undefined ? {} : { statOnly }) };
+  const state: PackageHashState = { entries: 0, byteLength: 0, newestMs: 0, ...(capture === undefined ? {} : { capture }), ...(statOnly === undefined ? {} : { statOnly }) };
   await hashPackageDirectory(hash, canonicalRoot, canonicalRoot, "", new Set<string>(), state);
-  return { revision: `sha256:${hash.digest("hex")}`, byteLength: state.byteLength };
+  return { revision: `sha256:${hash.digest("hex")}`, byteLength: state.byteLength, newestMs: state.newestMs };
 }
 
 async function hashPackageDirectory(
@@ -635,9 +648,8 @@ async function hashPackageDirectory(
       }
       const remainingBytes = PI_WEB_PLUGIN_ARTIFACT_MAX_BYTES - state.byteLength;
       if (state.statOnly === true) {
-        state.byteLength += candidateStat.size;
-        if (candidateStat.size > remainingBytes) throw new Error(`PI WEB plugin package exceeds the ${String(PI_WEB_PLUGIN_ARTIFACT_MAX_BYTES)} byte artifact limit`);
-        updatePackageHash(hash, "file", logicalPath, relative(packageRoot, canonicalPath), `${String(candidateStat.size)}:${String(candidateStat.mtimeMs)}:${String(candidateStat.ctimeMs)}:${String(candidateStat.ino)}`);
+        state.newestMs = Math.max(state.newestMs, candidateStat.mtimeMs, candidateStat.ctimeMs);
+        updatePackageHash(hash, "file", logicalPath, relative(packageRoot, canonicalPath), `${String(candidateStat.size)}:${String(candidateStat.mtimeMs)}:${String(candidateStat.ctimeMs)}:${String(candidateStat.dev)}:${String(candidateStat.ino)}`);
         continue;
       }
       const content = await readBoundedPackageFile(candidate, remainingBytes);
