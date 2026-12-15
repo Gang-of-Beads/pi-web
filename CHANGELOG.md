@@ -1,5 +1,14 @@
 # @gang-of-beads/pi-web
 
+## 2.202612.7
+
+### Patch Changes
+
+- 205ec53: An update that Auto installs by itself no longer shows "Updating PI WEB … in the background…" at the top of the page; an update you start still says it is under way.
+- 311c820: In the wide layout, clicking the session name at the top of the chat opens its rename dialog. On a phone a tap still opens navigation and holding the name renames it.
+- 725ebf9: Pages load faster on a busy machine: PI WEB no longer reads and hashes every file of every plugin package on each plugin list request. It checks the files' sizes and times and hashes a package again only when it changed, so an update is still noticed as before.
+- fea429f: The thinking level you choose is remembered for the session's model: a new session on that model, or a switch to it, starts on the level you last used with it (pi's `modelThinkingLevels`), unless the model's level is pinned in `enabledModels` or a trusted project's settings. Restart the session daemon.
+
 ## 2.202612.6
 
 ### Patch Changes
