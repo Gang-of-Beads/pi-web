@@ -50,8 +50,6 @@ export interface PendingRestart {
  */
 export interface ServerVersionFacts {
   readonly runtimeVersion: string | undefined;
-  /** The session daemon's running version, when it answered. */
-  readonly daemonVersion?: string;
   readonly pendingRestart?: PendingRestart;
   /** The session daemon did not answer: its build is unknown, which is not the same as current. */
   readonly sessiondUnavailable?: true;

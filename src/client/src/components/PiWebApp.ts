@@ -310,7 +310,6 @@ export const appStyles = css`${unsafeCSS(uiIconStyle)}
   .reload-banner button { box-sizing: border-box; min-height: var(--pi-control-height); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-surface); color: var(--pi-text); cursor: pointer; padding: var(--pi-space-2) var(--pi-space-5); }
   @media (pointer: coarse) { .reload-banner button { min-height: var(--pi-control-height-touch); } }
   @media (hover: hover) { .reload-banner button:hover { border-color: var(--pi-accent); } }
-  /* The news is a sentence, not a state with a key: it wraps beside its close button, which on a phone otherwise fell to a row of its own under three lines of text. */
   /* Which page asked and which server answered: a phone has no hover for a title, and a strip naming a version nobody runs could not be traced to its server (owner, 2026-12-07). */
   .reload-banner .origin { user-select: text; -webkit-user-select: text; }
   .reload-banner .dismiss { margin-left: auto; min-width: var(--pi-control-height); padding: var(--pi-space-2); font-size: var(--pi-text-md); line-height: 1; }
@@ -1484,19 +1483,6 @@ export class PiWebApp extends LitElement {
   }
 
   /**
-   * The version strip above the session view. The tab keeps running the bundle it loaded, however
-   * many times the server underneath is upgraded; every client-side fix shipped in between is
-   * invisible here, and gets reported as still broken. The server states its version; a mismatch
-   * is an offer to reload, and a build installed but not yet running (`versionNotice`) is an offer
-   * to restart, where Reload alone fixed nothing. Either is the reader's move, never an automatic
-   * one, and the reader can close the strip until the versions change (owner, 2026-10-31).
-   */
-  /** What the top of the column says about this server's version: the strip of what is still due. */
-  private renderVersionStrip(): TemplateResult | null {
-    return this.renderUpdateStrip();
-  }
-
-  /**
    * The machine's update state says what the strip says (owner, 2026-11-29): one state per machine,
    * read by the strip, the pop-up and the Updates page, so the three cannot contradict each other.
    * A page older than its own server is the one thing the machine does not know, and it reads as a
@@ -1656,7 +1642,7 @@ export class PiWebApp extends LitElement {
       const facts = await piWebApi.webServerVersion();
       this.versionStrip = versionNotice(__PI_WEB_CLIENT_VERSION__, facts);
     } catch {
-      // An unreachable version endpoint says nothing about staleness, and is no news.
+      // An unreachable version endpoint says nothing about staleness.
     }
     this.reloadWhenIdle();
   }
@@ -4276,7 +4262,7 @@ export class PiWebApp extends LitElement {
    * desktop navigation column keeps it in the chat beside it.
    */
   private phoneNavigationStrip(overlay: boolean): TemplateResult | null {
-    return overlay && this.state.mainView === "navigation" ? this.renderVersionStrip() : null;
+    return overlay && this.state.mainView === "navigation" ? this.renderUpdateStrip() : null;
   }
 
   /** Whether the choices the page lists are still being read: the browsed machine's projects, or the selected machine's. */
@@ -7389,7 +7375,7 @@ export class PiWebApp extends LitElement {
           ${this.appShell.isMobileNavigationLayout && displayView === "navigation" ? null : this.renderContextBar()}
 
           ${this.renderAppRowAt("main")}
-          ${this.renderVersionStrip()}
+          ${this.renderUpdateStrip()}
           ${deprecatedAgentInputsBanner(deprecatedAgentInputsWarnings(state.machines, state.machineRuntimes))}
           <div class="mobile-navigation-panel">${this.appShell.isMobileNavigationLayout ? this.renderNavigatePage(false) : null}</div>
           ${state.selectedSession ? html`

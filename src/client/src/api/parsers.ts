@@ -2411,16 +2411,9 @@ export function parseWebServerVersion(value: unknown): ServerVersionFacts {
   const sessiond = components["sessiond"];
   return {
     runtimeVersion: optionalString(web, "runtimeVersion"),
-    ...daemonVersionOf(sessiond),
     ...(pendingRestart === undefined ? {} : { pendingRestart }),
     ...(isRecord(sessiond) && sessiond["available"] === false ? { sessiondUnavailable: true as const } : {}),
   };
-}
-
-/** The build the session daemon runs, only from a daemon that answered. */
-function daemonVersionOf(sessiond: unknown): { daemonVersion?: string } {
-  const version = isRecord(sessiond) && sessiond["available"] === true ? sessiond["runtimeVersion"] : undefined;
-  return typeof version === "string" && version !== "" ? { daemonVersion: version } : {};
 }
 
 function staleBuild(component: unknown, process: StaleProcess): PendingRestart | undefined {
