@@ -702,6 +702,8 @@ export interface PiAgentSession {
     setWarnings(warnings: { anthropicExtraUsage?: boolean }): void;
     getEnabledModels(): string[] | undefined;
     setEnabledModels(patterns: string[] | undefined): void;
+    /** pi's per-model thinking level (`modelThinkingLevels`), which a new session or a switch to that model starts on. */
+    setModelThinkingLevel(provider: string, modelId: string, level: ClientThinkingLevel): void;
     reload(): Promise<void>;
     flush(): Promise<void>;
     drainErrors(): readonly { scope: "global" | "project"; error: Error }[];
@@ -3270,7 +3272,7 @@ export class PiSessionService implements SessionRouteService {
       await session.settingsManager.reload();
       await session.setModel(model, { persist: true });
     });
-    await this.reportDefaultModelUnsaved(session);
+    await this.reportSettingUnsaved(session, "This session switched models, but the model was not saved as the default for new sessions");
     this.publishActivity(session, `model: ${model.id}`, "idle", model.provider);
     this.publishStatus(session);
     return this.statusFromSession(session);
@@ -3287,11 +3289,25 @@ export class PiSessionService implements SessionRouteService {
    * session started on the old model with nothing said. The session's own switch stands, so the
    * reader is told that the default did not.
    */
-  private async reportDefaultModelUnsaved(session: PiAgentSession): Promise<void> {
+  private async reportSettingUnsaved(session: PiAgentSession, what: string): Promise<void> {
     await session.settingsManager.flush();
     const reasons = session.settingsManager.drainErrors().filter((entry) => entry.scope === "global").map((entry) => entry.error.message);
     if (reasons.length === 0) return;
-    this.events.publish(session.sessionId, { type: "session.error", message: `This session switched models, but the model was not saved as the default for new sessions: ${reasons.join("; ")}` });
+    this.events.publish(session.sessionId, { type: "session.error", message: `${what}: ${reasons.join("; ")}` });
+  }
+
+  /**
+   * The reader's thinking level, remembered for the model it was chosen on (owner, 2026-12-14): pi
+   * starts a new session, and a switch to that model, on its `modelThinkingLevels` entry, so the next
+   * session on the same model starts on the level last used with it. pi writes that map whole, so the
+   * file is read first, as a model switch does.
+   */
+  private async rememberThinkingLevel(session: PiAgentSession, level: ClientThinkingLevel): Promise<void> {
+    const model = session.model;
+    if (model === undefined) return;
+    await session.settingsManager.reload();
+    session.settingsManager.setModelThinkingLevel(model.provider, model.id, level);
+    await this.reportSettingUnsaved(session, "This session changed its thinking level, but the level was not saved for new sessions on this model");
   }
 
   /** A cycle is a switch too: the model it lands on becomes the default, as setModel's does. */
@@ -3302,7 +3318,7 @@ export class PiSessionService implements SessionRouteService {
       await session.settingsManager.reload();
       return session.cycleModel(direction, { persist: true });
     });
-    await this.reportDefaultModelUnsaved(session);
+    await this.reportSettingUnsaved(session, "This session switched models, but the model was not saved as the default for new sessions");
     if (result === undefined) throw new Error(session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available");
     this.publishActivity(session, `model: ${result.model.id}`, "idle", result.model.provider);
     this.publishStatus(session);
@@ -3324,6 +3340,7 @@ export class PiSessionService implements SessionRouteService {
     const match = available.find((candidate) => candidate === level);
     if (match === undefined) throw new Error(`Invalid thinking level: ${level}`);
     session.setThinkingLevel(match);
+    await this.rememberThinkingLevel(session, session.thinkingLevel);
     this.publishActivity(session, `thinking: ${session.thinkingLevel}`, "idle");
     this.publishStatus(session);
     return this.statusFromSession(session);
@@ -3335,6 +3352,7 @@ export class PiSessionService implements SessionRouteService {
     this.assertTreeNavigationInactive(session, "change the thinking level");
     const level = session.cycleThinkingLevel();
     if (level === undefined) throw new Error("Current model does not support thinking");
+    await this.rememberThinkingLevel(session, level);
     this.publishActivity(session, `thinking: ${level}`, "idle");
     this.publishStatus(session);
     return this.statusFromSession(session);
