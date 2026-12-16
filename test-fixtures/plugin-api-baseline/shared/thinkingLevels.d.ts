@@ -18,8 +18,9 @@ export interface ThinkingGauge {
  * Describe a thinking-level gauge from the available set rather than a hardcoded
  * table, so it stays correct even if pi changes the available levels at runtime.
  *
- * Convention: the first available level is treated as "no thinking". The gauge
- * therefore renders one bar per remaining level, and fills up to the current
- * level's rank. An unknown current level fills 0 bars instead of throwing.
+ * `off` is "no thinking" and draws no bar; every other offered level is one bar, filled up to
+ * the current level's rank. A model that cannot turn thinking off (GPT-6.3 Astra, pi 1.10) offers
+ * no `off`, so its lowest level fills one bar instead of reading as off. An unknown current level
+ * fills 0 bars instead of throwing.
  */
 export declare function thinkingGauge(level: string | undefined, available: readonly string[]): ThinkingGauge;
