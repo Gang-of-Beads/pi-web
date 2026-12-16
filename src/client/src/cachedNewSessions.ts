@@ -6,7 +6,7 @@ const storageKey = "pi-web:cached-new-sessions:v1";
 const markerProperty = "browserCachedNew";
 const defaultMachineId = "local";
 
-export type CachedNewSessionInfo = SessionInfo & { browserCachedNew: true; machineId: string };
+export type CachedNewSessionInfo = SessionInfo & { browserCachedNew: true; machineId: string; startupToken?: string };
 
 export function rememberCachedNewSession(session: SessionInfo, machineId = defaultMachineId, storage = browserLocalStorage()): void {
   if (session.messageCount !== 0 || session.archived === true) return;
@@ -14,8 +14,8 @@ export function rememberCachedNewSession(session: SessionInfo, machineId = defau
   saveCachedNewSessions([markCachedNewSessionInfo(session, machineId), ...sessions], storage);
 }
 
-export function markCachedNewSessionInfo(session: SessionInfo, machineId = defaultMachineId): CachedNewSessionInfo {
-  return { ...session, browserCachedNew: true, machineId };
+export function markCachedNewSessionInfo(session: SessionInfo, machineId = defaultMachineId, startupToken?: string): CachedNewSessionInfo {
+  return { ...session, browserCachedNew: true, machineId, ...(startupToken === undefined ? {} : { startupToken }) };
 }
 
 export function forgetCachedNewSession(sessionId: string, machineId = defaultMachineId, storage = browserLocalStorage()): void {
@@ -89,6 +89,7 @@ function parseCachedSession(value: unknown): CachedNewSessionInfo[] {
   const name = optionalStringField(value, "name");
   const parentSessionPath = optionalStringField(value, "parentSessionPath");
   const machineId = optionalStringField(value, "machineId") ?? defaultMachineId;
+  const startupToken = optionalStringField(value, "startupToken");
   return [{
     id,
     path,
@@ -100,6 +101,7 @@ function parseCachedSession(value: unknown): CachedNewSessionInfo[] {
     firstMessage,
     ...(parentSessionPath === undefined ? {} : { parentSessionPath }),
     machineId,
+    ...(startupToken === undefined ? {} : { startupToken }),
     browserCachedNew: true,
   }];
 }

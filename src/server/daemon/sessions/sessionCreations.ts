@@ -1,5 +1,5 @@
 import type { ClientSession } from "../../shared/types.js";
-import { CreationUnknownError } from "./sessionErrors.js";
+import { CreationUnknownError, SessionNotFoundError } from "./sessionErrors.js";
 
 /** One browser creation intent: the directory and the startup token the browser minted for it. */
 interface SessionCreationScope {
@@ -43,7 +43,8 @@ function createdEntry(sessionId: string, settledAt: number): CreationEntry {
  * proxy answers a create the daemon has not finished within 25 s with a 504, and the browser then
  * asks again under the same token: that repeat joins the startup still running instead of
  * allocating another session, and, for a day after it made the session, answers that session.
- * The directory and the token name the whole creation: a repeat's other create options are not read.
+ * The directory and the token name the whole creation: a repeat's other create options are not read,
+ * unless the session it made is gone and the repeat makes it again (`remakeGone`).
  *
  * A refused creation is forgotten at once: a failed startup removes its runtime and pi writes no
  * session file before the first conversation message, so nothing of it is left to answer with,
@@ -59,6 +60,7 @@ export class SessionCreations {
   run(scope: SessionCreationScope, steps: SessionCreationSteps): Promise<ClientSession> {
     const key = creationKey(scope);
     const known = this.liveEntry(key);
+    if (known?.settledAt !== undefined) return known.answer(steps).catch((error: unknown) => this.remakeGone(key, known, scope, steps, error));
     if (known !== undefined) return known.answer(steps);
     const allocated = steps.allocate();
     const sessionId = allocated.sessionId;
@@ -76,6 +78,18 @@ export class SessionCreations {
       () => { if (stillRunning()) this.entries.delete(key); },
     );
     return outcome;
+  }
+
+  /**
+   * A repeat of a creation whose session is gone makes it again. The browser repeats a creation's
+   * token when it remakes a new session it was told is missing (sessionController,
+   * `recreateCachedNewSession`); the session that token made may have been closed since (stopped,
+   * evicted), and answering not-found for a day would leave the reader with no session.
+   */
+  private remakeGone(key: string, known: CreationEntry, scope: SessionCreationScope, steps: SessionCreationSteps, error: unknown): Promise<ClientSession> {
+    if (!(error instanceof SessionNotFoundError)) throw error;
+    if (this.entries.get(key) === known) this.entries.delete(key);
+    return this.run(scope, steps);
   }
 
   /**

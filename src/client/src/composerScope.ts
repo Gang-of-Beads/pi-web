@@ -40,7 +40,8 @@ export function sameComposerScope(left: ComposerScope, right: ComposerScope): bo
  * browser-cached new session the machine no longer had, started again. Its draft, held attachments
  * and outbox move to the new id (moveDraft), so a write bound to the old id, such as a dictation
  * spanning the change or words Stop hands back, belongs to the new one. Kept for the page's
- * lifetime: one small entry per such session, and an id is never reused.
+ * lifetime: one small entry per such session. A remake that the machine answers with the session's
+ * own id renames it back, and every entry then names that id again.
  */
 const renamedSessions = new Map<string, { readonly machineId: string; readonly sessionId: string }>();
 

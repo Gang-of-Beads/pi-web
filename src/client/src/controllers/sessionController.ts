@@ -397,10 +397,20 @@ export class SessionController {
   private seamLocating: string | undefined;
   /** A session the resolver opened after that locate, until its open answers with anything but the code. */
   private locatedAfterGone: string | undefined;
-  /** The id of the unsent new session last made again after its daemon forgot it: a later not-found for it is already answered. */
+  /**
+   * The id of the unsent new session last made again after its daemon forgot it: a not-found for it
+   * is already answered until a read of it succeeds. A remake can answer the same id, and reads sent
+   * before the remake still land as not-found after it; each would remake again.
+   */
   private remadeSessionId: string | undefined;
-  /** Sessions this page created, so a not-found for one of them is a forgotten creation, not a session deleted elsewhere. */
-  private readonly createdHere = new Set<string>();
+  /**
+   * Sessions this page created, each with the startup token that created it: a not-found for one of
+   * them is a forgotten creation, not a session deleted elsewhere, and making it again repeats that
+   * token, so a daemon that still has the session answers with it instead of making another. The
+   * token also rides on the cached new session record, so a remake after a reload or from another
+   * tab repeats it too.
+   */
+  private readonly createdHere = new Map<string, string>();
   /** The latest machine-wide locate a session-not-found answer started (`locateAnsweredGone`). */
   private goneLocate: Promise<void> | undefined;
   private readonly transcripts: ChatTranscriptStore;
@@ -1060,6 +1070,7 @@ export class SessionController {
         return;
       }
       this.locatedAfterGone = undefined;
+      if (this.remadeSessionId === session.id) this.remadeSessionId = undefined;
       const thinkingLevels = this.readThinkingLevels(target).then((read) => { this.readiness.settle(scope, "thinkingLevels", read); });
       for (const event of socketBuffer) this.routeLiveEvent(event);
       this.socket.setHandler((event) => { this.routeLiveEvent(event); });
@@ -1081,6 +1092,7 @@ export class SessionController {
         return;
       }
       if (isCachedNewSessionInfo(session) && isSessionNotFoundError(error)) {
+        this.remadeSessionId = session.id;
         this.recreateCachedNewSession(session, options);
         return;
       }
@@ -3018,7 +3030,10 @@ export class SessionController {
     });
   }
 
-  /** The token is the machine's key for this creation, so it is unique across tabs and devices, not a per-page counter. */
+  /**
+   * The token is the machine's key for this creation, so it is unique across tabs and devices, not a
+   * per-page counter. A remake passes the token of the creation it repeats (`remakeToken`).
+   */
   private createPendingSessionStart(cwd: string, machineId: string, tempId = `${PENDING_SESSION_PREFIX}${newClientMessageId()}`, ask: PendingStartAsk = "create"): PendingSessionStart {
     const now = new Date().toISOString();
     const session: ClientPendingStartSessionInfo = {
@@ -3094,13 +3109,13 @@ export class SessionController {
       return;
     }
 
-    this.createdHere.add(session.id);
-    if (pending.ask === "create" || stillHeld) rememberCachedNewSession(session, pending.machineId);
+    this.createdHere.set(session.id, tempId);
+    const cachedSession = markCachedNewSessionInfo(session, pending.machineId, tempId);
+    if (pending.ask === "create" || stillHeld) rememberCachedNewSession(cachedSession, pending.machineId);
     this.moveComposerState(pending.machineId, tempId, session.id);
-    const cachedSession = markCachedNewSessionInfo(session, pending.machineId);
     const state = this.getState();
     const current = this.isCurrentPendingStart(pending);
-    const wasSelected = state.selectedSession?.id === tempId;
+    const wasSelected = state.selectedSession?.id === tempId || state.selectedSession?.id === session.id;
     this.setState({
       ...(current ? { sessions: replacePendingSessionInList(state.sessions, tempId, cachedSession) } : {}),
       sessionActivities: omitSessionActivity(state.sessionActivities, tempId),
@@ -3373,7 +3388,7 @@ export class SessionController {
       this.setState({ ...noticePatch(noticeForReader(MISSING_PROJECT_FOLDER)), statusArrival: "none" });
       return;
     }
-    const pending = this.createPendingSessionStart(session.cwd, machineId);
+    const pending = this.createPendingSessionStart(session.cwd, machineId, this.remakeToken(session, machineId));
     this.pendingSessionStarts.set(pending.tempId, pending);
     this.moveComposerState(machineId, session.id, pending.tempId);
     forgetCachedNewSession(session.id, machineId);
@@ -3381,6 +3396,16 @@ export class SessionController {
     this.selectClientPendingStartSession(pending.session, { updateUrl: false, sessions });
     this.updateUrl(options?.updateUrl === false ? { replace: true } : undefined);
     void this.launchPendingStart(pending);
+  }
+
+  /**
+   * The token a remake repeats: the one that created the session, so a machine that still has it
+   * answers with it. Only where the daemon makes a creation whose session is gone again
+   * (`sessions.create-remakes`): an older one answers that repeat not-found for a day.
+   */
+  private remakeToken(session: SessionInfo, machineId: string): string | undefined {
+    if (!supportsPiWebCapability(this.getState().machineRuntimes[machineId], PI_WEB_CAPABILITIES.sessionCreateRemakes)) return undefined;
+    return this.createdHere.get(session.id) ?? (isCachedNewSessionInfo(session) ? session.startupToken : undefined);
   }
 
   private markCachedNewSessionPersisted(session: SessionInfo): void {

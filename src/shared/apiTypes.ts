@@ -111,6 +111,8 @@ export const PI_WEB_CAPABILITIES = {
    * advertised `sessions.create-joins` ignores `joinOnly` and creates (r44 round 3).
    */
   sessionCreateJoinOnly: "sessions.create-join-only",
+  /** The session daemon makes a repeated create again when the session its startup token made is gone, instead of answering not found. */
+  sessionCreateRemakes: "sessions.create-remakes",
   /**
    * The session daemon reads a create's `launch` (what the session loads and may use). Its own name, because a daemon
    * from before it ignores the field and starts the session with everything (review r37, r38).
