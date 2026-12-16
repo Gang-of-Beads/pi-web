@@ -73,7 +73,7 @@ export function isPageCommandName(name: string): name is PageCommandName {
 }
 
 /**
- * The built-in a composer's text is, matched as pi 1.6.0's interactive mode matches it: on the trimmed text,
+ * The built-in a composer's text is, matched as pi 1.10.0's interactive mode matches it: on the trimmed text,
  * the bare name, or for a command that takes words the name and words after a space. Anything else - a path,
  * an unknown name, a built-in followed by words it does not take - is no built-in: pi hands it to
  * `session.prompt`, which runs an extension command, expands a skill or a template, or sends it to the model as
