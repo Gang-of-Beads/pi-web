@@ -16,7 +16,7 @@ describe("a tracked update run", () => {
     expect((await readUpdateRun(files))?.version).toBe("2.0.0");
     const other = updateRunFiles(await dir());
     await expect(startUpdateRun({ version: "2.0.0", by: "reader", command: "x", files: other, start: () => Promise.reject(new Error("no systemd")) })).rejects.toThrow("no systemd");
-    expect(await readUpdateRun(other)).toMatchObject({ exitCode: 127, tail: "The update could not be started: no systemd" });
+    expect(await readUpdateRun(other)).toMatchObject({ exitCode: -1, tail: "no systemd" });
     expect(started[0]).toContain("update-me");
   });
 

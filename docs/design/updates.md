@@ -103,6 +103,17 @@ background's alike:
   as Settings → Machines offers it, so a page read before an install elsewhere cannot start a
   reinstall. A command that could
   not be started is kept as a failed run with the reason.
+- The command runs with the folder of the Node that runs PI WEB first on `PATH`, after the login
+  shell's profile: that shell need not be the one the services start from (bash's macOS profile
+  puts `/usr/local/bin` first), and an older Node installed the release and then crashed its
+  restart (#171).
+- An update PI WEB works out itself (npm, `pi update` from npm, any update on Windows) to a release
+  whose `engines.node` this Node does not meet is not started: the run is recorded as not started
+  (exit status -1, which no shell gives) with the Node it needs, the caller is told, and the
+  background updater waits a day or for a newer release, as after any failure. Nothing runs and
+  nothing restarts, so the installed version keeps running; on Windows the services are not
+  stopped. The npm command names the release it installs and does not pass `--engine-strict`,
+  which would also hold every dependency's `engines`.
 - Starting and forgetting runs wait for each other in the web process, so two starts cannot both
   pass the one-run check and a forget never removes a record a start has just written.
 - A status with a run under way is answered live and not cached.

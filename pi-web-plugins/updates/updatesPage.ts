@@ -207,7 +207,10 @@ function piWebGroup(status: PiWebStatusResponse, state: PiWebUpdateState, action
   const opens = log === undefined ? {} : { expansion: { expanded: actions.log.open, onToggle: actions.log.toggle, body: () => actions.drawLog(log) } };
   const first: PluginListRow = { id: "version", ...versionRow(state, facts), ...(copy === undefined ? opens : { action: copy }) };
   const refused = actions.updateFailure;
-  const refusal: PluginListRow[] = refused !== undefined && (state.kind === "available" || state.kind === "failed" || state.kind === "background") && state.version === refused.version
+  /** A refusal the run already records as its failure is said once, by the failed row. */
+  const recordedLine = state.kind === "failed" ? lastLine(state.tail) : undefined;
+  const recorded = refused !== undefined && recordedLine !== undefined && recordedLine !== "" && (refused.words.includes(recordedLine) || recordedLine.includes(refused.words));
+  const refusal: PluginListRow[] = refused !== undefined && !recorded && (state.kind === "available" || state.kind === "failed" || state.kind === "background") && state.version === refused.version
     ? [{ id: "update-failure", title: "The update did not start", status: { label: "failed", tone: "problem" }, detail: refused.words }]
     : [];
   const mode = modeRow("piWeb", status, actions.modes, { autoRefusal: piWebAutoRefusal(status), host: modeHost(status), autoDaemonRestart: canAutoRestartDaemon(status) });

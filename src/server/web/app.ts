@@ -20,7 +20,7 @@ import { isWorkspaceIdentityMiss, sendWorkspaceRequestError } from "../shared/wo
 import { loadEffectiveProjectUploadsConfig, loadEffectiveProjectPathAccess } from "./workspaces/projectPiWebConfig.js";
 import { listDirectorySuggestions } from "../shared/projects/directorySuggestions.js";
 import { ProjectFolderNameError, readProjectFolder } from "./projectFolderListing.js";
-import { PROJECT_FOLDER_NAME_REFUSED_CODE, type PiPackageMutationResponse, type PiPackageUpdates } from "../../shared/apiTypes.js";
+import { PROJECT_FOLDER_NAME_REFUSED_CODE, type PiPackageMutationResponse, type PiPackageUpdates, type PiWebStatusResponse } from "../../shared/apiTypes.js";
 import { SessionDaemonClient } from "../shared/sessiondClient/sessionDaemonClient.js";
 import { loadServerPluginRecoveryConfig } from "../../serverPluginRecovery.js";
 import { registerSessionProxyRoutes, type SessionProxyDaemon } from "./sessionProxyRoutes.js";
@@ -48,7 +48,8 @@ import { daemonSessionListing, daemonSessionLocate, registerSessionBoardRoutes, 
 import { nudgeChange } from "../shared/sessiondClient/changeNudge.js";
 import { forgottenPin, SessionPinStore, sessionPinStorePath } from "../shared/storage/sessionPinStore.js";
 import { createPiWebStatusCache, livePiWebStatus, type PiWebStatusCache } from "./piWebStatusCache.js";
-import { getPiWebRuntime, getPiWebStatus, getPiWebVersionStatus, installationRestartCheck } from "../shared/piWebStatus.js";
+import { getPiWebRuntime, getPiWebStatus, getPiWebVersionStatus, installationRestartCheck, updateNodeRefusalFor } from "../shared/piWebStatus.js";
+import { UpdateRefusedError } from "../shared/releaseNodeRequirement.js";
 import {
   ActiveAgentProfileAccessError,
   requireActiveAgentProfile,
@@ -702,17 +703,33 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   const installation = () => installationRestartCheck(sessionDaemon);
   const restartService = deps.restartService ?? createRestartService(app.log, installation);
   const selfUpdateService = createSelfUpdateService(app.log, () => restartService.restart("all"));
-  /**
-   * Every update of this PI WEB, the reader's and the background's, is one tracked run
-   * (`updateRun.ts`), so the machine's update state can say it is under way and how it ended.
-   */
-  /** `updateRun.ts` keeps it to one run at a time, whoever starts it; the status is read again at once. */
   /** Updates being started, until their run is on record: the idle daemon restart waits for them. */
   let updatesStarting = 0;
-  const startTrackedUpdate = async (version: string, by: PiWebUpdateRun["by"], command: string): Promise<void> => {
+  /**
+   * Every update of this PI WEB, the reader's and the background's, is one tracked run
+   * (`updateRun.ts`, one at a time, whoever starts it), so the machine's update state can say it is
+   * under way and how it ended; the status is read again at once.
+   *
+   * An update to a release this Node cannot run is refused before anything starts, the Windows
+   * services' stop included (`updateNodeRefusal`): the run is recorded as not started with the
+   * reason, and the refusal is answered to the caller, so a reader's press and the fleet say it was
+   * refused, not started. The check reads the status before the run lock: the status loader takes
+   * that lock to clear a run.
+   */
+  const startTrackedUpdate = async (version: string, by: PiWebUpdateRun["by"], command: string, status?: PiWebStatusResponse): Promise<void> => {
     updatesStarting += 1;
     try {
-      await startUpdateRun({ version, by, command, start: (recorded) => selfUpdateService.start(recorded) });
+      const known = status ?? await piWebStatusCache.get().catch(() => undefined);
+      const refusal = known === undefined ? undefined : updateNodeRefusalFor(known, version, command);
+      await startUpdateRun({
+        version,
+        by,
+        command,
+        start: async (recorded) => {
+          if (refusal !== undefined) throw new UpdateRefusedError(refusal);
+          await selfUpdateService.start(recorded);
+        },
+      });
     } finally {
       updatesStarting -= 1;
       piWebStatusCache.invalidate();
@@ -727,7 +744,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     if (refusal !== undefined) throw new Error(refusal);
     /** The update restarts this process, which would cut a background package install off in the middle. */
     if (packagesUpdating()) throw new Error("a pi package update is under way; try again in a minute");
-    await startTrackedUpdate(status.release.latestVersion ?? status.components.web.installedVersion ?? "the newest release", "reader", command);
+    await startTrackedUpdate(status.release.latestVersion ?? status.components.web.installedVersion ?? "the newest release", "reader", command, status);
   };
   registerSelfUpdateRoutes(app, { apply: applyUpdate });
   registerSelfUpdateRoutes(app, { apply: applyUpdate }, "/api/machines/local");

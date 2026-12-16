@@ -75,8 +75,16 @@ function supersededFailure(facts: PiWebUpdateFacts, run: PiWebUpdateRun): RunVer
   return started > ended ? "installed" : "failed";
 }
 
+/**
+ * The exit status PI WEB records for an update it refused or could not start (`updateRun.ts`); its
+ * log says why. No shell exits with it, so a command's own status (127 for one not found) never reads
+ * as an update that did not start.
+ */
+export const UPDATE_NOT_STARTED_EXIT = -1;
+
 function failureReason(run: PiWebUpdateRun): string {
   if (run.exitCode === undefined) return "The update did not finish within 30 minutes.";
+  if (run.exitCode === UPDATE_NOT_STARTED_EXIT) return "The update did not start.";
   return run.exitCode === 0 ? "The update command finished, but the new version is not installed." : `The update command failed (exit ${String(run.exitCode)}).`;
 }
 
