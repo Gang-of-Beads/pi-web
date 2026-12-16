@@ -67,7 +67,7 @@ export interface SessionRouteService {
    * Create a session. `startupToken` is the caller's identity for this creation
    * within the directory: it is echoed on the construction's startup progress
    * reports, and a repeat under it joins or answers the same creation instead
-   * of allocating another session. `joinOnly` never allocates: it answers that creation, or
+   * of allocating another session, or makes it again when that session is gone. `joinOnly` never allocates: it answers that creation, or
    * rejects with `CreationUnknownError` when the daemon holds none. `launch` says what the new
    * session loads and may use (sessionLaunch.ts); a repeat under a token does not read it.
    */
