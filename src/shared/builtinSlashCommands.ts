@@ -2,7 +2,7 @@
  * pi's built-in slash commands and how PI WEB handles each one.
  *
  * The SDK keeps its list in `BUILTIN_SLASH_COMMANDS` (pi-coding-agent `dist/core/slash-commands.js`) and does not
- * export it, so PI WEB keeps this copy of pi's 24 menu commands (checked against 1.9.1), with pi's descriptions and argument
+ * export it, so PI WEB keeps this copy of pi's 24 menu commands (checked against 1.10.0), with pi's descriptions and argument
  * hints, plus the three hidden commands pi's terminal matches, whose descriptions PI WEB wrote. Compare
  * it with that file on every SDK upgrade: a command pi adds must get a row here, and the Record makes a row without a
  * handling a type error.
@@ -73,7 +73,7 @@ export function isPageCommandName(name: string): name is PageCommandName {
 }
 
 /**
- * The built-in a composer's text is, matched as pi 1.6.0's interactive mode matches it: on the trimmed text,
+ * The built-in a composer's text is, matched as pi 1.10.0's interactive mode matches it: on the trimmed text,
  * the bare name, or for a command that takes words the name and words after a space. Anything else - a path,
  * an unknown name, a built-in followed by words it does not take - is no built-in: pi hands it to
  * `session.prompt`, which runs an extension command, expands a skill or a template, or sends it to the model as
