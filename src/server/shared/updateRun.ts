@@ -1,7 +1,7 @@
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { piWebDataDir } from "../../config.js";
-import { UPDATE_RUN_TIMEOUT_MS, type PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
+import { UPDATE_NOT_STARTED_EXIT, UPDATE_RUN_TIMEOUT_MS, type PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
 
 /**
  * The update this machine started, on disk: an update restarts the process that started it, so what
@@ -43,13 +43,21 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-/** The command as the run records it: output to the log, exit status and the run's stamp to its file once it ends. */
-export function recordedCommand(command: string, files: UpdateRunFiles, runId: string): string {
-  return `( ${command}\n) > ${shellQuote(files.log)} 2>&1; echo "$?" ${shellQuote(runId)} > ${shellQuote(files.exit)}`;
+/**
+ * The command as the run records it: output to the log, exit status and the run's stamp to its file
+ * once it ends.
+ *
+ * It runs with the folder of the Node that runs PI WEB first on PATH. The command starts in a login
+ * shell, which finds node and npm again from its own profile, and that need not be the shell the
+ * services start from: bash's macOS profile puts `/usr/local/bin` first, and a version manager set
+ * up in another shell's profile is missing from it. An update installed and restarted by an older
+ * Node failed half done (#171). With the folder first, `node` and the scripts that start through
+ * `#!/usr/bin/env node` (npm, `pi-web`) run on the Node the services' environment chose, the one
+ * known to run PI WEB. On Windows the restart task runs the update and this command is not run.
+ */
+export function recordedCommand(command: string, files: UpdateRunFiles, runId: string, nodeDir: string = dirname(process.execPath)): string {
+  return `( PATH=${shellQuote(nodeDir)}\${PATH:+:$PATH}; export PATH\n${command}\n) > ${shellQuote(files.log)} 2>&1; echo "$?" ${shellQuote(runId)} > ${shellQuote(files.exit)}`;
 }
-
-/** Exit status of a command that could not be started at all; its reason is the log. */
-const NOT_STARTED_EXIT = 127;
 
 /** Written whole and renamed into place, so a reader never sees half a record. */
 async function writeWhole(file: string, content: string): Promise<void> {
@@ -83,8 +91,8 @@ export function startUpdateRun(input: {
     try {
       await input.start(recordedCommand(input.command, files, startedAt));
     } catch (error) {
-      await writeFile(files.log, `The update could not be started: ${error instanceof Error ? error.message : String(error)}\n`);
-      await writeWhole(files.exit, `${String(NOT_STARTED_EXIT)} ${startedAt}\n`);
+      await writeFile(files.log, `${error instanceof Error ? error.message : String(error)}\n`);
+      await writeWhole(files.exit, `${String(UPDATE_NOT_STARTED_EXIT)} ${startedAt}\n`);
       throw error;
     }
   });

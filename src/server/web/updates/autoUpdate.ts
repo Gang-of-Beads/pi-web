@@ -1,6 +1,7 @@
 import { networkInterfaces } from "node:os";
 import type { PiWebStatusResponse } from "../../../shared/apiTypes.js";
 import type { NativeServiceBackendKind } from "../../../nativeServices/servicePlan.js";
+import { UpdateRefusedError } from "../../shared/releaseNodeRequirement.js";
 import { windowsBusyRefusal } from "./updateRefusal.js";
 
 /**
@@ -109,6 +110,11 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): AutoUpdater {
       if (error instanceof AutoUpdateWaits) {
         deps.log.info({ reason: error.message }, "background update waits");
         retrySoon();
+        return;
+      }
+      /** On record as a failed run with its reason; it waits a day like any failure (`autoUpdateDecision`). */
+      if (error instanceof UpdateRefusedError) {
+        deps.log.info({ reason: error.message }, "background update refused before it started");
         return;
       }
       deps.log.warn({ err: error }, "background update check failed");

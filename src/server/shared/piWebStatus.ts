@@ -23,6 +23,7 @@ import { termuxRunScriptPath, termuxServiceActionArgs, termuxServiceDirectory } 
 import { windowsServicesInstalled } from "../../nativeServices/windowsTaskScheduler.js";
 import { openTerminalsOf, runningSessionsOf, type DaemonActivity } from "./runningSessions.js";
 import { checkNpmAllowScripts, piWebGlobalInstallCommand, PI_WEB_PACKAGE_NAME, type NpmAllowScriptsVerdict } from "./npmAllowScripts.js";
+import { rememberReleaseNodeRange, updateNodeRefusal } from "./releaseNodeRequirement.js";
 import { ownService } from "./ownService.js";
 import { SESSIOND_REQUIRED_VERSION } from "./sessiondRequired.js";
 import { piWebUpdateState, type PiWebUpdateRun } from "../../shared/piWebUpdateState.js";
@@ -231,6 +232,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
     hasCommand: options.hasCommand ?? hasCommand,
     declaredUpdate: declaredUpdateCommand(savedUpdateCommand(options.loadConfig ?? loadPiWebConfig)),
     nixProfile: options.nixProfile ?? readNixProfile,
+    ...(release.updateAvailable && release.latestVersion !== undefined && parsePackageVersion(release.latestVersion) !== undefined ? { targetVersion: release.latestVersion } : {}),
   });
   const components = restartStates === undefined ? { web, sessiond } : {
     web: { ...web, serviceRestart: restartStates.web },
@@ -542,6 +544,8 @@ async function fetchLatestNpmVersion(currentVersion: string): Promise<string> {
   const data: unknown = await response.json();
   const version = isRecord(data) ? data["version"] : undefined;
   if (typeof version !== "string" || version === "") throw new Error("npm registry response did not include a version");
+  const engines = isRecord(data) ? data["engines"] : undefined;
+  rememberReleaseNodeRange(version, isRecord(engines) ? engines["node"] : undefined);
   return version;
 }
 
@@ -561,6 +565,7 @@ async function commandsFor(components: PiWebStatusResponse["components"], ownSer
   hasCommand: (command: string) => Promise<boolean>;
   declaredUpdate: DeclaredUpdateCommand | undefined;
   nixProfile: () => Promise<NixProfileElements | undefined>;
+  targetVersion?: string;
 }): Promise<{ commands: PiWebStatusResponse["commands"]; restartStates?: ServiceRestartStates }> {
   const installation = preferredInstallation(components);
   if (installation?.kind === "docker") return { commands: dockerCommands(installation, options.declaredUpdate?.command) };
@@ -689,6 +694,16 @@ function installedServiceNames(backend: ManagerCommandBackendKind, installed: Re
   return new Set([...installed].filter((id) => serviceComponents[id] === component).map((id) => managerServiceNames[backend](serviceRefs[id])));
 }
 
+/**
+ * Why this machine must not start `command`, the update to `version` (`updateNodeRefusal`). Only an
+ * update PI WEB worked out itself is checked: the npm or `pi update` command it offers, and on
+ * Windows any update, which its restart task installs with npm whatever command is offered.
+ */
+export function updateNodeRefusalFor(status: Pick<PiWebStatusResponse, "components">, version: string, command: string): string | undefined {
+  const worksOutItself = onWindows() || command.startsWith(`npm install -g ${PI_WEB_PACKAGE_NAME}`) || command.includes(" pi update ");
+  return updateNodeRefusal({ version, installation: preferredInstallation(status.components), declaredUpdate: !worksOutItself });
+}
+
 function preferredInstallation(components: PiWebStatusResponse["components"]): PiWebInstallationInfo | undefined {
   const web = components.web.installation;
   const sessiond = components.sessiond.installation;
@@ -752,12 +767,19 @@ async function windowsUpdateCommand(installation: PiWebInstallationInfo | undefi
   return `pi-web stop; ${piWebGlobalInstallCommand(await (options.npmAllowScripts ?? checkNpmAllowScripts)())}; pi-web start`;
 }
 
-/** The command that updates this installation and restarts it. */
+/**
+ * The command that updates this installation and restarts it. An npm update names the release it
+ * installs, the one the update is recorded for. A release this Node cannot run is refused before the
+ * command starts (`updateNodeRefusal`, #171), not by npm's `--engine-strict`: that also holds every
+ * dependency's `engines`, and one dependency capping its range would refuse every update on a newer
+ * Node for good.
+ */
 export async function updateCommandFor(installation: PiWebInstallationInfo | undefined, restartCommand: string | undefined, options: {
   activeAgentProfile: ActiveAgentProfileDescriptor | undefined;
   hasCommand: (command: string) => Promise<boolean>;
   nixProfile?: () => Promise<NixProfileElements | undefined>;
   npmAllowScripts?: () => Promise<NpmAllowScriptsVerdict>;
+  targetVersion?: string;
 }): Promise<string | undefined> {
   if (restartCommand === undefined) return undefined;
   if (installation?.manager !== undefined) {
@@ -775,7 +797,7 @@ export async function updateCommandFor(installation: PiWebInstallationInfo | und
     return `cd ${shellQuote(installation.path)} && git pull --ff-only && pnpm install --frozen-lockfile && pnpm run build && ${restartCommand}`;
   }
   if (installation?.kind !== "npm-global" || !(await options.hasCommand("npm"))) return undefined;
-  return `${piWebGlobalInstallCommand(await (options.npmAllowScripts ?? checkNpmAllowScripts)())} && ${restartCommand}`;
+  return `${piWebGlobalInstallCommand(await (options.npmAllowScripts ?? checkNpmAllowScripts)(), options.targetVersion)} && ${restartCommand}`;
 }
 
 async function nativeServiceCommands(scope: ServiceRestartScope | undefined): Promise<NativeServiceCommands> {
