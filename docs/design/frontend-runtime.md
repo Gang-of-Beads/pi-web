@@ -42,7 +42,13 @@ The frontend supplies its intent counter and selection owner. The runtime prepar
 
 One client follows one selected conversation. Reading it does not start a socket or acknowledge visibility. Each visit has a handle. It stays the same when the machine resolves that visit's pending creation token to a real session, provided the reader never left that visit. The next read then carries the real ID. A selection change, including `/new`, retires the handle permanently, even if a later visit opens the same ID. Moving a draft is not permission to redirect old commands. No selection and a selected conversation with no rows are different states.
 
-A reader subscribes to invalidations and reads the current handle again after each one. A handle reports its scoped transcript window, sync and status evidence, and dialogs together. The default renderer borrows the owner's rows; an independent reader gets a detached snapshot on demand. History paging and dialog commands check the visit at invocation. Releasing a listener stops its notifications, not the turn or the selected session's recovery. Outbox operations retain their original scope across any change of view.
+A reader subscribes to invalidations and reads the current handle again after each one. A handle reports its scoped transcript window, sync and status evidence, and dialogs together. The default renderer borrows the owner's rows; independent readers share one detached, immutable snapshot until its inputs change. Reading synchronously does not consume a scheduled notification. A new transcript window reuses detached copies of unchanged rows. History paging and dialog commands check the visit at invocation. Releasing a listener stops its notifications, not the turn or the selected session's recovery. Outbox operations retain their original scope across any change of view.
+
+## Delivery boundary
+
+The selected visit accepts a submission, Stop, Clear queue or Take back. It captures the scope before a wait. A submission receipt means the operation is in the device outbox, not that the machine accepted it. An attachment write that spans a creation receipt follows the verified rename; it never follows a replacement. A command from a retired visit does nothing. An already accepted operation keeps its original destination even after the reader leaves.
+
+The existing operation log remains the only sender. A local withdrawal returns the words once and leaves an ordered take-back in place. A message already handed to the machine waits for its answer. Stop returns the messages the machine discarded. Clear queue retains its existing behavior of recovering the displayed queue locally because its wire response carries only the new status. The frontend owns the draft, attachment picker, local shortcuts and focus, including where returned words appear.
 
 ## Migration gates
 

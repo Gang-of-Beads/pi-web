@@ -1,11 +1,12 @@
 import type { ExtensionDialogAnswer, SessionInfo } from "../../../shared/apiTypes";
-import type { AppState } from "../appState";
+import { composerCwd, type AppState } from "../appState";
 import { isCachedNewSessionInfo } from "../cachedNewSessions";
 import type { SessionController } from "../controllers/sessionController";
 import { selectedMachineId } from "../controllers/types";
 import { machineSessionKey } from "../machineKeys";
 import { sessionLocationVerdict } from "../sessionLocationVerdict";
 import { isPendingStartSessionInfo } from "../sessionPersistence";
+import { conversationDelivery, type ConversationDelivery, type DeliveryActions, type RestoreWords } from "./conversationDelivery";
 import { deepFrozen } from "./deepFrozen";
 import { notifyAll } from "./notifyAll";
 
@@ -16,7 +17,7 @@ const INPUTS = [
 ] as const satisfies readonly (keyof AppState)[];
 
 type Inputs = Pick<AppState, typeof INPUTS[number]>;
-type Actions = Pick<SessionController, "loadEarlierMessages" | "loadNewerMessages" | "jumpToNewestMessages" | "answerDialog" | "cancelDialog" | "sendDialogKey" | "selectDialogLine" | "resizeDialogScreen">;
+type Actions = DeliveryActions & Pick<SessionController, "loadEarlierMessages" | "loadNewerMessages" | "jumpToNewestMessages" | "answerDialog" | "cancelDialog" | "sendDialogKey" | "selectDialogLine" | "resizeDialogScreen">;
 
 function conversationView(state: Inputs, session: SessionInfo) {
   const machineId = selectedMachineId(state);
@@ -49,6 +50,7 @@ function conversationView(state: Inputs, session: SessionInfo) {
 }
 
 interface ConversationHandle {
+  readonly delivery: ConversationDelivery;
   snapshot(): ReturnType<typeof conversationView> | undefined;
   earlier(): Promise<void>;
   newer(): Promise<void>;
@@ -60,7 +62,40 @@ interface ConversationHandle {
   resize: (id: string, width: number) => Promise<void>;
 }
 
+type View = ReturnType<typeof conversationView>;
+type Row = View["messages"][number];
+
+/** Detach only rows that changed. The controller replaces rows rather than mutating published parts. */
+class SnapshotCache {
+  private readonly rows = new WeakMap<Row, Row>();
+  private detached: Row[] | undefined;
+  private value: View | undefined;
+
+  invalidate(messagesChanged: boolean): void {
+    this.value = undefined;
+    if (messagesChanged) this.detached = undefined;
+  }
+
+  read(state: Inputs, session: SessionInfo): View {
+    if (this.value !== undefined) return this.value;
+    const { messages, ...metadata } = conversationView(state, session);
+    if (this.detached === undefined) {
+      this.detached = messages.map((row) => {
+        const cached = this.rows.get(row);
+        if (cached !== undefined) return cached;
+        const copy = deepFrozen(structuredClone(row));
+        this.rows.set(row, copy);
+        return copy;
+      });
+      Object.freeze(this.detached);
+    }
+    this.value = Object.freeze({ ...deepFrozen(structuredClone(metadata)), messages: this.detached });
+    return this.value;
+  }
+}
+
 interface Visit {
+  cache?: SnapshotCache;
   readonly machineId: string;
   readonly handle: ConversationHandle;
   session: SessionInfo;
@@ -84,7 +119,7 @@ export class ConversationSelection {
   private queued = false;
   private disposed = false;
 
-  constructor(private readonly source: () => Inputs, private readonly actions: Actions) {}
+  constructor(private readonly source: () => Inputs, private readonly actions: Actions, private readonly restore: RestoreWords) {}
 
   current(): ConversationHandle | undefined {
     if (this.disposed) return undefined;
@@ -112,7 +147,11 @@ export class ConversationSelection {
     if (this.disposed) return;
     const next = this.source();
     if (previous.selectedSession !== next.selectedSession || previous.selectedMachine !== next.selectedMachine) this.current();
-    if (this.queued || this.listeners.size === 0 || !INPUTS.some((key) => previous[key] !== next[key])) return;
+    const cache = this.visit?.cache;
+    if (cache === undefined && this.listeners.size === 0) return;
+    if (!INPUTS.some((key) => previous[key] !== next[key])) return;
+    cache?.invalidate(previous.messages !== next.messages);
+    if (this.queued || this.listeners.size === 0) return;
     this.queued = true;
     queueMicrotask(() => {
       this.queued = false;
@@ -136,9 +175,18 @@ export class ConversationSelection {
   private open(): ConversationHandle {
     const run = (action: () => Promise<void>) => this.current() === handle ? action() : Promise.resolve();
     const handle: ConversationHandle = {
+      delivery: conversationDelivery(() => {
+        if (this.current() !== handle) return undefined;
+        const state = this.source();
+        const session = state.selectedSession;
+        const cwd = composerCwd(state);
+        if (session === undefined || session.archived === true || cwd === undefined || session.id === "") return undefined;
+        return { scope: { machineId: selectedMachineId(state), sessionId: session.id, cwd }, messages: state.messages };
+      }, this.actions, this.restore),
       snapshot: () => {
-        const shown = this.display();
-        return shown?.handle === handle ? deepFrozen(structuredClone(shown.view)) : undefined;
+        if (this.current() !== handle || this.visit === undefined) return undefined;
+        const cache = this.visit.cache ??= new SnapshotCache();
+        return cache.read(this.source(), this.visit.session);
       },
       earlier: () => run(() => this.actions.loadEarlierMessages()),
       newer: () => run(() => this.actions.loadNewerMessages()),

@@ -62,7 +62,7 @@ import { KeyboardShortcutDispatcher } from "../keyboardShortcuts";
 import { selectedMachineId } from "../controllers/types";
 import { placeSessionId, targetInScope, targetUnanswered, type ScopedSessionTarget } from "../sessionTarget";
 import { sessionTargetView, type SessionTargetNames } from "../sessionTargetView";
-import { recoverPromptFromLine, sentPromptOf, type SentPrompt } from "../resendMessage";
+import { sentPromptOf, type SentPrompt } from "../resendMessage";
 import { sentImageAttachments } from "../sentImages";
 import { busResourceUrl, deferredImagePath } from "../api/urls";
 import { keyboardInset, visualViewportOffsetLeft, visualViewportOffsetTop } from "../appShell/keyboardInset";
@@ -134,7 +134,7 @@ import "./SessionCleanupDialog";
 import "./ChatView";
 import type { ChatView } from "./ChatView";
 import "./PromptEditor";
-import type { PromptEditor, TakeBackPath } from "./PromptEditor";
+import type { PromptEditor } from "./PromptEditor";
 import "./StatusBar";
 import "./CommandPicker";
 import { modelCommandChoice, modelRowDetail, type ModelPickerMode } from "./ModelPicker";
@@ -482,8 +482,8 @@ const WORKSPACE_ROUTE_NAMESPACE = queryNamespace("core:workspace");
 const MIN_RESIZABLE_CHAT_WIDTH_PX = 320;
 const PANEL_EDGE_COLUMNS_WIDTH_PX = 2;
 import { deliveredClientMessageIds } from "../userMessageRegister";
-import { heldWords, loadPayload, type PendingPrompt } from "../pendingOutbox";
-import { attachmentShortfallNote, combinedShortfall, returnedAttachments, type AttachmentShortfall } from "../returnedAttachments";
+import { recoverQueue, type ConversationDelivery } from "../runtime/conversationDelivery";
+import { attachmentShortfallNote, type AttachmentShortfall } from "../returnedAttachments";
 import type { PromptHistoryEntry } from "../promptHistory";
 import { returnedWordsNotice, returnWordsToSavedDraft } from "../returnedWords";
 import { renamedSessionId } from "../composerScope";
@@ -806,7 +806,7 @@ export class PiWebApp extends LitElement {
     runs: this.sessionRuns,
     machinesChanged: (previous, next, removed) => { this.pluginFleet.machinesChanged(previous, next, removed); },
   });
-  private readonly conversations = new ConversationSelection(() => this.state, this.sessions);
+  private readonly conversations = new ConversationSelection(() => this.state, this.sessions, (scope, words) => { this.returnWords(scope, words); });
   private readonly sessionOpener: SessionOpener = new SessionOpener({
     navigation: this.navigation,
     directory: this.directory,
@@ -5643,7 +5643,7 @@ export class PiWebApp extends LitElement {
       mountedComposer: () => this.promptEditor,
       sessionCwd: () => composerCwd(this.state),
       sessionActivity: () => this.state.status,
-      onOutgoingWritten: this.handleOutgoingWritten,
+      onOutgoingWritten: (record) => { this.sessions.showOutgoing(record); },
     });
   }
 
@@ -6080,7 +6080,7 @@ export class PiWebApp extends LitElement {
       archiveSession: () => this.archiveOpenSession(),
       reloadSession: () => this.sessions.reloadSession(),
       deleteCachedNewSession: () => this.sessions.deleteCachedNewSession(),
-      stopActiveWork: () => this.stopAndReturnQueued(),
+      stopActiveWork: () => this.conversations.current()?.delivery.stop() ?? Promise.resolve(),
     }, createContext);
     return createContext("core");
   }
@@ -6695,10 +6695,12 @@ export class PiWebApp extends LitElement {
    * disabled. A send goes like the composer's: a steer while a turn runs,
    * a follow-up otherwise; its row in the transcript carries the delivery state.
    */
-  private readonly handleRendererSend = (text: string): Promise<void> => {
-    void this.promptEditor?.sendText(text, this.state.status?.isStreaming === true ? "steer" : "followUp");
-    return Promise.resolve();
-  };
+  private async sendFromRenderer(delivery: ConversationDelivery, text: string): Promise<void> {
+    const receipt = await delivery.send({ text, messageOnly: true, behavior: this.state.status?.isStreaming === true ? "steer" : "followUp" });
+    if (receipt.kind === "notStored" && this.conversations.current()?.delivery === delivery) {
+      this.setState(noticePatch(noticeForReader("This browser could not store the message, so it was not sent.")));
+    }
+  }
 
   private readonly handleMessageActionFailed = (title: string, error: unknown): void => {
     this.setState(noticePatch(noticeForReader(`${title} failed: ${describeError(error)}`)));
@@ -6723,35 +6725,10 @@ export class PiWebApp extends LitElement {
    */
   private async returnQueued(queuedScope: { machineId: string; sessionId: string }, messages: readonly QueuedSessionMessage[], lines: readonly ChatLine[]): Promise<void> {
     const scope = renamedReturnScope(queuedScope);
-    const seen = new Set<string>();
-    const unique = messages.filter((message) => {
-      if (this.sessions.isPluginCommand(message.commandClientMessageId)) return false;
-      const key = message.clientMessageId ?? `text:${message.text}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    const sessionKey = machineSessionKey(scope.machineId, scope.sessionId);
-    const returned = (await Promise.all(unique.map(async (message) => ({ text: message.text, ...returnedAttachments(await this.knownAttachments(sessionKey, message.clientMessageId, lines), message.imageCount) }))))
-      .filter((message) => message.text.trim() !== "" || message.attachments.length > 0 || message.shortfall !== undefined);
-    if (returned.length === 0) return;
-    const shortfall = combinedShortfall(returned.map((message) => message.shortfall));
-    this.returnWords(scope, {
-      text: returned.map((message) => message.text).filter((text) => text.trim() !== "").join("\n\n"),
-      attachments: returned.flatMap((message) => message.attachments),
-      ...(shortfall === undefined ? {} : { shortfall }),
-    });
-    if (this.shouldAutoFocusPrompt()) this.promptEditor?.focusInput();
-  }
-
-  /** A queued message's attachments as a copy in hand holds them: this browser's own, else its line (also when this browser's copy cannot be read); undefined when neither does. */
-  private async knownAttachments(sessionKey: string, clientMessageId: string | undefined, lines: readonly ChatLine[]): Promise<PromptAttachment[] | undefined> {
-    if (clientMessageId === undefined) return undefined;
-    const held = heldWords(sessionKey, clientMessageId);
-    const loaded = held === undefined ? undefined : await loadPayload(held);
-    if (loaded?.kind === "ready") return loaded.record.attachments ?? [];
-    const line = lines.find((candidate) => (candidate.meta?.delivery?.clientMessageId ?? candidate.meta?.clientMessageId ?? candidate.meta?.echoClientMessageId) === clientMessageId);
-    return line === undefined ? undefined : recoverPromptFromLine(line)?.attachments;
+    const returned = await recoverQueue(scope, messages, lines, this.sessions);
+    if (returned === undefined) return;
+    this.returnWords(scope, returned);
+    if (this.showsReturnScope(scope) && this.shouldAutoFocusPrompt()) this.promptEditor?.focusInput();
   }
 
   /**
@@ -6786,74 +6763,23 @@ export class PiWebApp extends LitElement {
     return session === undefined ? undefined : { machineId: selectedMachineId(this.state), sessionId: session.id };
   }
 
-  /** Stop cancels the turn, so the queue written for that turn goes with it, back to the composer. */
-  private stopAndReturnQueued(): Promise<void> {
-    return this.discardAndReturnQueued(() => this.sessions.stopActiveWork());
-  }
-
-  /** Aborting a tree navigation empties the queue as Stop does, and hands it back the same way. */
-  private abortTreeAndReturnQueued(): Promise<void> {
-    return this.discardAndReturnQueued(() => this.sessions.abortTreeNavigation());
-  }
-
-  /**
-   * The scope and transcript are read before the discard is awaited: the reader may switch sessions
-   * while it runs, and the returned words belong to the session they were queued in.
-   */
-  private async discardAndReturnQueued(discard: () => Promise<QueuedSessionMessage[]>): Promise<void> {
+  private async abortTreeAndReturnQueued(): Promise<void> {
     const scope = this.selectedReturnScope();
     const lines = this.state.messages;
-    const discarded = await discard();
+    const discarded = await this.sessions.abortTreeNavigation();
     if (scope !== undefined) await this.returnQueued(scope, discarded, lines);
   }
 
-  private readonly handleStopActiveWork = (): void => {
-    void this.stopAndReturnQueued();
-  };
-
-  private readonly handleClearServerQueue = (queued: QueuedSessionMessage[]): void => {
-    const scope = this.selectedReturnScope();
-    if (scope !== undefined) void this.returnQueued(scope, queued, this.state.messages);
-    void this.sessions.clearServerQueue();
-  };
-
-  /**
-   * Take a message back: written into this device's outbox as the next operation of its session,
-   * so it reaches the machine after everything sent before it. The words come from wherever this
-   * device holds them, else from the row or the queue entry (a message sent from another device).
-   */
-  private readonly handleTakeBack = async (clientMessageId: string, queued: QueuedSessionMessage | undefined): Promise<void> => {
-    const session = this.state.selectedSession;
-    const editor = this.promptEditor;
-    if (session === undefined || !editor) return;
-    const machineId = selectedMachineId(this.state);
-    const scope = { machineId, sessionId: session.id, cwd: session.cwd };
-    const sessionKey = machineSessionKey(machineId, session.id);
-    const held = heldWords(sessionKey, clientMessageId);
-    const line = this.state.messages.find((message) => message.meta?.delivery?.clientMessageId === clientMessageId);
-    const recovered = line === undefined ? undefined : recoverPromptFromLine(line);
-    const known = await this.knownAttachments(sessionKey, clientMessageId, this.state.messages);
-    const text = held?.text ?? recovered?.text ?? queued?.text ?? "";
-    const { attachments, shortfall } = returnedAttachments(known, queued?.imageCount ?? (known === undefined ? held?.attachmentRef?.count : undefined));
-    const kind = queued?.kind ?? line?.meta?.delivery?.kind ?? held?.behavior;
-    const path = await editor.takeBackMessage({ clientMessageId, text, attachments, scope, ...(shortfall === undefined ? {} : { shortfall }), ...(kind === undefined ? {} : { kind }) });
-    if (this.showsReturnScope(scope)) this.afterTakeBack[path](clientMessageId);
-  };
-
-  /** What the row does after a take-back: gone at once when it never left, "Taking back…" while the machine is asked. */
-  private readonly afterTakeBack: Readonly<Record<TakeBackPath, (clientMessageId: string) => void>> = {
-    withdrawnHere: (clientMessageId) => { this.sessions.withdrawRow(clientMessageId); },
-    sentToMachine: (clientMessageId) => { this.sessions.markTakingBack(clientMessageId); },
-    notWritten: () => undefined,
-  };
+  private async takeBack(delivery: ConversationDelivery, id: string, queued: QueuedSessionMessage | undefined): Promise<void> {
+    const result = await delivery.takeBack(id, queued);
+    if (result === "notWritten" && this.conversations.current()?.delivery === delivery) {
+      this.setState(noticePatch(noticeForReader("This browser could not store the take-back, so the message was not taken back.")));
+    }
+  }
 
   /** The page on screen changed: its plugins hear it, and the page draws again, so a page reading `host.shown()` while it draws sees the change. */
   private readonly handleShownPageChange = (page: ShownPage | undefined): void => {
     if (this.plugins.showPage(page)) this.requestUpdate();
-  };
-
-  private readonly handleOutgoingWritten = (record: PendingPrompt): void => {
-    this.sessions.showOutgoing(record);
   };
 
   /**
@@ -6953,7 +6879,7 @@ export class PiWebApp extends LitElement {
         .onDialogKey=${handle.key}
         .onDialogLine=${handle.line}
         .onDialogWidth=${handle.resize}
-        .pendingDialogs=${view.pendingDialogs} .commandLedger=${commandsForSession(state.commandLedger, machineSessionKey(selectedMachineId(state), session.id))} .onAnswerDialog=${handle.answer} .onCancelDialog=${handle.cancel} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${this.handleClearServerQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${this.handleTakeBack} .onLoadMore=${() => this.withChatPrependTransition(() => handle.earlier())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${this.handleRendererSend} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string) => this.rendererSession(pluginId)} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
+        .pendingDialogs=${view.pendingDialogs} .commandLedger=${commandsForSession(state.commandLedger, machineSessionKey(selectedMachineId(state), session.id))} .onAnswerDialog=${handle.answer} .onCancelDialog=${handle.cancel} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${handle.delivery.clearQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${(id: string, queued: QueuedSessionMessage | undefined) => this.takeBack(handle.delivery, id, queued)} .onLoadMore=${() => this.withChatPrependTransition(() => handle.earlier())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${(text: string) => this.sendFromRenderer(handle.delivery, text)} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string) => this.rendererSession(pluginId)} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
     `;
   }
 
@@ -7387,7 +7313,7 @@ export class PiWebApp extends LitElement {
           <div class="mobile-navigation-panel">${this.appShell.isMobileNavigationLayout ? this.renderNavigatePage(false) : null}</div>
           ${state.selectedSession ? html`
             ${this.renderChatView(state, state.selectedSession)}
-            ${state.selectedSession.archived === true ? this.renderArchivedComposerSlot(state.selectedSession) : html`<prompt-editor .rowedMessageIds=${rowedClientMessageIds(state.messages, state.status?.queuedMessages ?? [])} .sessionId=${state.selectedSession.id} .cwd=${composerCwd(state)} .sessionPrompts=${this.sessionPromptsFor(state)} .machineId=${selectedMachineId(state)} .projectId=${state.selectedWorkspace?.projectId} .workspaceId=${state.selectedWorkspace?.id} .canSteer=${state.status?.isStreaming === true} .isCompacting=${state.status?.isCompacting === true} .canStop=${isSessionActive(state.status, state.activity)} .status=${state.status} .statusArrival=${state.statusArrival} .availableThinkingLevels=${state.availableThinkingLevels} .sending=${state.sendingPrompts[state.selectedSession.id] === true}  .onLocalCommand=${this.handleLocalCommand} .onOutgoingWritten=${this.handleOutgoingWritten} .onStop=${this.handleStopActiveWork} .onSelectModel=${this.handleSelectModel} .onSelectThinking=${this.handleSelectThinking} .composerContributions=${this.plugins.getComposerContributions(selectedMachineId(state))} .onPluginNotice=${(message: string) => { this.setState(noticePatch(noticeForReader(message))); }}></prompt-editor>`}
+            ${state.selectedSession.archived === true ? this.renderArchivedComposerSlot(state.selectedSession) : html`<prompt-editor .rowedMessageIds=${rowedClientMessageIds(state.messages, state.status?.queuedMessages ?? [])} .sessionId=${state.selectedSession.id} .cwd=${composerCwd(state)} .sessionPrompts=${this.sessionPromptsFor(state)} .machineId=${selectedMachineId(state)} .projectId=${state.selectedWorkspace?.projectId} .workspaceId=${state.selectedWorkspace?.id} .canSteer=${state.status?.isStreaming === true} .isCompacting=${state.status?.isCompacting === true} .canStop=${isSessionActive(state.status, state.activity)} .status=${state.status} .statusArrival=${state.statusArrival} .availableThinkingLevels=${state.availableThinkingLevels} .sending=${state.sendingPrompts[state.selectedSession.id] === true}  .onLocalCommand=${this.handleLocalCommand} .delivery=${this.conversations.current()?.delivery} .onSelectModel=${this.handleSelectModel} .onSelectThinking=${this.handleSelectThinking} .composerContributions=${this.plugins.getComposerContributions(selectedMachineId(state))} .onPluginNotice=${(message: string) => { this.setState(noticePatch(noticeForReader(message))); }}></prompt-editor>`}
             ${this.renderStatusBar(state)}
             ${this.fileDropFrame === undefined ? nothing : html`<div class="file-drop-frame" style=${this.fileDropFrame} aria-hidden="true"><span>Drop files to attach</span></div>`}
             ${state.commandDialog !== undefined ? html`<command-picker ?abovedialog=${this.settingsOpen} .title=${state.commandDialog.title} .options=${state.commandDialog.options} .onPick=${(value: string) => this.sessions.respondToCommand(state.commandDialog?.requestId ?? "", value)} .onCancel=${() => { this.sessions.cancelCommand(); }}></command-picker>` : null}

@@ -1166,10 +1166,7 @@ export class SessionController {
     const seq = this.selectionSeq;
     this.setState({ pageReadEnd: end });
     return {
-      current: () => {
-        const now = this.getState();
-        return seq === this.selectionSeq && now.selectedSession?.id === sessionId && selectedMachineId(now) === machineId;
-      },
+      current: () => this.isCurrentVisit(sessionId, machineId, seq),
       finish: () => {
         if (seq === this.selectionSeq) this.setState({ pageReadEnd: undefined });
       },
@@ -2644,17 +2641,20 @@ export class SessionController {
   async stopActiveWork(): Promise<QueuedSessionMessage[]> {
     const session = this.getState().selectedSession;
     if (!session) return [];
+    const machineId = selectedMachineId(this.getState());
+    const seq = this.selectionSeq;
     try {
-      const result = await this.api.abort(session, selectedMachineId(this.getState()), this.streamPositionSeen());
-      /** Ignored as stale: this page was behind. Level it, so the next press names the turn on screen. */
-      if (!result.aborted) void this.recheckTranscript();
+      const result = await this.api.abort(session, machineId, this.streamPositionSeen());
+      /** A stale Stop rechecks only its visit. Confirmed discards still belong to the same session on a later visit. */
+      if (!result.aborted && this.isCurrentVisit(session.id, machineId, seq)) void this.recheckTranscript();
+      if (!this.isSelectedSessionIdentity(session.id, machineId)) return result.discarded;
       for (const message of result.discarded) {
         if (message.clientMessageId === undefined) continue;
         this.setState({ messages: withdrawDeliveryLine(this.getState().messages, message.clientMessageId) });
       }
       return result.discarded;
     } catch (error) {
-      this.failedFor(session, error);
+      if (this.isCurrentVisit(session.id, machineId, seq)) this.failedFor(session, error);
       return [];
     }
   }
@@ -2987,6 +2987,11 @@ export class SessionController {
 
   private isCurrentRefreshTarget(target: SelectedSessionRefreshTarget): boolean {
     return this.isCurrentSessionSelection(target.session.id, target.machineId, target.selectionSeq);
+  }
+
+  private isCurrentVisit(sessionId: string, machineId: string, seq: number): boolean {
+    const now = this.getState();
+    return seq === this.selectionSeq && now.selectedSession?.id === sessionId && selectedMachineId(now) === machineId;
   }
 
   private isCurrentSessionSelection(sessionId: string, machineId: string, selectionSeq: number): boolean {

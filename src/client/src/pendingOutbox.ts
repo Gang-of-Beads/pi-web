@@ -2,6 +2,7 @@ import { browserLocalStorage } from "./browserLocalStorage";
 import type { PromptAttachment } from "./api";
 import type { PromptAttachmentDelivery } from "../../shared/apiTypes";
 import { forgetAckedThrough, moveAckedThrough } from "./operationLog";
+import { renamedSessionId } from "./composerScope";
 import { machineSessionKey } from "./machineKeys";
 import { writeEssentialBrowserRecord } from "./browserStoragePressure";
 import { isAttachmentShortfall, type AttachmentShortfall } from "./returnedAttachments";
@@ -182,7 +183,11 @@ export async function appendPreparedOperation(sessionKey: string, operation: Omi
   let ref = operation.attachmentRef;
   const ownsNewPayload = ref === undefined && (operation.attachments?.length ?? 0) > 0;
   if (ownsNewPayload) ref = await saveOutboxAttachments(attachmentOwner(operation), operation.attachments ?? []).catch(() => undefined);
-  const written = appendOperation(sessionKey, { ...operation, ...(ref === undefined ? {} : { attachmentRef: ref }) }, storage);
+  const { machineId, sessionId } = operation.scope;
+  const resolved = renamedSessionId(machineId, sessionId);
+  const key = resolved === sessionId ? sessionKey : machineSessionKey(machineId, resolved);
+  const scope = resolved === sessionId ? operation.scope : { ...operation.scope, sessionId: resolved };
+  const written = appendOperation(key, { ...operation, scope, ...(ref === undefined ? {} : { attachmentRef: ref }) }, storage);
   if (written === undefined && ownsNewPayload && ref !== undefined) await deleteUnwrittenOutboxAttachments(ref).catch(() => undefined);
   return written;
 }

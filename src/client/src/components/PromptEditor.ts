@@ -10,6 +10,7 @@ import { css, unsafeCSS, LitElement, html, nothing, type PropertyValues, type Te
 import { DELIVERY_GRACE_MS, deliveryTakesBack, deliveryWords } from "../deliveryWords";
 import { joinTakenBack } from "../composerTakeBack";
 import { settleOutbox } from "../outboxSettlement";
+import { submit, type ConversationDelivery } from "../runtime/conversationDelivery";
 import { returnedWordsNotice, returnWordsToSavedDraft } from "../returnedWords";
 import { PHONE_LAYOUT_MEDIA_QUERY, SHORT_VIEWPORT_MEDIA_QUERY as shortViewportMediaQuery } from "../breakpoints";
 import { customElement, property, query, state } from "lit/decorators.js";
@@ -23,10 +24,10 @@ import { machineSessionKey } from "../machineKeys";
 import { asksExtensionCompletion, detectPromptCompletionTrigger, fileCompletionInsertText, modelCompletionChoices, type PromptCompletionTrigger } from "../promptCompletions";
 import { sessionModelChoice, type SessionModelChoice } from "../sessionModelChoice";
 import { clearDraft, loadDraft, restoresDraftOnFirstRender, savesOutgoingDraft, saveDraft } from "../promptDraftStorage";
-import { composerWriteTarget, currentComposerScope, draftStorageKey, renamedSessionId, sameComposerScope, takeComposerCarry, type ComposerScope } from "../composerScope";
+import { composerWriteTarget, currentComposerScope, draftStorageKey, sameComposerScope, takeComposerCarry, type ComposerScope } from "../composerScope";
 import { addToHeldComposerAttachments, holdComposerAttachments, restoreHeldComposerAttachments, takeHeldComposerAttachments } from "../composerAttachmentHold";
-import { appendTakeBack, forgetPendingPrompt, heldWords, loadPayload, loadPendingPrompts, OUTBOX_CHANGED_EVENT, withdrawLocally, type OperationKind, type OperationScope, type PendingPrompt } from "../pendingOutbox";
-import { operationKindOf, promptAttachmentOf, trackComposerSend, withDictatedText, withoutSent, withoutSentFiles, writeOutgoingOperation } from "../composerWrites";
+import { forgetPendingPrompt, loadPendingPrompts, OUTBOX_CHANGED_EVENT, type OperationScope, type PendingPrompt } from "../pendingOutbox";
+import { promptAttachmentOf, trackComposerSend, withDictatedText, withoutSent, withoutSentFiles } from "../composerWrites";
 import { historyIndexStep, type HistoryDirection, loadPromptHistory, recallPromptHistoryAttachments, rememberPromptHistory, searchPromptHistory, type PromptHistoryEntry } from "../promptHistory";
 import { attachmentShortfallNote, capturedAttachmentOf, type AttachmentShortfall } from "../returnedAttachments";
 import { createMobilePromptEnterMedia, readPromptEnterPreference, shouldSendPromptOnEnterShortcut, shouldUsePromptEnterShiftShortcut } from "../promptEnterBehavior";
@@ -328,7 +329,7 @@ export class PromptEditor extends LitElement {
   @property({ attribute: false }) onLocalCommand?: (text: string) => boolean;
   /** An operation was written to the outbox: its row shows at once, whatever is still ahead of it. */
   @property({ attribute: false }) onOutgoingWritten?: (record: PendingPrompt) => void;
-  @property({ attribute: false }) onStop?: () => void;
+  @property({ attribute: false }) delivery?: ConversationDelivery;
   @property({ attribute: false }) composerContributions: readonly QualifiedComposerContribution[] = [];
   @property({ attribute: false }) onPluginNotice?: (message: string, severity: "info" | "warning" | "error") => void;
   @property({ attribute: false }) onSelectModel?: () => void;
@@ -446,7 +447,7 @@ export class PromptEditor extends LitElement {
    * An Enter pressed while a send was being written: it sends once that write succeeds; a refused write drops it, and the refusal notice covers it.
    * A composer unmounted by then does not send it: what it holds is not on screen any more, and its words wait in the stored draft (clearSent).
    */
-  private sendAfterWrite: { behavior: "steer" | "followUp" | undefined } | undefined;
+  private sendAfterWrite: { lifetime: AbortSignal; behavior: "steer" | "followUp" | undefined } | undefined;
   private draftRefused = false;
   /** The send being written to the outbox while `preparingSend`; a plugin's press waits for it. */
   private preparing: Promise<unknown> = Promise.resolve();
@@ -536,7 +537,7 @@ export class PromptEditor extends LitElement {
           ${this.renderHistoryButton()}
           ${this.renderComposerContributions("trailing")}
           <button class="icon-button send-button" title=${queuesInput ? "Steer — joins the current turn at the next safe point" : "Send message"} aria-label=${queuesInput ? "Steer current response (queued if busy)" : "Send message"} ?disabled=${this.preparingSend} @click=${() => { void this.send(this.canSteer ? "steer" : "followUp"); }}>${this.canSteer ? renderSteerIcon() : queuesInput ? renderQueueIcon() : renderSendIcon()}</button>
-          <button class="icon-button stop-button" ?disabled=${!this.canStop} title=${this.canStop ? "Stop current work and clear queued messages" : "Nothing running"} aria-label="Stop current work" @click=${() => this.onStop?.()}>${renderStopIcon()}</button>
+          <button class="icon-button stop-button" ?disabled=${!this.canStop} title=${this.canStop ? "Stop current work and clear queued messages" : "Nothing running"} aria-label="Stop current work" @click=${() => { void this.delivery?.stop(); }}>${renderStopIcon()}</button>
         </div>
       </footer>
       ${this.renderAttachmentZoom()}
@@ -620,7 +621,10 @@ export class PromptEditor extends LitElement {
       const now = currentComposerScope(scope);
       if (!sameComposerScope(now, this.composerScope())) {
         const key = draftStorageKey(now.machineId, now.sessionId);
-        if (key !== undefined) this.restoreTakenBack(key, { text: "", ...returned });
+        if (key === undefined) return;
+        const stored = returnWordsToSavedDraft(key, { text: "", ...returned });
+        const note = returnedWordsNotice(stored, attachmentShortfallNote(returned.shortfall));
+        if (note !== undefined) this.onPluginNotice?.(note, stored ? "warning" : "error");
         return;
       }
       this.attachments = [...this.attachments, ...returned.attachments.map((attachment, index) => this.withAttachmentId(capturedAttachmentOf(attachment, index)))];
@@ -756,6 +760,7 @@ export class PromptEditor extends LitElement {
   }
 
   private renderPendingPrompts() {
+    const delivery = this.delivery;
     const now = Date.now();
     const messages = this.pendingPrompts.filter((prompt) => prompt.kind === "message");
     const lingering = messages.filter((prompt) => !(now - Date.parse(prompt.at) < DELIVERY_GRACE_MS) && !this.rowedMessageIds.has(prompt.clientMessageId));
@@ -776,7 +781,7 @@ export class PromptEditor extends LitElement {
             <div class="pending-prompt">
               <span class="pending-prompt-text">${prompt.text.slice(0, 80)}${prompt.text.length > 80 ? "…" : ""}</span>
               <span class="pending-prompt-state">${words.text}</span>
-              ${deliveryTakesBack(state) ? html`<button type="button" @click=${() => { void this.takeBackMessage({ clientMessageId: prompt.clientMessageId, text: prompt.text, ...(prompt.attachments === undefined ? {} : { attachments: prompt.attachments }), ...(prompt.behavior === undefined ? {} : { kind: prompt.behavior }) }); }}>Take back</button>` : nothing}
+              ${deliveryTakesBack(state) && delivery !== undefined ? html`<button type="button" @click=${() => { void this.takeBackMessage(delivery, prompt); }}>Take back</button>` : nothing}
             </div>
           `;
         })}
@@ -1465,40 +1470,9 @@ export class PromptEditor extends LitElement {
     return key === "" ? [] : loadPendingPrompts(key);
   }
 
-  /**
-   * Take a message back (docs/design/message-states.md, "Operations"). One still in this browser's
-   * outbox is withdrawn here, its words back at once, and the machine is told in its place; one the
-   * machine already answered is asked of the machine after everything written before it, and its
-   * words come back once the machine confirms.
-   */
-  async takeBackMessage(message: { clientMessageId: string; text: string; attachments?: PromptAttachment[]; shortfall?: AttachmentShortfall; kind?: "steer" | "followUp"; scope?: OperationScope }): Promise<TakeBackPath> {
-    const bound = message.scope ?? this.scope();
-    if (bound === undefined) return "notWritten";
-    const held = heldWords(renamedOperationTarget(bound).key, message.clientMessageId);
-    const loaded = held === undefined ? undefined : await loadPayload(held);
-    const attachments = (loaded?.kind === "ready" ? loaded.record.attachments : undefined) ?? message.attachments;
-    const count = held?.attachmentRef?.count ?? 0;
-    const shortfall = message.shortfall ?? (attachments === undefined && count > 0 ? { missing: count, unknown: false } : undefined);
-    const { scope, key } = renamedOperationTarget(bound);
-    const withdrawn = withdrawLocally(key, message.clientMessageId);
-    if (withdrawn !== undefined) {
-      this.restoreTakenBack(key, { text: withdrawn.text, attachments: attachments ?? withdrawn.attachments ?? [], ...(shortfall === undefined ? {} : { shortfall }) });
-      if (this.outboxKey() === key) this.pendingPrompts = this.pendingPromptsForSession();
-      return "withdrawnHere";
-    }
-    if (!await appendTakeBack(key, { clientMessageId: message.clientMessageId, text: message.text, scope, ...(attachments === undefined ? {} : { attachments }), ...(shortfall === undefined ? {} : { shortfall }), ...(message.kind === undefined ? {} : { behavior: message.kind }) })) {
-      if (this.outboxKey() === key) this.onPluginNotice?.("This browser could not store the take-back, so the message was not taken back.", "error");
-      return "notWritten";
-    }
-    if (this.outboxKey() === key) this.pendingPrompts = this.pendingPromptsForSession();
-    return "sentToMachine";
-  }
-
-  private restoreTakenBack(key: string, prompt: { text: string; attachments: readonly PromptAttachment[]; shortfall?: AttachmentShortfall }): void {
-    if (this.outboxKey() === key) { this.takeBack(prompt); return; }
-    const stored = returnWordsToSavedDraft(key, prompt);
-    const note = returnedWordsNotice(stored, attachmentShortfallNote(prompt.shortfall));
-    if (note !== undefined) this.onPluginNotice?.(note, stored ? "warning" : "error");
+  private async takeBackMessage(delivery: ConversationDelivery, prompt: PendingPrompt): Promise<void> {
+    const result = await delivery.takeBack(prompt.clientMessageId, { text: prompt.text, kind: prompt.behavior, attachments: prompt.attachments, imageCount: prompt.attachmentRef?.count });
+    if (result === "notWritten" && delivery === this.delivery) this.onPluginNotice?.("This browser could not store the take-back, so the message was not taken back.", "error");
   }
 
   /** The session this composer writes for, with the folder its operations run in; undefined until both are known. */
@@ -1518,14 +1492,16 @@ export class PromptEditor extends LitElement {
 
   private async sendComposerDraft(streamingBehavior: "steer" | "followUp" | undefined, via: string | undefined): Promise<DraftSendOutcome> {
     if (this.preparingSend) {
-      if (via === undefined) this.sendAfterWrite = { behavior: streamingBehavior };
+      if (via === undefined) this.sendAfterWrite = { lifetime: this.scopeExit.signal, behavior: streamingBehavior };
       return "busy";
     }
     // A file still being read belongs to this message. Sending without it is
     // how one submission became a text message plus a bodiless image.
     if (this.attachingCount > 0) {
+      const lifetime = this.scopeExit.signal;
       await this.attachingSettled;
-      return await this.send(streamingBehavior, via);
+      if (lifetime.aborted) return "left";
+      return this.send(streamingBehavior, via);
     }
     const originalDraft = this.draft;
     const text = originalDraft.trim();
@@ -1542,22 +1518,32 @@ export class PromptEditor extends LitElement {
     const outcome = await written;
     const next = this.sendAfterWrite;
     this.sendAfterWrite = undefined;
-    if (outcome === "written" && next !== undefined && this.isConnected) void this.send(next.behavior);
+    if (outcome === "written" && next !== undefined && !next.lifetime.aborted && this.isConnected) void this.send(next.behavior);
     return outcome;
   }
 
   private async writeDraft(originalDraft: string, text: string, pending: PendingAttachment[], behavior: "steer" | "followUp" | undefined, via: string | undefined): Promise<DraftSendOutcome> {
+    const scope = this.scope();
+    if (scope === undefined) {
+      this.noticeWriteRefused();
+      return "notStored";
+    }
     const key = this.outboxKey();
-    const attachments = pending.length > 0 ? this.currentAttachments() : undefined;
-    const delivery = this.effectiveAttachmentDelivery();
+    const files = pending.length > 0 ? { attachments: this.currentAttachments(), delivery: this.effectiveAttachmentDelivery() } : undefined;
+    const input = { text, behavior, files, via };
     try {
-      const written = await this.writeOperation(operationKindOf(text, attachments !== undefined), text, behavior, attachments === undefined ? undefined : { attachments, delivery }, via);
-      if (!written) {
-        if (this.outboxKey() === key) this.onPluginNotice?.("This browser could not store the message, so it was not sent. It is still in the composer.", "error");
-        return "notStored";
+      const receipt = this.delivery === undefined
+        ? await submit(scope, input, (record) => { this.onOutgoingWritten?.(record); })
+        : await this.delivery.send(input);
+      if (receipt.kind !== "written") {
+        if (receipt.kind === "notStored" && this.outboxKey() === key) this.noticeWriteRefused();
+        return receipt.kind;
       }
-      if (key !== "") rememberPromptHistory(key, text, pending);
-      this.clearSent(key, { draft: originalDraft, attachments: pending });
+      const resolved = currentComposerScope(scope);
+      const writtenKey = draftStorageKey(resolved.machineId, resolved.sessionId) ?? key;
+      if (this.outboxKey() === writtenKey) this.pendingPrompts = this.pendingPromptsForSession();
+      rememberPromptHistory(writtenKey, text, pending);
+      this.clearSent(writtenKey, { draft: originalDraft, attachments: pending });
       return "written";
     } catch {
       if (this.outboxKey() === key) this.onPluginNotice?.("This browser could not keep the attachments. The message and attachments are still in the composer.", "error");
@@ -1632,25 +1618,8 @@ export class PromptEditor extends LitElement {
     if (stored.startsWith(sent.draft)) saveDraft(key, stored.slice(sent.draft.length).trimStart());
   }
 
-  /**
-   * Send words that did not come from the composer - a message card's own Send - the one way every
-   * message goes: written to this session's outbox, after everything written before it.
-   */
-  async sendText(text: string, behavior: "steer" | "followUp"): Promise<void> {
-    if (text.trim() === "") return;
-    if (!await this.writeOperation("message", text.trim(), behavior, undefined)) this.onPluginNotice?.("This browser could not store the message, so it was not sent.", "error");
-  }
-
-  /** Write one operation at the end of the outbox and show its row; the engine hears the write and sends it. Returns whether it was written. */
-  private async writeOperation(kind: OperationKind, text: string, behavior: "steer" | "followUp" | undefined, files: { attachments: PromptAttachment[]; delivery: PromptAttachmentDelivery } | undefined, via?: string): Promise<boolean> {
-    const key = this.outboxKey();
-    const scope = this.scope();
-    if (key === "" || scope === undefined) return false;
-    const written = await writeOutgoingOperation(key, { kind, scope, text, behavior, files, via });
-    if (written === undefined) return false;
-    if (this.outboxKey() === key) this.pendingPrompts = this.pendingPromptsForSession();
-    this.onOutgoingWritten?.(written);
-    return true;
+  private noticeWriteRefused(): void {
+    this.onPluginNotice?.("This browser could not store the message, so it was not sent. It is still in the composer.", "error");
   }
 
   /** A draft this browser refused to store is said once, until a save succeeds again. */
@@ -1682,11 +1651,12 @@ const MISSING_STATUS_LOOK: Readonly<Record<StatusArrival, { readonly row: string
 };
 
 /** What one press of Send did with the composer's contents. */
-type DraftSendOutcome = "written" | "handledHere" | "empty" | "notStored" | "busy";
+type DraftSendOutcome = "written" | "handledHere" | "empty" | "notStored" | "busy" | "left";
 
 const PLUGIN_SEND_RESULT: Readonly<Record<Exclude<DraftSendOutcome, "busy">, ComposerSendResult>> = {
   written: "sent",
   handledHere: "sent",
+  left: "left",
   empty: "empty",
   notStored: "not-stored",
 };
@@ -1762,19 +1732,6 @@ export function composerPlaceholder(): HTMLElement {
   hints.textContent = "/ @ #";
   wrap.append(label, hints);
   return wrap;
-}
-
-/** How a take-back went: withdrawn on this device (never sent), asked of the machine, or not written at all. */
-export type TakeBackPath = "withdrawnHere" | "sentToMachine" | "notWritten";
-
-
-/**
- * The scope and outbox key a take-back writes under, read again after each await: a session still
- * starting can get its real id meanwhile, and its outbox moves there (renameComposerScope).
- */
-function renamedOperationTarget(bound: OperationScope): { scope: OperationScope; key: string } {
-  const scope = { ...bound, sessionId: renamedSessionId(bound.machineId, bound.sessionId) };
-  return { scope, key: machineSessionKey(scope.machineId, scope.sessionId) };
 }
 
 /** Whether a composer contribution draws now; one whose `available` throws does not. */
