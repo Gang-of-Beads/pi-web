@@ -626,6 +626,14 @@ function chatMessageModelLabel(message: ChatLine): string | undefined {
   return model.provider !== undefined && model.provider !== "" ? `${model.provider}/${id}` : id;
 }
 
+const NON_FIELD_INPUT_TYPES: ReadonlySet<string> = new Set(["button", "submit", "reset", "image", "hidden"]);
+
+/** A control the reader edits or chooses in: a text field, a choice, a picker; not a button, link or summary. */
+function isFormField(element: HTMLElement): boolean {
+  if (element.isContentEditable || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) return true;
+  return element instanceof HTMLInputElement && !NON_FIELD_INPUT_TYPES.has(element.type);
+}
+
 @customElement("chat-view")
 export class ChatView extends LitElement {
   @property({ attribute: false }) messages: ChatLine[] = [];
@@ -1157,6 +1165,7 @@ export class ChatView extends LitElement {
     window.addEventListener("focus", this.onWindowFocus);
     document.addEventListener("contextmenu", this.onDocumentPointerEnd);
     window.visualViewport?.addEventListener("resize", this.onViewportResize);
+    this.observeStreamingContent();
   }
 
   protected override firstUpdated(): void {
@@ -1185,6 +1194,8 @@ export class ChatView extends LitElement {
     this.observedDock = undefined;
     this.contentResizeObserver?.disconnect();
     this.contentResizeObserver = undefined;
+    this.contentRowsWatch?.disconnect();
+    this.contentRowsWatch = undefined;
     this.observedContent = undefined;
     this.chatResizeObserver?.disconnect();
     this.chatResizeObserver = undefined;
@@ -1417,29 +1428,44 @@ export class ChatView extends LitElement {
     "stop-following": () => { this.pinnedToBottom = false; return true; },
   };
   private contentResizeObserver: ResizeObserver | undefined;
-  private observedContent: string | undefined;
+  private contentRowsWatch: MutationObserver | undefined;
+  private observedContent: HTMLElement | undefined;
 
   /**
-   * The last row, watched so its growth is corrected before the paint.
+   * Every row, watched so its growth is corrected before the paint.
    *
    * `updated()` holds the bottom for this component's own renders, and the frame
    * loop covers everything else - but only on the next frame, so a big one-shot
    * growth (a tool result filling in, a whole answer landing) paints one frame
    * 988px short of the bottom in the probe's worst case. A ResizeObserver fires
    * after layout and before paint, which is the one hook that can correct it in
-   * time. The watched element is re-pointed on every render, because the last
-   * row is what grows while an answer streams.
+   * time. Every row of the transcript is watched, and a row is watched from the
+   * moment it is added: re-pointing the watch on a render whose row count and row
+   * ids had not changed left a row that replaced another unwatched (rows carry no
+   * ids), and each line it grew painted pushed down for a frame (owner report,
+   * phone, 2026-12-17: from the second reply of a turn on).
    */
   private observeStreamingContent(): void {
     if (typeof ResizeObserver === "undefined") return;
-    const rows = [...(this.chat?.children ?? [])];
-    const signature = `${String(rows.length)}:${rows[0]?.id ?? ""}:${rows.at(-1)?.id ?? ""}`;
-    if (this.observedContent === signature) return;
-    this.observedContent = signature;
+    const chat = this.chat ?? undefined;
+    if (chat === undefined || this.observedContent === chat) return;
+    this.observedContent = chat;
     this.contentResizeObserver?.disconnect();
-    this.contentResizeObserver = new ResizeObserver(() => { this.holdBottomEdge(); });
-    for (const row of rows) this.contentResizeObserver.observe(row);
+    this.contentRowsWatch?.disconnect();
+    this.contentRowsWatch = undefined;
+    const resize = new ResizeObserver(() => { this.holdBottomEdge(); });
+    for (const row of chat.children) resize.observe(row);
+    this.contentResizeObserver = resize;
+    if (typeof MutationObserver === "undefined") return;
+    this.contentRowsWatch = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.removedNodes) if (node instanceof Element) resize.unobserve(node);
+        for (const node of record.addedNodes) if (node instanceof Element) resize.observe(node);
+      }
+    });
+    this.contentRowsWatch.observe(chat, { childList: true });
   }
+
 
   /**
    * Assign only on a change.
@@ -3092,11 +3118,18 @@ export class ChatView extends LitElement {
    * The transcript's own last row can be a dialog card taller than the screen. Landing on the
    * bottom puts the caret the reader just tapped back off the top, on every frame of the keyboard
    * animation, over Safari's own reveal: `nearest` moves nothing when the field is in view.
+   *
+   * Only a form field is revealed. A tap leaves focus on whatever it hit, a thinking block's summary
+   * or a row's button, and revealing that pulled every bottom hold back up to it: while a reply
+   * streamed, each new line painted pushed below the activity strip, sprang back a frame later, and
+   * the jump key blinked (owner report, phone, 2026-12-17). A field is revealed in the same call as
+   * the hold, growth included, so the frame that paints keeps the caret in view.
    */
   private revealFieldInTranscript(): void {
     const chat = this.chat;
     const focus = deepActiveElement(this.ownerDocument);
-    if (chat !== undefined && focus instanceof HTMLElement && focus !== chat && composedContains(chat, focus)) focus.scrollIntoView({ block: "nearest" });
+    if (chat === undefined || !(focus instanceof HTMLElement) || focus === chat || !composedContains(chat, focus) || !isFormField(focus)) return;
+    focus.scrollIntoView({ block: "nearest" });
   }
 
   private holdBottomEdge(): void {
