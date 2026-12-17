@@ -6,8 +6,9 @@ allowBuilds:
   node-pty: true
   protobufjs: true
 
-# Two dev-time advisories Dependabot reports: eslint/typescript-eslint pull minimatch 10.x and
-# @fastify/static pulls glob 13.x. Both fixes are outside those majors' ranges.
+# Keep patched floors until pi drops its exact minimatch 11.0.9 and semver 7.8.5 pins.
+# ESLint and @fastify/static also need newer majors of minimatch and glob respectively.
 overrides:
-  minimatch@<11.0.1: ^11.0.9
+  minimatch@<11.0.10: ^11.0.10
+  semver@>=7.0.0 <7.8.6: ^7.8.6
   glob@>=9.0.0 <14.0.2: ^14.0.6
