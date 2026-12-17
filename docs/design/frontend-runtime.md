@@ -38,6 +38,12 @@ A row names a machine and a session; a link may name only an ID on that machine.
 
 The frontend supplies its intent counter and selection owner. The runtime prepares the first page, moves to the named machine, places a pending start if needed, and asks for selection. It checks intent and scope across waits. A superseded attempt cannot commit another selection. The frontend decides how to show a pending row, present the destination, record history and focus it. Leaving a reader never cancels shared transcript work. A refusal or a lost first read can end a command before it moves. After selection, the verdict comes from the settled selection or scoped target. A plugin receives the verdict; the default frontend shows progress and failure on the row.
 
+## Conversation lifetime
+
+One client follows one selected conversation. Reading it does not start a socket or acknowledge visibility. Each visit has a handle. It stays the same when the machine resolves that visit's pending creation token to a real session, provided the reader never left that visit. The next read then carries the real ID. A selection change, including `/new`, retires the handle permanently, even if a later visit opens the same ID. Moving a draft is not permission to redirect old commands. No selection and a selected conversation with no rows are different states.
+
+A reader subscribes to invalidations and reads the current handle again after each one. A handle reports its scoped transcript window, sync and status evidence, and dialogs together. The default renderer borrows the owner's rows; an independent reader gets a detached snapshot on demand. History paging and dialog commands check the visit at invocation. Releasing a listener stops its notifications, not the turn or the selected session's recovery. Outbox operations retain their original scope across any change of view.
+
 ## Migration gates
 
 1. **Directory.** Extract the machine and session read surface from plugin activation. The browser feeds roster, reachability, board and run changes; both the default list and plugins consume the same directory. Read before and after subscribing; unsubscribe on leave. Verify two consumers, switching machines during a read, partial vs empty, loss and recovery, removal and disposal. A non-UI reader must work without Lit or a plugin registry.

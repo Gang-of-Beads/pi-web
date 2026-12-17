@@ -1272,8 +1272,11 @@ export class ChatView extends LitElement {
       });
       this.prepareSessionUiState();
     }
-    if (changed.has("sessionId") || changed.has("machineId")) this.forgetDeferredImages();
-    else if (changed.get("machineSocketConnecting") === true && !this.machineSocketConnecting) this.retryImagesAfterLinkReturn();
+    if (changed.has("sessionId") || changed.has("machineId")) {
+      this.loadMoreRequested = false;
+      this.newerRequested = false;
+      this.forgetDeferredImages();
+    } else if (changed.get("machineSocketConnecting") === true && !this.machineSocketConnecting) this.retryImagesAfterLinkReturn();
     if ((changed.has("messages") || changed.has("pendingDialogs")) && this.pinnedToBottom) {
       this.pinnedToBottom = followsAfterRowsChange({
         wasFollowing: this.pinnedToBottom,

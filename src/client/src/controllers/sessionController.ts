@@ -1134,16 +1134,16 @@ export class SessionController {
     const session = state.selectedSession;
     if (!session || state.pageReadEnd !== undefined || state.messagePageStart <= 0) return;
     const machineId = selectedMachineId(state);
-    this.setState({ pageReadEnd: "earlier" });
+    const { current, finish } = this.beginPageRead(session.id, machineId, "earlier");
     try {
       let before = state.messagePageStart;
       let page = await this.readEarlierPage(session, machineId, before);
       const moved = this.getState();
-      if (this.readsFor(session.id, machineId) && moved.messagePageStart !== before && moved.messagePageStart > 0) {
+      if (current() && moved.messagePageStart !== before && moved.messagePageStart > 0) {
         before = moved.messagePageStart;
         page = await this.readEarlierPage(session, machineId, before);
       }
-      if (!this.readsFor(session.id, machineId) || this.getState().messagePageStart !== before) return;
+      if (!current() || this.getState().messagePageStart !== before) return;
       if (this.shrankUnder(page)) {
         void this.refreshSelectedSession();
         return;
@@ -1151,9 +1151,9 @@ export class SessionController {
       const merged = this.transcripts.mergeHistory(this.sessionCacheKey(session.id), page, "neighbour");
       this.setState({ ...merged, newerPendingCount: this.pendingAfter(merged) });
     } catch (error) {
-      this.failedFor(session, error);
+      if (current()) this.failedFor(session, error);
     } finally {
-      if (this.getState().selectedSession?.id === session.id) this.setState({ pageReadEnd: undefined });
+      finish();
     }
   }
 
@@ -1161,10 +1161,19 @@ export class SessionController {
     return this.api.messages(session, { before, limit: MESSAGE_PAGE_SIZE }, machineId);
   }
 
-  /** Whether the reader still has the session a page was read for open on the machine it was read from. */
-  private readsFor(sessionId: string, machineId: string): boolean {
-    const now = this.getState();
-    return now.selectedSession?.id === sessionId && selectedMachineId(now) === machineId;
+  /** A machine switch invalidates the answer immediately. Only a new selection takes ownership of the paging indicator. */
+  private beginPageRead(sessionId: string, machineId: string, end: "earlier" | "newer") {
+    const seq = this.selectionSeq;
+    this.setState({ pageReadEnd: end });
+    return {
+      current: () => {
+        const now = this.getState();
+        return seq === this.selectionSeq && now.selectedSession?.id === sessionId && selectedMachineId(now) === machineId;
+      },
+      finish: () => {
+        if (seq === this.selectionSeq) this.setState({ pageReadEnd: undefined });
+      },
+    };
   }
 
   /**
@@ -1236,17 +1245,17 @@ export class SessionController {
     const session = state.selectedSession;
     if (!session || state.pageReadEnd !== undefined || state.messagePageEnd >= state.messagePageTotal) return;
     const machineId = selectedMachineId(state);
-    this.setState({ pageReadEnd: "newer" });
+    const { current, finish } = this.beginPageRead(session.id, machineId, "newer");
     try {
       let after = state.messagePageEnd;
       let page = await this.readNewerPage(session, machineId, after);
       const moved = this.getState();
-      if (this.readsFor(session.id, machineId) && moved.messagePageEnd !== after && moved.messagePageEnd < moved.messagePageTotal) {
+      if (current() && moved.messagePageEnd !== after && moved.messagePageEnd < moved.messagePageTotal) {
         after = moved.messagePageEnd;
         page = await this.readNewerPage(session, machineId, after);
       }
       const now = this.getState();
-      if (!this.readsFor(session.id, machineId) || now.messagePageEnd !== after || after >= now.messagePageTotal) return;
+      if (!current() || now.messagePageEnd !== after || after >= now.messagePageTotal) return;
       if (this.shrankUnder(page)) {
         void this.refreshSelectedSession();
         return;
@@ -1259,9 +1268,9 @@ export class SessionController {
       }
       this.setState({ ...merged, messages: this.withParkedNotices(key, merged.messages), newerPendingCount: 0 });
     } catch (error) {
-      this.failedFor(session, error);
+      if (current()) this.failedFor(session, error);
     } finally {
-      if (this.getState().selectedSession?.id === session.id) this.setState({ pageReadEnd: undefined });
+      finish();
     }
   }
 
@@ -1281,17 +1290,17 @@ export class SessionController {
     const session = state.selectedSession;
     if (!session || state.pageReadEnd !== undefined || state.messagePageEnd >= state.messagePageTotal) return;
     const machineId = selectedMachineId(state);
-    this.setState({ pageReadEnd: "newer" });
+    const { current, finish } = this.beginPageRead(session.id, machineId, "newer");
     try {
       const page = await this.api.messages(session, { limit: MESSAGE_PAGE_SIZE }, machineId);
-      if (!this.readsFor(session.id, machineId)) return;
+      if (!current()) return;
       const key = this.sessionCacheKey(session.id);
       const merged = this.transcripts.mergeHistory(key, page, "newest");
       this.setState({ ...merged, messages: this.withParkedNotices(key, merged.messages), newerPendingCount: 0 });
     } catch (error) {
-      this.failedFor(session, error);
+      if (current()) this.failedFor(session, error);
     } finally {
-      if (this.getState().selectedSession?.id === session.id) this.setState({ pageReadEnd: undefined });
+      finish();
     }
   }
 
@@ -1824,13 +1833,13 @@ export class SessionController {
         if (result.type === "unsupported") this.returnToComposer?.({ machineId, sessionId: session.id }, { text, attachments: [], notice: result.message });
       }
       else if (result.type === "select" || result.type === "tree") this.setState(noticePatch(noticeForReader(`Command “${text}” is asking a question; open the session and run it again.`)));
-      this.markCachedNewSessionPersisted(session);
+      if (selectedMachineId(this.getState()) === machineId) this.markCachedNewSessionPersisted(session);
       this.settleCommandRow(ledgerId, result);
     } catch (error) {
-      if (this.getState().selectedSession?.id === session.id) this.setState({ messages: [...this.getState().messages, textMessage("system", sendRefusalWords(error))], ...noticePatch(sendRefusalNotice(error, machineId)) });
+      if (this.isSelectedSessionIdentity(session.id, machineId)) this.setState({ messages: [...this.getState().messages, textMessage("system", sendRefusalWords(error))], ...noticePatch(sendRefusalNotice(error, machineId)) });
       this.settleLedgerRow(ledgerId, { state: "failed", resultText: sendRefusalWords(error) });
     } finally {
-      this.markSendingPrompt(session.id, false);
+      if (selectedMachineId(this.getState()) === machineId) this.markSendingPrompt(session.id, false);
     }
   }
 
@@ -2563,12 +2572,7 @@ export class SessionController {
     try {
       const response = await close(session, machineId);
       if (!this.isCurrentSessionSelection(session.id, machineId, selectionSeq)) {
-        // The close is a statement about the session it was asked in, not
-        // about wherever the user has navigated to meanwhile: its fresh
-        // status still goes to the map the rows and the next selection read.
-        // The card state on screen belongs to the other session and stays
-        // untouched.
-        this.applyStatusToMap(response.sessionStatus);
+        this.applyStatusToMap(machineId, response.sessionStatus);
         return;
       }
       // When this call closed the dialog, it is settled right away; the
@@ -2617,8 +2621,9 @@ export class SessionController {
   }
 
   /** Write one session's fresh status into the shared map without touching the selected session's card state. */
-  private applyStatusToMap(status: SessionStatus): void {
+  private applyStatusToMap(machineId: string, status: SessionStatus): void {
     const state = this.getState();
+    if (this.disposed || selectedMachineId(state) !== machineId) return;
     this.setState({ sessionStatuses: { ...state.sessionStatuses, [status.sessionId]: status } });
   }
 
@@ -2796,7 +2801,7 @@ export class SessionController {
 
   private forgottenCreation(open: SessionInfo): boolean {
     if (isClientPendingStartSessionInfo(open)) return false;
-    if (!isCachedNewSessionInfo(open) && !this.createdHere.has(open.id)) return false;
+    if (!isCachedNewSessionInfo(open) && !this.createdHere.has(this.sessionCacheKey(open.id))) return false;
     if (!isTransientNewSessionInfo(open, this.statusForSession(open)) || open.messageCount !== 0) return false;
     return this.transcripts.cachedView(this.sessionCacheKey(open.id)).messages.length === 0;
   }
@@ -3106,13 +3111,13 @@ export class SessionController {
       return;
     }
 
-    this.createdHere.set(session.id, tempId);
+    this.createdHere.set(machineSessionKey(pending.machineId, session.id), tempId);
     const cachedSession = markCachedNewSessionInfo(session, pending.machineId, tempId);
     if (pending.ask === "create" || stillHeld) rememberCachedNewSession(cachedSession, pending.machineId);
     this.moveComposerState(pending.machineId, tempId, session.id);
     const state = this.getState();
     const current = this.isCurrentPendingStart(pending);
-    const wasSelected = state.selectedSession?.id === tempId || state.selectedSession?.id === session.id;
+    const wasSelected = selectedMachineId(state) === pending.machineId && (state.selectedSession?.id === tempId || state.selectedSession?.id === session.id);
     this.setState({
       ...(current ? { sessions: replacePendingSessionInList(state.sessions, tempId, cachedSession) } : {}),
       sessionActivities: omitSessionActivity(state.sessionActivities, tempId),
@@ -3402,7 +3407,7 @@ export class SessionController {
    */
   private remakeToken(session: SessionInfo, machineId: string): string | undefined {
     if (!supportsPiWebCapability(this.getState().machineRuntimes[machineId], PI_WEB_CAPABILITIES.sessionCreateRemakes)) return undefined;
-    return this.createdHere.get(session.id) ?? (isCachedNewSessionInfo(session) ? session.startupToken : undefined);
+    return this.createdHere.get(machineSessionKey(machineId, session.id)) ?? (isCachedNewSessionInfo(session) ? session.startupToken : undefined);
   }
 
   private markCachedNewSessionPersisted(session: SessionInfo): void {

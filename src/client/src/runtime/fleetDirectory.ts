@@ -8,6 +8,7 @@ import { sessionLocationVerdict } from "../sessionLocationVerdict";
 import type { BoardAnswer, SessionBoard } from "../sync/sessionBoard";
 import type { ReadFact } from "../sync/readPhase";
 import { deepFrozen } from "./deepFrozen";
+import { notifyAll } from "./notifyAll";
 
 /** The roster as the app holds it. */
 export interface FleetRoster {
@@ -287,17 +288,6 @@ function placement(board: SessionBoard, cwd: string): { projectId?: string; work
     .filter((workspace) => sessionLocationVerdict(cwd, workspace.path) === "described")
     .sort((left, right) => right.path.length - left.path.length)[0];
   return holding === undefined ? {} : { projectId: holding.projectId, workspaceId: holding.id };
-}
-
-function notifyAll<T>(listeners: ReadonlySet<(value: T) => void>, value: T, label: string): void {
-  for (const listener of [...listeners]) {
-    if (!listeners.has(listener)) continue;
-    try {
-      listener(value);
-    } catch (error) {
-      console.error(`A ${label} listener failed`, error);
-    }
-  }
 }
 
 /** Stop waiting on abort, preserving non-Error reasons as the cause. Other readers still get the answer. */
