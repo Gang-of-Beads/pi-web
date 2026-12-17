@@ -404,7 +404,13 @@ export const sessionsApi = {
   archiveMany: (sessions: readonly SessionRef[], machineId = "local", init?: Pick<RequestInit, "keepalive">) => request(`${machinePrefix(machineId)}/sessions/bulk/archive`, parseSessionBulkArchiveResponse, { ...init, method: "POST", body: sessionBulkMutationBody(sessions) }),
   deleteArchivedMany: (sessions: readonly SessionRef[], machineId = "local", init?: Pick<RequestInit, "keepalive">) => request(`${machinePrefix(machineId)}/sessions/bulk/delete-archived`, parseSessionBulkDeleteArchivedResponse, { ...init, method: "POST", body: sessionBulkMutationBody(sessions) }),
   messages: (session: SessionRef, options?: { limit?: number; before?: number }, machineId = "local") => request(messagePath(session, options, machineId), parseMessagePage),
-  status: (session: SessionRef, machineId = "local") => request(sessionQueryPath(session, "status", machineId), parseSessionStatus),
+  /**
+   * Concurrent GETs share a response by URL. A startup dialog read can still answer not-found
+   * after creation succeeded; the ready session must never adopt that answer as proof of loss.
+   * `startup=1` separates the two reads on the client. The daemon ignores it.
+   */
+  status: (session: SessionRef, machineId = "local", phase: "startup" | "ready" = "ready") =>
+    request(`${sessionQueryPath(session, "status", machineId)}${phase === "startup" ? "&startup=1" : ""}`, parseSessionStatus),
   streamSnapshot: (session: SessionRef, machineId = "local") => request(sessionQueryPath(session, "stream-snapshot", machineId), parseSessionStreamSnapshot),
   /** Gap repair: replay frames after the client's last seen seq in its epoch, or resync. */
   streamSync: (session: SessionRef, sinceSeq: number, machineId = "local", epoch?: string) =>

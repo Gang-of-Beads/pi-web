@@ -4229,7 +4229,7 @@ export class SessionController {
   private resyncPendingStartDialogs(pending: PendingSessionStart): void {
     const backendSessionId = pending.backendSessionId;
     if (backendSessionId === undefined) return;
-    void this.api.status({ id: backendSessionId, cwd: pending.cwd }, pending.machineId).then(
+    void this.api.status({ id: backendSessionId, cwd: pending.cwd }, pending.machineId, "startup").then(
       (status) => {
         // Guard before applying: this unordered snapshot can land after the
         // readiness swap made the real session selected, and a stale replace
