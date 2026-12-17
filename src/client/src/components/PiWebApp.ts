@@ -93,6 +93,8 @@ import { projectFolderAccess } from "../plugins/projectFolderAccess";
 import { PluginRegistry, installPluginRuntimeScope, installWorkspaceLabelScope, installWorkspacePanelScope, type PluginFleetSource, type ShownPage } from "../plugins/registry";
 import { sessionLocationVerdict } from "../sessionLocationVerdict";
 import { PluginFleetHost } from "../plugins/pluginFleetHost";
+import { FleetDirectory, type FleetRoster } from "../runtime/fleetDirectory";
+import { SessionRunWatch } from "../runtime/sessionRunWatch";
 import { ListEntryPort } from "../plugins/listEntries";
 import { runAskedBy, runStartTranscript } from "../plugins/runAskedBy";
 import { storedDeviceId } from "../operationLog";
@@ -583,11 +585,12 @@ export class PiWebApp extends LitElement {
     {
       urlSessionId: () => readRoute().sessionId,
       onStreamFrame: (scope, event) => {
-        this.pluginFleet.streamFrame(scope.machineId, scope.sessionId, event);
+        this.sessionRuns.streamFrame(scope.machineId, scope.sessionId, event);
+        this.pluginFleet.streamFrame(scope.machineId, event);
         if (event.type === "pi.event" && event.bus !== undefined) this.sessionBus.frame(scope.machineId, scope.sessionId, event.bus);
       },
       onStreamLost: (scope) => {
-        this.pluginFleet.streamLost(scope.machineId, scope.sessionId);
+        this.sessionRuns.streamLost(scope.machineId, scope.sessionId);
         this.sessionBus.streamLost(scope.machineId, scope.sessionId);
       },
       onSelectedSessionReady: ({ machineId, session }) => {
@@ -702,7 +705,6 @@ export class PiWebApp extends LitElement {
   });
   private readonly unsubscribeSessionBoards = this.sessionBoards.subscribe(() => {
     this.mirrorSessionBoard();
-    this.pluginFleet.changed();
     if (this.quickSwitcherOpen && this.quickOpenScope === "all") this.requestUpdate();
   });
   private readonly piWebStatusController = new PiWebStatusController(
@@ -728,7 +730,10 @@ export class PiWebApp extends LitElement {
   private readonly machineNavigation = new SessionStorageMachineNavigationMemory();
   private readonly terminalSelection = new SessionStorageTerminalSelectionMemory();
   private readonly appShell = new AppShellController(this);
-  private readonly machineProbes = new MachineProbeController(this, () => this.state.machines);
+  private readonly machineProbes = new MachineProbeController(() => {
+    this.scheduleRosterChange();
+    this.requestUpdate();
+  }, () => this.state.machines);
   private readonly browserResume = new BrowserResumeController({
     onResumeSignal: () => { this.handleBrowserResumeSignal(); },
     refreshAfterResume: () => this.refreshAfterBrowserResume(),
@@ -775,19 +780,43 @@ export class PiWebApp extends LitElement {
   /** The notice the deep-link ladder last raised: raised again only when its words change, so a dismissed one stays dismissed. */
   private remoteRouteRestoreNotice: string | undefined;
   private remoteRouteRestoreInProgress = false;
-  /** What browser plugins read of the fleet, and the facts they hear (issue #57). Declared before the registry, which opens one per plugin as it registers. */
-  private readonly pluginFleet: PluginFleetHost = new PluginFleetHost({
-    roster: () => ({ loaded: this.state.machinesLoad === "loaded", machines: this.state.machines, selectedMachineId: selectedMachineId(this.state) }),
+  private rosterChangeQueued = false;
+
+  /** Settle the whole state patch or probe round before calling a reader that can navigate again. */
+  private scheduleRosterChange(): void {
+    if (this.rosterChangeQueued) return;
+    this.rosterChangeQueued = true;
+    queueMicrotask(() => {
+      this.rosterChangeQueued = false;
+      this.directory.rosterChanged();
+    });
+  }
+
+  private readonly roster = (): FleetRoster => ({ loaded: this.state.machinesLoad === "loaded", machines: this.state.machines, selectedMachineId: selectedMachineId(this.state) });
+  private readonly sessionRuns: SessionRunWatch = new SessionRunWatch({
+    changed: (machineId) => { this.directory.runsChanged(machineId); },
+    started: (machineId, sessionId) => { this.pluginFleet.runStarted(machineId, sessionId); },
+    ended: (machineId, sessionId, outcome) => { this.pluginFleet.runEnded(machineId, sessionId, outcome); },
+  }, (machineId, sessionId) => selectedMachineId(this.state) === machineId && this.state.selectedSession?.id === sessionId);
+  private readonly directory: FleetDirectory = new FleetDirectory({
+    roster: this.roster,
     reachability: (machine) => this.machineProbes.confirmedView(machine),
     watchReachability: (owner, wanted) => { this.machineProbes.setVisible(owner, wanted); },
     boards: this.sessionBoards,
+    runs: this.sessionRuns,
+    machinesChanged: (previous, next, removed) => { this.pluginFleet.machinesChanged(previous, next, removed); },
+  });
+  /** What browser plugins read of the fleet, and the facts they hear (issue #57). Declared before the registry, which opens one per plugin as it registers. */
+  private readonly pluginFleet: PluginFleetHost = new PluginFleetHost({
+    roster: this.roster,
+    directory: this.directory,
+    watchReachability: (owner, wanted) => { this.machineProbes.setVisible(owner, wanted); },
     locateSession: (machineId, sessionId) => locateSessionOnMachine(sessionId, machineId),
     openSession: (machineId, session) => this.openSessionFromQuickSwitcher(session, machineId),
     navigationIntent: () => {
       const intent = this.navigation.latest();
       return () => this.navigation.isCurrent(intent);
     },
-    holdsStream: (machineId, sessionId) => selectedMachineId(this.state) === machineId && this.state.selectedSession?.id === sessionId,
     runStartTranscript: (machineId, sessionId) => (this.showsLoadedTranscript(machineId, sessionId) ? runStartTranscript(this.state.messages) : "unseen"),
     askedBy: (machineId, sessionId, atStart) => (this.showsLoadedTranscript(machineId, sessionId) ? runAskedBy(this.state.messages, storedDeviceId(), atStart) : "unknown"),
     management: {
@@ -811,7 +840,7 @@ export class PiWebApp extends LitElement {
   /** What plugins add to the Navigate lists and the session search's sections (r145, r150). */
   private readonly listEntries = new ListEntryPort({
     registry: this.plugins,
-    machine: (machineId) => this.pluginFleet.listedMachine(machineId),
+    machine: (machineId) => this.directory.listedMachine(machineId),
     requestRender: () => { this.requestUpdate(); },
     actionFailed: (title, error) => { this.handleMessageActionFailed(title, error); },
   });
@@ -1280,6 +1309,7 @@ export class PiWebApp extends LitElement {
 
   /** A page going away sends what its Undo window held, kept alive past the unload (owner, 2026-10-21). */
   private readonly onPageHide = () => {
+    this.machineProbes.pageHidden();
     this.instantActions.pageHidden();
   };
 
@@ -1354,7 +1384,6 @@ export class PiWebApp extends LitElement {
     if (!this.quickSwitcherOpen && this.quickOpenWatches.length > 0) this.releaseQuickOpenWatches();
     this.followQuickOpenMachines();
     if (supportsPiWebCapability(this.state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)) setAccessGateOn(true);
-    this.pluginFleet.changed();
     if (this.columnListWasOpen && !this.columnGoToOpen) this.followCornerKeyFocus("goTo");
     this.columnListWasOpen = this.columnGoToOpen;
     this.pruneSavedPlaces();
@@ -1934,7 +1963,11 @@ export class PiWebApp extends LitElement {
     this.projects.dispose();
     this.workspaces.dispose();
     this.machines.dispose();
+    this.releaseQuickOpenWatches();
     this.unsubscribeSessionBoards();
+    this.pluginFleet.dispose();
+    this.directory.dispose();
+    this.machineProbes.dispose();
     this.sessionBoards.dispose();
     if (this.livenessTimer !== undefined) window.clearInterval(this.livenessTimer);
     this.livenessTimer = undefined;
@@ -1959,7 +1992,11 @@ export class PiWebApp extends LitElement {
     if (!patchChangesState(this.state, patch)) return;
     const previous = this.state;
     this.state = { ...this.state, ...patch };
-    if (patch.machines !== undefined) setDirectMachines(directMachinesOf(patch.machines));
+    if (patch.machines !== undefined) {
+      setDirectMachines(directMachinesOf(patch.machines));
+      this.machineProbes.reconcile();
+    }
+    if (previous.machines !== this.state.machines || previous.machinesLoad !== this.state.machinesLoad || previous.selectedMachine !== this.state.selectedMachine) this.scheduleRosterChange();
     if (selectedChatIdentity(previous) !== selectedChatIdentity(this.state)) {
       this.committedChatIdentity = undefined;
       this.readyChatIdentity = undefined;
@@ -1968,7 +2005,7 @@ export class PiWebApp extends LitElement {
     this.announceSessionSelection(previous, this.state);
     this.noteOpenedSession(previous, this.state);
     this.releaseHeldStream(previous, this.state);
-    if (previous.sessionStatuses !== this.state.sessionStatuses) this.pluginFleet.knownStatuses(selectedMachineId(this.state), Object.values(this.state.sessionStatuses));
+    if (previous.sessionStatuses !== this.state.sessionStatuses) this.sessionRuns.knownStatuses(selectedMachineId(this.state), Object.values(this.state.sessionStatuses));
     this.syncUnreadSessionIds();
     this.handleActivityTransition(previous, this.state);
     if (listingSelectionChanged(previous, this.state)) this.workspaces.selectionChanged();
@@ -3081,7 +3118,7 @@ export class PiWebApp extends LitElement {
 
   /** One pass of `rereadAnnounced`: a burst of losses on a lossy link shares it, and asks for at most one more after it (review of 2dcf8caa). */
   private async readAnnounced(machineId: string): Promise<void> {
-    this.pluginFleet.forgetMachine(machineId);
+    this.sessionRuns.forgetMachine(machineId);
     this.refreshMachinePins(machineId);
     this.followPluginChanges(machineId);
     this.sessionBoards.missedAnnouncements(machineId);
@@ -3158,6 +3195,7 @@ export class PiWebApp extends LitElement {
   }
 
   private handleMachineActivityEvent(machineId: string, event: BrowserRealtimeEvent): void {
+    this.sessionRuns.machineFrame(machineId, event);
     this.pluginFleet.machineFrame(machineId, event);
     this.applyBoardEvent(machineId, event);
     if (event.type === "pins.changed") this.refreshMachinePins(machineId);
@@ -3167,6 +3205,7 @@ export class PiWebApp extends LitElement {
   }
 
   private handleRealtimeEvent(machineId: string, event: BrowserRealtimeEvent): void {
+    this.sessionRuns.machineFrame(machineId, event);
     this.pluginFleet.machineFrame(machineId, event);
     if (event.type === "pins.changed") this.refreshMachinePins(machineId);
     else if (event.type === "plugins.changed") this.followPluginChanges(machineId);
@@ -3225,7 +3264,7 @@ export class PiWebApp extends LitElement {
     const left = previous.selectedSession;
     if (left === undefined) return;
     const machineId = selectedMachineId(previous);
-    if (machineId !== selectedMachineId(next) || left.id !== next.selectedSession?.id) this.pluginFleet.streamLost(machineId, left.id);
+    if (machineId !== selectedMachineId(next) || left.id !== next.selectedSession?.id) this.sessionRuns.streamLost(machineId, left.id);
   }
 
   /** A session that came on screen goes to the front of this browser's recent opens. */
@@ -4750,13 +4789,12 @@ export class PiWebApp extends LitElement {
 
   /** The browsed machine's board as it stands: its rows only, and how much of it answered. */
   private mirrorSessionBoard(): void {
-    const machineId = this.browsedMachineId();
-    const board = this.sessionBoards.board(machineId);
+    const { machineId, board, answer } = this.directory.displayBoard(this.browsedMachineId());
     this.quickSwitcherMachineId = board === undefined ? undefined : machineId;
     this.quickSwitcherSessions = board?.sessions ?? [];
     this.quickSwitcherPinnedElsewhere = board?.pinnedElsewhere ?? [];
     this.quickSwitcherWorkspaces = board?.workspaces ?? [];
-    this.quickSwitcherBoardAnswer = this.sessionBoards.answer(machineId);
+    this.quickSwitcherBoardAnswer = answer;
     this.syncUnreadSessionIds();
   }
 

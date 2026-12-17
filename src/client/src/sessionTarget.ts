@@ -1,7 +1,7 @@
 import type { SessionInfo } from "../../shared/apiTypes";
 import type { SessionLocation } from "./api/clients";
 import { LOCAL_MACHINE_ID } from "./machineKeys";
-import { sessionRowKind } from "./sessionOrder";
+import { sessionRowKind } from "./sessionRowKind";
 import { classifyReadError, type ReadFact, type ReadMiss } from "./sync/readPhase";
 import type { Unanswered } from "./sync/scopedResource";
 

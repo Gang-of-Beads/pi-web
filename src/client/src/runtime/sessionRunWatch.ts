@@ -72,6 +72,7 @@ function runEvidence(run: Run, endedOn: FrameSource): RunEvidence {
 }
 
 export interface SessionRunFactSink {
+  changed(machineId: string): void;
   started(machineId: string, sessionId: string): void;
   ended(machineId: string, sessionId: string, outcome: SessionRunOutcome): void;
 }
@@ -88,7 +89,6 @@ export class SessionRunWatch {
   /** Per machine, the runs the page saw going, and the sessions it knows idle. */
   private readonly runs = new Map<string, Map<string, Run>>();
   private readonly idle = new Map<string, Set<string>>();
-  private version = 0;
 
   constructor(private readonly sink: SessionRunFactSink, private readonly holdsStream: (machineId: string, sessionId: string) => boolean) {}
 
@@ -123,13 +123,15 @@ export class SessionRunWatch {
   /** Statuses the page read: a session not running is known idle, so its next run's start is seen. Never a transition. */
   knownStatuses(machineId: string, statuses: Iterable<{ readonly sessionId: string; readonly isStreaming: boolean }>): void {
     const runs = this.runs.get(machineId);
+    let changed = false;
     for (const status of statuses) {
       if (status.isStreaming || runs?.has(status.sessionId) === true) continue;
       const idle = this.idleOf(machineId);
       if (idle.has(status.sessionId)) continue;
       idle.add(status.sessionId);
-      this.version += 1;
+      changed = true;
     }
+    if (changed) this.sink.changed(machineId);
   }
 
   /**
@@ -144,18 +146,13 @@ export class SessionRunWatch {
     }
     this.runs.delete(machineId);
     this.idle.delete(machineId);
-    this.version += 1;
+    this.sink.changed(machineId);
   }
 
   /** Whether a turn runs, as far as the page knows; undefined when it does not know. */
   running(machineId: string, sessionId: string): boolean | undefined {
     if (this.runs.get(machineId)?.has(sessionId) === true) return true;
     return this.idle.get(machineId)?.has(sessionId) === true ? false : undefined;
-  }
-
-  /** Changes whenever what `running` answers may have changed. */
-  get revision(): number {
-    return this.version;
   }
 
   private status(machineId: string, sessionId: string, isStreaming: boolean, source: FrameSource): void {
@@ -166,16 +163,17 @@ export class SessionRunWatch {
       if (run !== undefined) return;
       const wasIdle = idle.delete(sessionId);
       runs.set(sessionId, { startedOn: source, leftStream: !wasIdle, cutHeard: undefined, lastPhase: undefined, lastReply: undefined });
-      this.version += 1;
       if (wasIdle) this.sink.started(machineId, sessionId);
+      this.sink.changed(machineId);
       return;
     }
     if (idle.has(sessionId)) return;
     idle.add(sessionId);
-    this.version += 1;
-    if (run === undefined) return;
-    runs.delete(sessionId);
-    this.sink.ended(machineId, sessionId, OUTCOME[runEvidence(run, source)]);
+    if (run !== undefined) {
+      runs.delete(sessionId);
+      this.sink.ended(machineId, sessionId, OUTCOME[runEvidence(run, source)]);
+    }
+    this.sink.changed(machineId);
   }
 
   private activity(machineId: string, activity: SessionActivity): void {

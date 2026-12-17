@@ -1,0 +1,43 @@
+# A client runtime shared by frontends
+
+The first consumer is the existing UI. The goal is a second frontend that can own every screen and interaction without mounting `PiWebApp`, copying the outbox or implementing another replay loop. The boundaries below are internal until both consumers prove them. No new package, public plugin contract or frontend switch is implied by this record.
+
+## Ownership
+
+| Question | One owner | Not its job |
+| --- | --- | --- |
+| What did a machine answer? | `api/` and sockets: transport, validation, scoped identities | Deciding what is on screen |
+| What do we know now? | `sync/` and resource controllers: merge, gaps, retention, retries | Choosing a visual layout or a route |
+| What can a consumer read or request? | `runtime/`: scoped snapshots, subscriptions and commands over those owners | A second writable copy of `AppState` |
+| What did the reader ask to open? | A navigation intent owned by that frontend, resolved through the runtime | Changing another frontend's selection |
+| What reached the machine? | The operation log, outbox and daemon ledger | Inferring delivery from a component's lifetime |
+| What has the reader seen? | The frontend reports actual visibility; unread state consumes the acknowledgement | Marking a background subscription read |
+| What does a plugin see? | `plugins/`: registration lifetime, allowed channels, compatibility and UI adaptation | Owning a machine or a second network connection |
+
+These are responsibilities, not six copies of each object. `components/` owns focus, scroll, gestures, navigation history and rendering. The browser adapter supplies storage, visibility, connectivity and URL resolution. `src/shared/` remains the wire boundary. Do not export Lit, mutable controllers, credentials or the whole app state as an SDK.
+
+## State and lifetime
+
+Treat independent questions independently. A single `loading` flag cannot describe a remembered list during a reconnect, or a submitted message whose acknowledgement was lost.
+
+- **Identity:** machine, then project/workspace where applicable, then session. A pending creation has its own token until resolved. Being listed, being browsed and being selected are different facts. Never pair data from one scope with commands for another.
+- **Knowledge:** the [object model](object-model.md) owns read phase, refusal and same-key retained data. A list reports coverage separately from its rows. Only a complete answer establishes absence. A remembered row is not proof of a live session; a machine not yet checked is not offline.
+- **Intent:** one open can be pending, settled or superseded. Check identity and intent again after every wait. A later choice wins; releasing a view is not an instruction to stop a turn.
+- **Execution:** accepted, running and finished are different facts. Use [message states](message-states.md) for delivery and [sync convergence](sync-convergence.md) for reconnects. An event is not a snapshot. The extension bus is not the transcript transport.
+- **Lifetime:** one runtime per client instance; many independent readers. A subscription releases only its own interest. The last release ends retry demand, not somebody else's read. Runtime disposal detaches sources and drops listeners. A frontend does not own the daemon's lifetime.
+
+## Directory boundary
+
+A reader takes a snapshot, subscribes, then reads again: the subscription reports changes, not an initial value. The default list uses `displayBoard` for the controller's remembered first paint. A remembered board alone is never a live answer. Independent readers and plugins use `sessions` for frozen rows and coverage, including which rows filled gaps from memory. A one-shot refresh waits for one attempt; only a standing reader asks for retries. Cancelling a wait does not cancel another reader's request.
+
+A plugin owns its fleet handle until deactivation. Releasing it drops subscriptions and invalidates pending navigation; a later activation gets a new handle. Hiding a page cancels unfinished probes without recording a failure. Disposing the client is terminal: a new mount needs a fresh instance, not the old element reattached with disposed data sources.
+
+## Migration gates
+
+1. **Directory.** Extract the machine and session read surface from plugin activation. The browser feeds roster, reachability, board and run changes; both the default list and plugins consume the same directory. Read before and after subscribing; unsubscribe on leave. Verify two consumers, switching machines during a read, partial vs empty, loss and recovery, removal and disposal. A non-UI reader must work without Lit or a plugin registry.
+2. **Open.** Isolate the journey from a row or deep link to a scoped session. Check navigation supersession, a missing folder, archived and gone sessions, denial, reconnect and Back. Opening data is not rendering it.
+3. **Conversation.** Extract a session handle with a transcript window, streaming, gap repair, dialogs and commands. Check create → draft → send → acceptance → reply → reload, including a dropped acknowledgement, stop, take-back and `/new`. Do not support multiple simultaneous streams until each can be released independently.
+4. **Host services.** Move terminal, files and extension operations behind scoped capabilities. Keep the current plugin API as an adapter. Exercise plugin enable/disable, pending dialogs, terminal reconnect and workspace changes.
+5. **Bootstrap.** Only after the default frontend uses those boundaries, validate an independent renderer without `PiWebApp`. Decide trust, selection, recovery, compatibility and versioning before offering an alternate root. No hidden default UI or competing connection owners.
+
+Each gate requires an independent consumer, the existing UI, and a failure path. Move the next owner only after the preceding journey is verified. The full frontend is not replaceable yet.

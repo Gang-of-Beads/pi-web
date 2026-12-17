@@ -1,4 +1,3 @@
-import type { ReactiveController, ReactiveControllerHost } from "lit";
 import { api, type Machine, type MachineRuntime } from "../api";
 import { CHECKING_REACHABILITY, reachabilityView, type MachineReachabilityView } from "../machineReachability";
 import { runtimeAvailability } from "../machineAvailability";
@@ -62,7 +61,7 @@ function failureView(error: unknown): MachineReachabilityView {
  * answer in time is checked once more within its round (`CheckAttempt`). `refresh` checks one
  * machine on request. Abandoning this view never cancels session work.
  */
-export class MachineProbeController implements ReactiveController {
+export class MachineProbeController {
   private readonly owners = new Set<object>();
   private readonly probes = new Map<string, Probe>();
   private readonly read: NonNullable<ProbeDependencies["read"]>;
@@ -70,7 +69,7 @@ export class MachineProbeController implements ReactiveController {
   private readonly memory: MachineReachabilityMemory;
   private disconnected = false;
 
-  constructor(private readonly host: ReactiveControllerHost, private readonly machines: () => readonly Machine[], dependencies: ProbeDependencies = {}) {
+  constructor(private readonly changed: () => void, private readonly machines: () => readonly Machine[], dependencies: ProbeDependencies = {}) {
     this.read = dependencies.read ?? ((id, signal, onWire) => api.runtime(id, true, { signal, observation: "isolated", onWire }));
     this.clock = dependencies.clock ?? {
       now: () => performance.now(),
@@ -80,23 +79,12 @@ export class MachineProbeController implements ReactiveController {
       },
     };
     this.memory = dependencies.memory ?? browserMachineReachabilityMemory(() => resolveAppUrl(""));
-    host.addController(this);
   }
 
-  hostConnected(): void {
-    this.disconnected = false;
-    if (typeof window !== "undefined") window.addEventListener("pagehide", this.onPageHide);
-  }
-
-  hostUpdated(): void {
-    this.reconcile();
-  }
-
-  hostDisconnected(): void {
+  dispose(): void {
     this.disconnected = true;
     this.owners.clear();
-    for (const probe of this.probes.values()) this.cancel(probe);
-    if (typeof window !== "undefined") window.removeEventListener("pagehide", this.onPageHide);
+    this.pageHidden();
   }
 
   /**
@@ -104,17 +92,18 @@ export class MachineProbeController implements ReactiveController {
    * fails the cut requests after `pagehide`: that failure says nothing about the machines, so the
    * checks are let go first and nothing of them is remembered.
    */
-  private readonly onPageHide = (): void => {
+  pageHidden(): void {
     for (const probe of this.probes.values()) this.cancel(probe);
-  };
+  }
 
   /** A list or listener starting to show the states checks every machine once; one going away stops nothing. */
   setVisible(owner: object, visible: boolean): void {
-    const appeared = visible && !this.owners.has(owner);
-    if (visible) this.owners.add(owner);
-    else this.owners.delete(owner);
-    if (appeared) this.round();
-    this.host.requestUpdate();
+    if (this.disconnected || visible === this.owners.has(owner)) return;
+    if (visible) {
+      this.owners.add(owner);
+      this.round();
+    } else this.owners.delete(owner);
+    this.changed();
   }
 
   /** The browser is back online: a list on screen checks again. */
@@ -124,9 +113,12 @@ export class MachineProbeController implements ReactiveController {
 
   /** Check one machine again now, whether or not a list shows it. */
   refresh(machine: Machine): void {
+    if (this.disconnected) return;
     const probe = this.probeFor(machine);
+    const confirmed = probe.current;
     probe.current = false;
     void this.check(probe);
+    if (confirmed) this.changed();
   }
 
   /** What the Machines lists show: this page's answer, else the last state this browser observed for the same target, else nothing. */
@@ -176,7 +168,7 @@ export class MachineProbeController implements ReactiveController {
   }
 
   /** Probes follow the machine list: a removed machine or a changed target drops its probe, and while the states are shown a machine new to the list is checked once. */
-  private reconcile(): void {
+  reconcile(): void {
     const targets = new Map(this.machines().map((machine) => [machine.id, machine]));
     for (const [id, probe] of this.probes) {
       const machine = targets.get(id);
@@ -224,7 +216,7 @@ export class MachineProbeController implements ReactiveController {
     probe.answeredAt = this.clock.now();
     probe.current = true;
     this.memory.remember(probe.machine.id, rememberedTarget(probe.machine), view);
-    this.host.requestUpdate();
+    this.changed();
   }
 
   /** Whether the probe still waits for this check: a cancel (the machine removed or moved, the page gone) let it go. */
