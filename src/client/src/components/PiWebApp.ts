@@ -31,7 +31,6 @@ import type { PiWebUpdateState, PluginPanelComposer, PluginPanelSession } from "
 import { createPanelComposer } from "../panelComposer";
 import type { AppAction } from "../actions";
 import { composerCwd, initialAppState, type AppState, type ProjectsLoadState } from "../appState";
-import { isSessionNotFoundError } from "../sessionNotFound";
 import { renderArchivedStrip } from "./archivedStrip";
 import { sessionWorkSettled } from "../sessionWorkSettled";
 import type { SessionStateBadgeKind } from "./activityBadge";
@@ -44,14 +43,14 @@ import type { ProjectRenameResult } from "../../../shared/projectRenameProtocol"
 import { machineScopedPluginId } from "../../../shared/machinePluginIds";
 import { AuthController } from "../controllers/authController";
 import { MachineController, remoteReportedDownNotice } from "../controllers/machineController";
-import { SessionBoardController, locateSessionOnMachine } from "../controllers/sessionBoardController";
+import { SessionBoardController } from "../controllers/sessionBoardController";
 import { browserBoardMemory } from "../sync/boardMemory";
 import { boardEventOf, boardSessionsOf, dedupeById, type BoardAnswer } from "../sync/sessionBoard";
 import { dataTransferHasFiles, FileDragDepth, fileDropFrameStyle, filesFromDataTransfer } from "../fileDrop";
 import { MachineStatusController } from "../controllers/machineStatusController";
 import { ProjectController } from "../controllers/projectController";
 import { PI_WEB_STATUS_FRESH_MS, PiWebStatusController } from "../controllers/piWebStatusController";
-import { SessionController } from "../controllers/sessionController";
+import { FOLDER_GONE_CANNOT_OPEN, SessionController } from "../controllers/sessionController";
 import { TrailingRefreshCoordinator } from "../controllers/trailingRefreshCoordinator";
 import { anchoredRead, graceRemaining, type AnchoredRead } from "../socketAnchoredRead";
 import { WorkspaceController } from "../controllers/workspaceController";
@@ -99,7 +98,7 @@ import { ListEntryPort } from "../plugins/listEntries";
 import { runAskedBy, runStartTranscript } from "../plugins/runAskedBy";
 import { storedDeviceId } from "../operationLog";
 import type { FleetOpenResult } from "../../../shared/pluginApiTypes";
-import { fleetOpenVerdict } from "../plugins/fleetOpenVerdict";
+import { SessionOpener } from "../runtime/sessionOpener";
 import { createPluginWorkspaceBackend } from "../plugins/workspaceBackend";
 import { createWorkspaceFiles as createPluginWorkspaceFiles } from "../plugins/workspaceFiles";
 import { queryNamespace, readNamespacedString, setNamespacedQueryKey } from "../namespacedQueryArgs";
@@ -806,15 +805,30 @@ export class PiWebApp extends LitElement {
     runs: this.sessionRuns,
     machinesChanged: (previous, next, removed) => { this.pluginFleet.machinesChanged(previous, next, removed); },
   });
+  private readonly sessionOpener: SessionOpener = new SessionOpener({
+    navigation: this.navigation,
+    directory: this.directory,
+    sessions: this.sessions,
+    locate: (ref, machineId) => sessionsApi.locateSession(ref, machineId),
+    selection: () => ({ selectedMachineId: selectedMachineId(this.state), selectedSessionId: this.state.selectedSession?.id, sessionTarget: this.state.sessionTarget }),
+    move: (machineId) => this.moveToMachine(machineId, { updateUrl: false }),
+    present: (session) => {
+      this.keepNavigateEntryUnder({ sessionId: session.id });
+      this.closeNavigate();
+      this.quickSwitcherOpen = false;
+      this.showView("chat", { updateUrl: false });
+    },
+    recordSelection: () => { this.updateUrl({ forcePush: true }); },
+    reconcileMove: () => { this.nameMachineAfterSupersededMove(); },
+  });
   /** What browser plugins read of the fleet, and the facts they hear (issue #57). Declared before the registry, which opens one per plugin as it registers. */
   private readonly pluginFleet: PluginFleetHost = new PluginFleetHost({
     roster: this.roster,
     directory: this.directory,
     watchReachability: (owner, wanted) => { this.machineProbes.setVisible(owner, wanted); },
-    locateSession: (machineId, sessionId) => locateSessionOnMachine(sessionId, machineId),
-    openSession: (machineId, session) => this.openSessionFromQuickSwitcher(session, machineId),
+    openSession: (target, signal) => this.openSessionFromQuickSwitcher(target.sessionId, target.machineId, signal),
     navigationIntent: () => {
-      const intent = this.navigation.latest();
+      const intent = this.navigation.begin();
       return () => this.navigation.isCurrent(intent);
     },
     runStartTranscript: (machineId, sessionId) => (this.showsLoadedTranscript(machineId, sessionId) ? runStartTranscript(this.state.messages) : "unseen"),
@@ -4899,11 +4913,15 @@ export class PiWebApp extends LitElement {
     if (browsed === "" || browsed === selectedMachineId(this.state)) return true;
     const target = this.state.machines.find((candidate) => candidate.id === browsed);
     if (target === undefined) {
-      this.setState(noticePatch(noticeForReader(`The machine this item lives on (${browsed}) is not in the machine list.`)));
+      this.noticeMissingMachine(browsed);
       return false;
     }
     await this.machines.selectMachine(target, options);
     return true;
+  }
+
+  private noticeMissingMachine(machineId: string): void {
+    this.setState(noticePatch(noticeForReader(`The machine this item lives on (${machineId}) is not in the machine list.`)));
   }
 
   private async continueInNewSession(session: SessionInfo, machineId: string): Promise<void> {
@@ -4911,64 +4929,16 @@ export class PiWebApp extends LitElement {
     if (forked !== undefined) await this.openSessionFromQuickSwitcher(forked, machineId);
   }
 
-  /**
-   * Open a session the reader tapped (D8, B29). The page stays where it is and the tapped row
-   * answers until the session has something to show; then the list, the header and the
-   * conversation change together. Only the latest intent commits, so a slow read the reader has
-   * since walked away from moves nothing. The tap's opening look stays until the session is open:
-   * its transcript, status and thinking levels each answered or failed (owner, 2026-10-14).
-   *
-   * A session browsed on another machine's tab lives on that machine: the app moves there
-   * first, then selects, in that order.
-   */
-  private async openSessionFromQuickSwitcher(session: SessionInfo, machineId = this.rowsMachineId()): Promise<FleetOpenResult> {
-    const key = machineSessionKey(machineId, session.id);
-    if (this.navigation.isOpening(key)) return "superseded";
-    const seq = this.navigation.begin({ key, label: sessionLabel(session) });
-    if (!this.sessions.canOpenAtOnce(session, machineId)) {
-      try {
-        await this.sessions.readFirstPage(session, machineId);
-      } catch (error) {
-        if (!isSessionNotFoundError(error)) {
-          this.navigation.fail(seq);
-          this.nameMachineAfterSupersededMove();
-          return "machineUnreachable";
-        }
-      }
-      if (!this.navigation.isCurrent(seq)) return "superseded";
+  private async openSessionFromQuickSwitcher(session: SessionInfo | string, machineId = this.rowsMachineId(), signal?: AbortSignal): Promise<FleetOpenResult> {
+    const request = typeof session === "string" ? { machineId, sessionId: session } : { machineId, session };
+    const opening = this.sessionOpener.open(request, signal);
+    const intent = this.navigation.latest();
+    const verdict = await opening;
+    if (typeof session !== "string" && this.navigation.isCurrent(intent)) {
+      if (verdict === "machineUnknown") this.noticeMissingMachine(machineId);
+      if (verdict === "folderMissing") this.setState(noticePatch(noticeForReader(FOLDER_GONE_CANNOT_OPEN)));
     }
-    const machineBefore = selectedMachineId(this.state);
-    const moved = await this.moveToMachine(machineId, { updateUrl: false });
-    if (!moved) {
-      this.navigation.fail(seq);
-      this.nameMachineAfterSupersededMove();
-      return "machineUnknown";
-    }
-    if (!this.navigation.isCurrent(seq)) {
-      if (selectedMachineId(this.state) !== machineBefore) this.nameMachineAfterSupersededMove();
-      return "superseded";
-    }
-    await this.sessions.placePendingStartRow(session, () => this.navigation.isCurrent(seq));
-    if (!this.navigation.isCurrent(seq)) return "superseded";
-    this.keepNavigateEntryUnder({ sessionId: session.id });
-    this.closeNavigate();
-    this.quickSwitcherOpen = false;
-    this.showView("chat", { updateUrl: false });
-    const selecting = this.sessions.selectSession(session, { updateUrl: false });
-    this.updateUrl({ forcePush: true });
-    await this.sessions.untilSelectionSettles({ machineId: selectedMachineId(this.state), cwd: session.cwd, sessionId: session.id });
-    this.navigation.settle(seq);
-    await selecting;
-    await this.sessions.untilGoneLocated();
-    const verdict = fleetOpenVerdict({
-      current: this.navigation.isCurrent(seq),
-      machineId,
-      sessionId: session.id,
-      selectedMachineId: selectedMachineId(this.state),
-      selectedSessionId: this.state.selectedSession?.id,
-      sessionTarget: this.state.sessionTarget,
-    });
-    if (verdict === "opened") await this.focusComposerAfterRender();
+    if (verdict === "opened") await this.focusComposerAfterRender(() => this.navigation.isCurrent(intent) && signal?.aborted !== true);
     return verdict;
   }
 
@@ -4989,13 +4959,13 @@ export class PiWebApp extends LitElement {
     await this.focusComposerAfterRender();
   }
 
-  private async focusComposerAfterRender(): Promise<void> {
+  private async focusComposerAfterRender(current: () => boolean = () => true): Promise<void> {
     await this.updateComplete;
     await nextFrame();
     // The focus request may outlive the dialog transition that scheduled it.
     // Recheck the rendered boundary at the final side-effect point so a newer
     // or surviving modal keeps visual and keyboard focus ownership.
-    if (this.isRenderedModalOpen()) return;
+    if (!current() || this.isRenderedModalOpen()) return;
     if (this.shouldAutoFocusPrompt()) this.promptEditor?.focusInput();
   }
 

@@ -79,6 +79,13 @@ export class NavigationIntents {
     return seq === this.seq;
   }
 
+  /** A machine-wide lookup supplied the full identity and display name. Keep the original wait and timers. */
+  resolved(seq: number, target: NavigationTarget): void {
+    if (this.pending?.seq !== seq) return;
+    this.pending = { ...this.pending, ...target };
+    this.onChange();
+  }
+
   /** The destination is on screen. */
   settle(seq: number): void {
     if (this.pending?.seq !== seq) return;
@@ -112,6 +119,8 @@ export class NavigationIntents {
   }
 
   dispose(): void {
+    this.seq += 1;
+    this.pending = undefined;
     this.stopTimers();
   }
 

@@ -32,6 +32,12 @@ A reader takes a snapshot, subscribes, then reads again: the subscription report
 
 A plugin owns its fleet handle until deactivation. Releasing it drops subscriptions and invalidates pending navigation; a later activation gets a new handle. Hiding a page cancels unfinished probes without recording a failure. Disposing the client is terminal: a new mount needs a fresh instance, not the old element reattached with disposed data sources.
 
+## Opening a session
+
+A row names a machine and a session; a link may name only an ID on that machine. A missing row is a question for the machine, not a deletion. The locate response and the session's folder and archive flags together yield one result: openable (including archived), missing folder, gone, refused, unsupported, or unanswered. The same classifier serves a command and a restored link. A command reports its attempt; a restored link keeps its existing scoped resolver and retry ladder. A first-page miss in one folder is not a machine-wide answer.
+
+The frontend supplies its intent counter and selection owner. The runtime prepares the first page, moves to the named machine, places a pending start if needed, and asks for selection. It checks intent and scope across waits. A superseded attempt cannot commit another selection. The frontend decides how to show a pending row, present the destination, record history and focus it. Leaving a reader never cancels shared transcript work. A refusal or a lost first read can end a command before it moves. After selection, the verdict comes from the settled selection or scoped target. A plugin receives the verdict; the default frontend shows progress and failure on the row.
+
 ## Migration gates
 
 1. **Directory.** Extract the machine and session read surface from plugin activation. The browser feeds roster, reachability, board and run changes; both the default list and plugins consume the same directory. Read before and after subscribing; unsubscribe on leave. Verify two consumers, switching machines during a read, partial vs empty, loss and recovery, removal and disposal. A non-UI reader must work without Lit or a plugin registry.

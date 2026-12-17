@@ -1,6 +1,6 @@
 import type { SessionInfo, SessionRef } from "../../../shared/apiTypes";
 import type { SessionLocation } from "../api/clients";
-import { isResolved, targetFromLocateError, targetFromLocation, type ScopedSessionTarget, type SessionTarget, type SessionTargetScope } from "../sessionTarget";
+import { isResolved, locatedTarget, type ScopedSessionTarget, type SessionTarget, type SessionTargetScope } from "../sessionTarget";
 import { QUIET_WINDOW_MS, retryDelayMs } from "../sync/readPhase";
 
 /**
@@ -84,10 +84,7 @@ export class SessionTargetResolver {
 
   private async ask(following: Following, attempt: number): Promise<void> {
     const { scope } = following;
-    const next = await this.deps.locate({ id: scope.sessionId, cwd: scope.cwd }, scope.machineId).then(
-      (location) => targetFromLocation(scope.sessionId, location),
-      (error: unknown) => targetFromLocateError(scope.sessionId, error),
-    );
+    const next = await locatedTarget(scope.sessionId, this.deps.locate({ id: scope.sessionId, cwd: scope.cwd }, scope.machineId));
     if (!this.isCurrent(following.generation)) return;
     await this.settle(following, next, attempt);
   }

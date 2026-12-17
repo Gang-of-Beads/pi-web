@@ -10,7 +10,7 @@ import { nextTranscriptSync, transcriptRetryAction, type TranscriptSyncEvent } f
 import { describeError, noticeForReader } from "../notice";
 import { ancestorsForSession } from "../sessionAncestors";
 import { locateSessionWorkspace, type SessionPlace } from "../sessionAncestorLookup";
-import { MACHINE_WIDE_LOCATE_START, targetInListing, type SessionTarget, type SessionTargetScope } from "../sessionTarget";
+import { MACHINE_WIDE_LOCATE_START, PENDING_SESSION_PREFIX, targetInListing, type SessionTarget, type SessionTargetScope } from "../sessionTarget";
 import { SessionTargetResolver, type SessionTargetOpenOptions } from "./sessionTargetResolver";
 import { CREATION_UNKNOWN_CODE, type OperationAppliedOutcome, type SessionTranscriptTail } from "../../../shared/apiTypes";
 import { isSessionNotFoundError, sendRefusalNotice, sendRefusalWords, sessionFailureRoute } from "../sessionNotFound";
@@ -64,7 +64,7 @@ import { ParkedNotices } from "../parkedNotices";
 
 /** What a start in a project whose folder is gone says, wherever it is refused. */
 const MISSING_PROJECT_FOLDER = "This project's folder no longer exists, so a new session cannot start here.";
-const FOLDER_GONE_CANNOT_OPEN = "This session's folder no longer exists, so it cannot be opened.";
+export const FOLDER_GONE_CANNOT_OPEN = "This session's folder no longer exists, so it cannot be opened.";
 
 const MESSAGE_PAGE_SIZE = 100;
 const TRANSCRIPT_RETRY_FIRST_MS = 5_000;
@@ -368,9 +368,6 @@ function waitingToStart(pending: Pick<PendingSessionStart, "machineId" | "tempId
 
 /** How long the frames an answer names may take to arrive on the stream before the page fetches them. */
 const STREAM_HEAD_GRACE_MS = 1500;
-
-/** A new session's id in this browser until the machine has created it. */
-const PENDING_SESSION_PREFIX = "pending-session-";
 
 /** The note's account of `count` attachments no copy could give: gone from this browser, or unreadable just now. */
 const MISSED_SHORTFALL: Readonly<Record<AttachmentsMiss, (count: number) => AttachmentShortfall>> = {

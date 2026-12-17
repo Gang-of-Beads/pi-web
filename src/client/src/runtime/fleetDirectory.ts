@@ -153,7 +153,12 @@ export class FleetDirectory {
     };
   }
 
-  listed(machineId: string): boolean {
+  membership(machineId: string): "listed" | "absent" | "unknown" {
+    if (this.listed(machineId)) return "listed";
+    return this.deps.roster().loaded ? "absent" : "unknown";
+  }
+
+  private listed(machineId: string): boolean {
     return this.deps.roster().machines.some((machine) => machine.id === machineId);
   }
 
@@ -224,8 +229,7 @@ export class FleetDirectory {
    * refusal keeps the last rows the page held, with the refusal's words.
    */
   sessions(machineId: string): FleetSessionsSnapshot {
-    const roster = this.deps.roster();
-    if (roster.loaded && !this.listed(machineId)) return deepFrozen({ machineId, coverage: "failed", sessions: [], error: NOT_LISTED_WORDS });
+    if (this.membership(machineId) === "absent") return deepFrozen({ machineId, coverage: "failed", sessions: [], error: NOT_LISTED_WORDS });
     const read = this.deps.boards.readState(machineId);
     const answer = this.deps.boards.answer(machineId);
     const coverage = fleetCoverage(read, answer);

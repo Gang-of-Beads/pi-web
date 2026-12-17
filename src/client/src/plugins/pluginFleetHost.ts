@@ -1,4 +1,4 @@
-import type { Machine, SessionInfo } from "../api";
+import type { Machine } from "../api";
 import type { RealtimeEvent, SessionUiEvent } from "../../../shared/apiTypes";
 import type { FleetMachine, FleetMachineActionResult, FleetMachinesSnapshot, FleetOpenResult, FleetReachability, FleetSessionsSnapshot, PluginFleet, SessionRunAskedBy, SessionRunOutcome } from "../../../shared/pluginApiTypes";
 import type { FleetDirectory, FleetRoster } from "../runtime/fleetDirectory";
@@ -21,10 +21,7 @@ export interface PluginFleetHostDependencies {
   directory: FleetDirectory;
   /** An owner starting to want the states checks every machine once. */
   watchReachability(owner: object, wanted: boolean): void;
-  /** Where a session no board lists is: the session, gone, or a throw when the machine did not answer. */
-  locateSession(machineId: string, sessionId: string): Promise<SessionInfo | "gone">;
-  /** The host's navigation to a session (the quick switcher's path). */
-  openSession(machineId: string, session: SessionInfo): Promise<FleetOpenResult>;
+  openSession(target: { machineId: string; sessionId: string }, signal: AbortSignal): Promise<FleetOpenResult>;
   /** Begin waiting on the reader's behalf: true while no other navigation has begun since. */
   navigationIntent(): () => boolean;
   /** What the session's transcript on screen holds as a run starts; see runAskedBy. */
@@ -153,7 +150,6 @@ export class PluginFleetHost {
 
   /** Whether the machine list has loaded, waiting for its first load up to `ROSTER_WAIT_MS`. */
   private untilRosterLoaded(signal: AbortSignal): Promise<boolean> {
-    if (this.deps.roster().loaded) return Promise.resolve(true);
     return new Promise((resolve) => {
       const finish = (ready: boolean) => {
         clearTimeout(timer);
@@ -175,30 +171,17 @@ export class PluginFleetHost {
     for (const loaded of waiters) loaded();
   }
 
-  /**
-   * Open a session the plugin names by machine and id. The session is the one that machine's board
-   * lists, or else the one the machine locates; a machine no longer listed, or a reader who moved on
-   * while the machine list loaded or the session was located, opens nothing. "Not listed" is
-   * decided only from a loaded machine list.
-   */
+  /** The plugin contract waits for a first roster. The runtime owns the open once it is available. */
   private async openSession(machineId: string, sessionId: string, signal: AbortSignal): Promise<FleetOpenResult> {
     if (signal.aborted) return "superseded";
-    const intent = this.deps.navigationIntent();
-    const current = () => !signal.aborted && intent();
-    const loaded = await this.untilRosterLoaded(signal);
-    if (!current()) return "superseded";
-    if (!loaded) return "machinesUnloaded";
-    if (!this.deps.directory.listed(machineId)) return "machineUnknown";
-    let session = this.deps.directory.knownSession(machineId, sessionId);
-    if (session === undefined) {
-      const located = await this.deps.locateSession(machineId, sessionId).catch(() => undefined);
+    if (!this.deps.roster().loaded) {
+      const intent = this.deps.navigationIntent();
+      const current = () => !signal.aborted && intent();
+      const loaded = await this.untilRosterLoaded(signal);
       if (!current()) return "superseded";
-      if (!this.deps.directory.listed(machineId)) return "machineUnknown";
-      if (located === undefined) return "machineUnreachable";
-      if (located === "gone") return "sessionGone";
-      session = located;
+      if (!loaded) return "machinesUnloaded";
     }
-    return this.deps.openSession(machineId, session);
+    return this.deps.openSession({ machineId, sessionId }, signal);
   }
 
   /** Machines added after the list first loaded, machines removed, and each machine whose answered reachability changed. */

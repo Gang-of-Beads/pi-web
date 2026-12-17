@@ -1,4 +1,5 @@
-import type { SessionInfo } from "../../shared/apiTypes";
+import { MACHINE_ACCESS_TOKEN_REFUSED_CODE, type SessionInfo } from "../../shared/apiTypes";
+import { HttpError } from "./api/http";
 import type { SessionLocation } from "./api/clients";
 import { LOCAL_MACHINE_ID } from "./machineKeys";
 import { sessionRowKind } from "./sessionRowKind";
@@ -49,6 +50,9 @@ export interface ScopedSessionTarget extends SessionTargetScope {
 
 /** Where the daemon's locate starts for a session named without a workspace; it then scans the whole store (B49). */
 export const MACHINE_WIDE_LOCATE_START = "/";
+
+/** A new session's id in this browser until the machine has created it. */
+export const PENDING_SESSION_PREFIX = "pending-session-";
 
 /** The parts of the selection a target is scoped by. */
 export interface TargetSelection {
@@ -108,6 +112,14 @@ export function namedListingStep(input: { readonly openedFromMemory: boolean; re
   return input.listed ? "keep" : "recheck";
 }
 
+/** A restored link and a one-shot open interpret the same wire answer; only the link owns retries. */
+export function locatedTarget(sessionId: string, read: Promise<SessionLocation>): Promise<SessionTarget> {
+  return read.then(
+    (location) => targetFromLocation(sessionId, location),
+    (error: unknown) => targetFromLocateError(sessionId, error),
+  );
+}
+
 /** What the daemon's locate answer makes of the target; a daemon older than the route leaves the listing as the only evidence. */
 export function targetFromLocation(sessionId: string, location: SessionLocation): SessionTarget {
   return location.kind === "found" ? targetOf(location.session) : { kind: "not-listed", sessionId };
@@ -115,6 +127,7 @@ export function targetFromLocation(sessionId: string, location: SessionLocation)
 
 /** A failed locate: the daemon's code is `gone`, a stated refusal is final, and anything else is unknown and asked again. */
 export function targetFromLocateError(sessionId: string, error: unknown): SessionTarget {
+  if (error instanceof HttpError && error.code === MACHINE_ACCESS_TOKEN_REFUSED_CODE) return { kind: "refused", sessionId, fact: "forbidden" };
   const outcome = classifyReadError(error);
   if (outcome.kind === "miss") return { kind: "unknown", sessionId, miss: outcome.miss };
   return TARGET_BY_FACT[outcome.fact.kind](sessionId);

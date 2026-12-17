@@ -2,10 +2,10 @@ import type { FleetOpenResult } from "../../../shared/pluginApiTypes";
 import type { ScopedSessionTarget, SessionTarget } from "../sessionTarget";
 
 /**
- * What a published target says of a session a plugin asked to open. The resolver opens an `open`
+ * What a published target says of a session a reader asked to open. The resolver opens an `open`
  * or `archived` session instead of publishing it, so either one here means the open did not take.
  */
-const TARGET_OPEN_RESULT = {
+export const TARGET_OPEN_RESULT = {
   open: "superseded",
   archived: "superseded",
   "folder-gone": "folderMissing",
@@ -17,15 +17,17 @@ const TARGET_OPEN_RESULT = {
   refused: "refused",
 } satisfies Record<SessionTarget["kind"], FleetOpenResult>;
 
-export interface FleetOpenSettled {
+export interface OpenSelection {
+  readonly selectedMachineId: string;
+  readonly selectedSessionId: string | undefined;
+  readonly sessionTarget: ScopedSessionTarget | undefined;
+}
+
+interface OpenSettled extends OpenSelection {
   /** Whether the open is still the reader's latest navigation. */
   readonly current: boolean;
   readonly machineId: string;
   readonly sessionId: string;
-  /** The app's selection once the open settled. */
-  readonly selectedMachineId: string;
-  readonly selectedSessionId: string | undefined;
-  readonly sessionTarget: ScopedSessionTarget | undefined;
 }
 
 /**
@@ -33,7 +35,7 @@ export interface FleetOpenSettled {
  * target the machine-wide locate published), not from the first read: a session its board row
  * placed in the wrong folder is located machine-wide and opened, which is `opened`.
  */
-export function fleetOpenVerdict(settled: FleetOpenSettled): FleetOpenResult {
+export function sessionOpenVerdict(settled: OpenSettled): FleetOpenResult {
   if (!settled.current || settled.selectedMachineId !== settled.machineId) return "superseded";
   if (settled.selectedSessionId === settled.sessionId) return "opened";
   const target = settled.sessionTarget;
