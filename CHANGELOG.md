@@ -1,5 +1,17 @@
 # @gang-of-beads/pi-web
 
+## 2.202612.8
+
+### Patch Changes
+
+- 6f1eb35: Vite 8.3.7 fixes a critical vulnerability in network-exposed development servers. Production PI WEB does not run Vite. The pnpm lockfile also updates semver, minimatch and Zod. For a source checkout, run `pnpm install --frozen-lockfile` and restart any development server. On Nix, upgrade the profile. Restart the web server and, once idle, the session daemon. npm and production Docker installs do not use this lockfile; pi 1.10.0 still pins older semver and minimatch versions there.
+- dce14d3: One click on New session makes one session again. On a slow machine a read of the new session could answer "not found" while it was still starting; the page took that for a session a daemon restart had lost and made another, three to five per click. Making a new session again now repeats the request that created it, so a machine that still has the session answers with it; the page keeps that request on the cached new session record, so a reload or another tab repeats it too.
+- be7883e: The page no longer says "PI WEB is now X (was Y) …" after an update; the Updates page shows which version runs.
+- 1eac4f3: PI WEB builds against pi 1.10.0. Its sessions get pi's changes: GPT-6.3 Astra on the `openai` and `openai-codex` providers (its thinking cannot be turned off, and the composer's thinking gauge now shows its lowest level as one bar rather than as off), Qwen Token Plan models keep thinking `off`, the system prompt names the model after a switch for extensions too, and a codemode script no longer waits for every MCP server first: a call to a server still connecting waits for it, a minute at most. They need pi 1.10.0 installed and a restart of the session daemon.
+- 16f9dc6: A late response from a startup dialog check no longer makes the page create a second session, even in a tab left open across a session daemon upgrade.
+- 87b9fb8: A streaming reply no longer flickers at the bottom of the conversation on a phone. Each new line used to paint the transcript pushed down under the activity strip for a frame before it sprang back, and the jump-to-bottom key blinked: a tapped thinking block or button kept focus and pulled every bottom hold back to it, and from the second reply of a turn on, a row that replaced another was not watched for growth.
+- 9bc4eca: The Update button runs the update with the Node.js that runs PI WEB. It used to find node and npm again in a bash login shell, which on macOS puts `/usr/local/bin` first and elsewhere can miss a version manager set up in another shell, so an older Node.js could install the release and then fail to restart it. An update to a release that needs a newer Node.js than the one running PI WEB is no longer started: the Updates page says which Node.js it needs, the installed version keeps running, and the background update waits for a newer release or the next day.
+
 ## 2.202612.7
 
 ### Patch Changes
