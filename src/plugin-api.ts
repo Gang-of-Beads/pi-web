@@ -221,7 +221,16 @@ export type PluginLifecycleEvent =
  */
 export type PluginSettings = Readonly<Record<string, unknown>>;
 
+/** One view of a shell. Detach releases only this reader. False means the input was not sent. */
+export interface TerminalAttachment {
+  input(data: string): boolean;
+  resize(size: { cols: number; rows: number }): boolean;
+  detach(): void;
+}
+
 export interface WorkspaceTerminalSessions {
+  /** A live stream of the terminal protocol's JSON frames, without exposing the socket. */
+  attach?(terminalId: string, reader: { ready(): void; message(data: string): void; closed(): void }, initialSize?: { cols: number; rows: number }): TerminalAttachment;
   list(): Promise<TerminalInfo[]>;
   start(options?: { name?: string; cols?: number; rows?: number }): Promise<TerminalInfo>;
   close(terminalId: string): Promise<void>;

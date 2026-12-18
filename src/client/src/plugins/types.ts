@@ -1,12 +1,12 @@
 import type { CSSResultGroup, TemplateResult } from "lit";
 import type { AppAction } from "../actions";
-import type { DeleteWorkspaceFileResponse, FileContentResponse, FileTreeResponse, Machine, MoveWorkspaceFileOptions, MoveWorkspaceFileResponse, RunTerminalCommandInput, TerminalCommandRun, TerminalCommandRunFilter, TerminalCommandRunHandle, TerminalInfo, WriteWorkspaceFileOptions, WriteWorkspaceFileResponse, Workspace } from "../api";
+import type { DeleteWorkspaceFileResponse, FileContentResponse, FileTreeResponse, Machine, MoveWorkspaceFileOptions, MoveWorkspaceFileResponse, RunTerminalCommandInput, TerminalCommandRun, TerminalCommandRunFilter, TerminalCommandRunHandle, WriteWorkspaceFileOptions, WriteWorkspaceFileResponse, Workspace } from "../api";
 import type { AppState } from "../appState";
 import type { SettingsSection } from "../settingsRoute";
 import type { FileSuggestion, PluginFleet, PluginListModel, PluginMachineFacts, PluginReadFailure, PluginSessionFacts, StagedFileRequest, WorkspaceUploadBatchProgress, WorkspaceUploadCancelHandle } from "../../../shared/pluginApiTypes";
 import type { LocalContributionId, PluginId, QualifiedContributionId } from "./ids";
 import type { PiWebUpdateModes, PluginButton, PluginExpandableRow, PluginMessageField, PluginOutputView, PluginPanelComposer, PluginPanelSession, PluginToggle } from "../../../shared/pluginApiTypes";
-import type { StagedFile, CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlot, ComposerStatusLine, ContributionPresentation, GlobalPanelScope, HtmlTemplateTag, ListActionContribution, ListLabelContribution, ListSectionContribution, MessageRendererViewModel, NavProjectSnapshot, NavProjectsLoad, NavSectionDisplay, NavStatusSnapshot, NavProjectTrustActions, NavWorkspaceTrustActions, PluginBreakpoints, PluginDialog, PluginDialogHandle, PluginLifecycleEventKind, PluginLifecycleListener, PluginProjectCreateInput, PluginProjectFolders, PluginProjectTrustRead, PluginSettings, SessionSectionContribution, SvgTemplateTag, ThemeColorScheme, ThemePairContribution, ThemeTokens, ToolRendererContribution, WorkspaceBackend, WorkspaceLabelItem, WorkspacePanelIcon } from "../../../plugin-api";
+import type { MachineTerminalSessions, WorkspaceTerminalSessions, StagedFile, CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlot, ComposerStatusLine, ContributionPresentation, GlobalPanelScope, HtmlTemplateTag, ListActionContribution, ListLabelContribution, ListSectionContribution, MessageRendererViewModel, NavProjectSnapshot, NavProjectsLoad, NavSectionDisplay, NavStatusSnapshot, NavProjectTrustActions, NavWorkspaceTrustActions, PluginBreakpoints, PluginDialog, PluginDialogHandle, PluginLifecycleEventKind, PluginLifecycleListener, PluginProjectCreateInput, PluginProjectFolders, PluginProjectTrustRead, PluginSettings, SessionSectionContribution, SvgTemplateTag, ThemeColorScheme, ThemePairContribution, ThemeTokens, ToolRendererContribution, WorkspaceBackend, WorkspaceLabelItem, WorkspacePanelIcon } from "../../../plugin-api";
 
 export type { ComposerSendResult, ListContext, ListItem, ListItemAction, ListItemContext, ListKind, ListSection } from "../../../shared/pluginApiTypes";
 
@@ -524,25 +524,7 @@ export interface WorkspacePanelTerminal {
   select: (terminalId: string | undefined, options?: { replace?: boolean | undefined }) => void;
 }
 
-export interface WorkspaceTerminalSessions {
-  list(): Promise<TerminalInfo[]>;
-  start(options?: { name?: string; cols?: number; rows?: number }): Promise<TerminalInfo>;
-  close(terminalId: string): Promise<void>;
-  closeAll(): Promise<void>;
-  continue(terminalId: string): Promise<TerminalInfo>;
-  /** Give a shell a new name; the daemon keeps it, so every page that lists the shell reads it (R12). */
-  rename(terminalId: string, name: string): Promise<TerminalInfo>;
-  connect(terminalId: string, initialSize?: { cols: number; rows: number }): WebSocket;
-  /** Command runs belonging to this workspace, and the ability to stop one. */
-  listCommandRuns(): Promise<TerminalCommandRun[]>;
-  cancelCommandRun(runId: string): Promise<TerminalCommandRun>;
-}
-
-/**
- * The machine's own terminals, in its home folder (docs/design/go-to-scopes.md): sessions without
- * command runs, whose records stay project-scoped.
- */
-export type MachineTerminalSessions = Omit<WorkspaceTerminalSessions, "listCommandRuns" | "cancelCommandRun">;
+export type { MachineTerminalSessions, WorkspaceTerminalSessions } from "../../../plugin-api";
 
 /** The terminal capability a global page is handed: the machine's home folder, never a project's. */
 export interface GlobalPanelTerminal {

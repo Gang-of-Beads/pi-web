@@ -1,11 +1,12 @@
-import type { Machine, Workspace } from "../../../shared/apiTypes";
+import type { Workspace } from "../../../shared/apiTypes";
 import type { AppState } from "../appState";
 import { selectedMachineId } from "../controllers/types";
 
 type Selection = Pick<AppState, "selectedMachine" | "selectedProject" | "selectedWorkspace" | "workspaces" | "machines">;
 
-function target(machine: Machine | undefined): string {
-  return JSON.stringify([machine?.kind ?? "local", machine?.connectFrom, machine?.baseUrl]);
+export function machineTarget(state: Pick<Selection, "machines" | "selectedMachine">, id = selectedMachineId(state)): string {
+  const machine = state.machines.find((item) => item.id === id) ?? (state.selectedMachine?.id === id ? state.selectedMachine : undefined);
+  return JSON.stringify([id, machine?.kind ?? "local", machine?.connectFrom, machine?.baseUrl]);
 }
 
 function address(workspace: Workspace): string {
@@ -44,11 +45,25 @@ class Visit {
 
 /** Panels follow the selected folder. Picker labels follow their own row, which need not be selected. */
 export class WorkspaceVisits {
+  private readonly client = new Visit("client");
+  private machine: Visit | undefined;
   private panel: Visit | undefined;
   private readonly labels = new Map<string, Visit>();
   private disposed = false;
 
   constructor(private readonly source: () => Selection) {}
+
+  taskOwner(owner?: AbortSignal): AbortSignal {
+    return this.client.bind(owner);
+  }
+
+  machineVisit(): Visit {
+    if (this.machine !== undefined) return this.machine;
+    const visit = new Visit(selectedMachineId(this.source()));
+    if (this.disposed) visit.retire();
+    else this.machine = visit;
+    return visit;
+  }
 
   capture(workspace: Workspace, kind: "panel" | "label"): Visit {
     const state = this.source();
@@ -68,13 +83,11 @@ export class WorkspaceVisits {
   }
 
   changed(previous: Selection): void {
-    if (this.panel === undefined && this.labels.size === 0) return;
+    if (this.machine === undefined && this.panel === undefined && this.labels.size === 0) return;
     const state = this.source();
     if (previous.selectedMachine !== state.selectedMachine || previous.machines !== state.machines) {
-      const id = selectedMachineId(state);
-      const endpoint = (s: Selection) => target(s.machines.find((m) => m.id === id) ?? s.selectedMachine);
-      if (selectedMachineId(previous) !== id || endpoint(previous) !== endpoint(state)) {
-        this.clear();
+      if (machineTarget(previous) !== machineTarget(state)) {
+        this.clearMachine();
         return;
       }
     }
@@ -99,7 +112,15 @@ export class WorkspaceVisits {
 
   dispose(): void {
     this.disposed = true;
+    this.client.retire();
+    this.clearMachine();
+  }
+
+  private clearMachine(): void {
+    const machine = this.machine;
+    this.machine = undefined;
     this.clear();
+    machine?.retire();
   }
 
   private clear(): void {

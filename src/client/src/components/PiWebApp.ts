@@ -9,8 +9,8 @@ import { clearErrorPatch, errorNoticePatch, NOTICE_ON_ROW, noticePatch, noticeSc
 import { HttpError, request } from "../api/http";
 import { RequestTimeoutError } from "../api/requestDeadline";
 import { sessionPinsApi, type MachinePins } from "../api/clients";
-import { workspaceTerminalSessions } from "../plugins/workspaceTerminalSessions";
-import { machineTerminalSessions, runInNewMachineTerminal, RunInNewTerminalFailure, startCommandTypist, type NewTerminalCommand, type RunInNewTerminalReport } from "../plugins/machineTerminalSessions";
+import { workspaceTerminalSessions } from "../runtime/workspaceTerminalSessions";
+import { machineTerminalSessions, runInNewMachineTerminal, RunInNewTerminalFailure, startCommandTypist, type NewTerminalCommand, type RunInNewTerminalReport } from "../runtime/machineTerminalSessions";
 import { showCommandNotRun } from "../commandNotRunDialog";
 import { scopePages } from "../scopePages";
 import { chosenListTiles } from "../listTiles";
@@ -89,7 +89,7 @@ import { loadExternalPlugins, type ExternalPluginLoadResult } from "../plugins/e
 import { createPluginLoadRetry } from "../plugins/pluginLoadRetry";
 import { sessionSelectionFacts } from "../plugins/sessionSelectionFacts";
 import { projectFolderAccess } from "../plugins/projectFolderAccess";
-import { PluginRegistry, installPluginRuntimeScope, installWorkspaceLabelScope, installWorkspacePanelScope, type PluginFleetSource, type ShownPage } from "../plugins/registry";
+import { PluginRegistry, installGlobalPanelScope, installPluginRuntimeScope, installWorkspaceLabelScope, installWorkspacePanelScope, type PluginFleetSource, type ShownPage } from "../plugins/registry";
 import { sessionLocationVerdict } from "../sessionLocationVerdict";
 import { PluginFleetHost } from "../plugins/pluginFleetHost";
 import { FleetDirectory, type FleetRoster } from "../runtime/fleetDirectory";
@@ -102,7 +102,7 @@ import { SessionOpener } from "../runtime/sessionOpener";
 import { ConversationSelection } from "../runtime/conversationSelection";
 import { createPluginWorkspaceBackend } from "../runtime/workspaceBackend";
 import { createWorkspaceFiles as createPluginWorkspaceFiles } from "../runtime/workspaceFiles";
-import { WorkspaceVisits } from "../runtime/workspaceVisits";
+import { machineTarget, WorkspaceVisits } from "../runtime/workspaceVisits";
 import { queryNamespace, readNamespacedString, setNamespacedQueryKey } from "../namespacedQueryArgs";
 import { AppShellController } from "../appShell/appShellController";
 import { appRowPlace, type AppRowPlace } from "../appShell/appRowPlace";
@@ -769,7 +769,6 @@ export class PiWebApp extends LitElement {
   private readonly firstOpenFallbacks = new Map<string, number>();
   private workspaceDeletionRetry: { key: string; attempt: number; timer: number } | undefined;
   private readonly handledWorkspaceDeletionRunIds = new Set<string>();
-  private readonly terminalCommandRunRuntimes = new Map<string, TerminalCommandRunsInternalRuntime>();
   private machineNavigationRestoreSeq = 0;
   private routeRestoreSeq = 0;
   private routeRestoreDepth = 0;
@@ -2761,21 +2760,19 @@ export class PiWebApp extends LitElement {
     this.openWorkspaceTool(WORKSPACE_TERMINAL_SLOT);
   }
 
-  private terminalCommandRunsForOrigin(origin: string, machineId = selectedMachineId(this.state)): TerminalCommandRunsInternalRuntime {
-    const key = machineScopedKey(machineId, origin);
-    const existing = this.terminalCommandRunRuntimes.get(key);
-    if (existing !== undefined) return existing;
-    const runtime = createTerminalCommandRunsRuntime(origin, {
+  private terminalCommandRunsForOrigin(origin: string, machineId: string, visit?: AbortSignal, owner?: AbortSignal): TerminalCommandRunsInternalRuntime {
+    const target = machineTarget(this.state, machineId);
+    return createTerminalCommandRunsRuntime(origin, {
+      visit,
+      owner: this.workspaceVisits.taskOwner(owner),
       api: {
         runTerminalCommand: (runtimeOrigin, input) => terminalsApi.runTerminalCommand(runtimeOrigin, input, machineId),
         listCommandRuns: (filter) => terminalsApi.listCommandRuns(filter, machineId),
-        getCommandRun: (runId) => terminalsApi.getCommandRun(runId, machineId),
+        getCommandRun: (runId) => target === machineTarget(this.state, machineId) ? terminalsApi.getCommandRun(runId, machineId) : Promise.resolve(undefined),
       },
       openTerminal: (workspace, options) => { void this.openRuntimeTerminal(machineId, workspace, options); },
       stillWanted: () => { const intent = this.navigation.latest(); return () => this.navigation.isCurrent(intent); },
     });
-    this.terminalCommandRunRuntimes.set(key, runtime);
-    return runtime;
   }
 
   /** Opens the terminal a run asked for; a reader who moved on while it was prepared stays where they are (D8). */
@@ -2818,7 +2815,7 @@ export class PiWebApp extends LitElement {
   }
 
   private terminalWorkspaceKey(workspace: Workspace): string {
-    return `${selectedMachineId(this.state)}:${workspace.path}`;
+    return JSON.stringify([machineTarget(this.state), workspace.projectId, workspace.id, workspace.path]);
   }
 
   /** The reader chose a view: it supersedes any open still loading (D8). */
@@ -2997,7 +2994,12 @@ export class PiWebApp extends LitElement {
   }
 
   private handleWorkspaceChange(previous: AppState, next: AppState) {
-    if (previous.selectedWorkspace?.id === next.selectedWorkspace?.id) return;
+    const sameTarget = (previous.selectedMachine === next.selectedMachine && previous.machines === next.machines) || machineTarget(previous) === machineTarget(next);
+    if (!sameTarget && selectedMachineId(previous) === selectedMachineId(next)) this.selectedMachineTerminal = undefined;
+    const before = previous.selectedWorkspace;
+    const after = next.selectedWorkspace;
+    if (before === undefined && after === undefined) return;
+    if (sameTarget && before?.id === after?.id && before?.projectId === after?.projectId && before?.path === after?.path) return;
     this.terminalAutoStartWorkspaceId = undefined;
     this.activeTerminalIds.clear();
     const selectedTerminalId = this.routeRestoreInProgress ? this.restoringRouteTerminalId : next.selectedWorkspace === undefined ? undefined : this.terminalSelection.latestTerminalId(this.terminalWorkspaceKey(next.selectedWorkspace));
@@ -3267,9 +3269,10 @@ export class PiWebApp extends LitElement {
 
   private async refreshActiveTerminals(workspace: Workspace): Promise<void> {
     const machineId = selectedMachineId(this.state);
+    const visit = this.workspaceVisits.capture(workspace, "panel").bind();
     try {
-      const terminals = await terminalsApi.terminals(workspace.projectId, workspace.id, machineId);
-      if (selectedMachineId(this.state) !== machineId || this.state.selectedWorkspace?.id !== workspace.id) return;
+      const terminals = await workspaceTerminalSessions(workspace, machineId, visit).list();
+      if (visit.aborted) return;
       this.activeTerminalIds.clear();
       for (const terminal of terminals) {
         if (!terminal.exited) this.activeTerminalIds.add(terminal.id);
@@ -3279,7 +3282,7 @@ export class PiWebApp extends LitElement {
       // A late background failure must not paint its machine's complaint
       // onto the machine the reader has since switched to - the same rule
       // the health, runtime and project refreshes already run.
-      if (selectedMachineId(this.state) !== machineId || this.state.selectedWorkspace?.id !== workspace.id) return;
+      if (visit.aborted) return;
       this.setState(errorNoticePatch(error));
     }
   }
@@ -5086,26 +5089,31 @@ export class PiWebApp extends LitElement {
    */
   private createGlobalPanelContext(): GlobalPanelContext {
     const machine = pluginMachineFromState(this.state);
-    const sessions = machineTerminalSessions(machine.id);
-    const selected = this.selectedMachineTerminal;
-    return {
-      machine,
-      state: this.state,
-      host: this.createWorkspaceHost(),
-      terminal: {
-        sessions,
-        selectedId: selected?.machineId === machine.id ? selected.terminalId : undefined,
-        autoStart: true,
-        select: (terminalId) => { this.selectedMachineTerminal = terminalId === undefined ? undefined : { machineId: machine.id, terminalId }; },
-        open: (options) => { this.openGlobalTerminal(machine.id, options?.terminalId); },
-        runInNewTerminal: async (input) => { await this.runInNewMachineTerminal(machine.id, input); },
-      },
-      checkForPiWebUpdates: () => this.piWebStatusController.checkForUpdates(),
-      openUpdateCommandSetting: () => {
-        this.settingsReveal = "update-command";
-        this.openSettings("general");
-      },
+    const scope = this.workspaceVisits.machineVisit();
+    const createContext = (owner?: AbortSignal): GlobalPanelContext => {
+      const visit = scope.bind(owner);
+      const sessions = machineTerminalSessions(machine.id, visit);
+      const selected = this.selectedMachineTerminal;
+      return installGlobalPanelScope({
+        machine,
+        state: this.state,
+        host: this.createWorkspaceHost(visit),
+        terminal: {
+          sessions,
+          selectedId: selected?.machineId === machine.id ? selected.terminalId : undefined,
+          autoStart: true,
+          select: (terminalId) => { if (!visit.aborted) this.selectedMachineTerminal = terminalId === undefined ? undefined : { machineId: machine.id, terminalId }; },
+          open: (options) => { if (!visit.aborted) this.openGlobalTerminal(machine.id, options?.terminalId); },
+          runInNewTerminal: async (input) => { await this.runInNewMachineTerminal(machine.id, input, visit); },
+        },
+        checkForPiWebUpdates: () => this.piWebStatusController.checkForUpdates(),
+        openUpdateCommandSetting: () => {
+          this.settingsReveal = "update-command";
+          this.openSettings("general");
+        },
+      }, createContext);
     };
+    return createContext();
   }
 
   /**
@@ -5119,16 +5127,19 @@ export class PiWebApp extends LitElement {
    * The Terminal page opens only while the command's machine is still the one on screen: a reader
    * who moved on stays where they are (D8), and another machine's page is never shown for it.
    */
-  private async runInNewMachineTerminal(machineId: string, input: NewTerminalCommand): Promise<void> {
+  private async runInNewMachineTerminal(machineId: string, input: NewTerminalCommand, visit: AbortSignal): Promise<void> {
+    visit.throwIfAborted();
+    const intent = this.navigation.latest();
     const runtime = await this.startCommandRuntime(machineId);
+    visit.throwIfAborted();
     const openIfStillHere = (terminalId: string | undefined): void => {
-      if (selectedMachineId(this.state) === machineId) this.openGlobalTerminal(machineId, terminalId);
+      if (!visit.aborted && this.navigation.isCurrent(intent)) this.openGlobalTerminal(machineId, terminalId);
     };
     try {
       await runInNewMachineTerminal(machineId, input, startCommandTypist(runtime), openIfStillHere);
     } catch (error) {
       const report: RunInNewTerminalReport = error instanceof RunInNewTerminalFailure ? error.report : { kind: "row", text: `${input.title} did not run: ${error instanceof Error ? error.message : "the terminal failed"}` };
-      this.reportRunInNewTerminal(machineId, report);
+      if (!visit.aborted) this.reportRunInNewTerminal(machineId, report);
       throw error;
     }
   }
@@ -5578,7 +5589,7 @@ export class PiWebApp extends LitElement {
     const createContext = (binding: WorkspacePluginBinding): WorkspacePanelContext => {
       const owner = this.plugins.lifetime(binding);
       const visit = panel.bind(owner);
-      const terminalCommandRuns = this.terminalCommandRunsForOrigin(binding.registrationPluginId, machineId);
+      const terminalCommandRuns = this.terminalCommandRunsForOrigin(binding.registrationPluginId, machineId, visit, owner);
       const backend = createPluginWorkspaceBackend(binding, workspace, machineId, undefined, visit);
       const session = this.pluginPanelSession(binding, workspace, machineId, visit);
       const composer = this.pluginPanelComposer(binding, visit);
@@ -5592,20 +5603,20 @@ export class PiWebApp extends LitElement {
         ...(composer === undefined ? {} : { composer }),
         prompt: this.createPromptEditor(),
         terminal: {
-          open: (options) => { void this.openRuntimeTerminal(machineId, workspace, options); },
+          open: (options) => { if (!visit.aborted) void this.openRuntimeTerminal(machineId, workspace, options); },
           runCommand: (input) => terminalCommandRuns.runCommand({ ...input, workspace }),
-          sessions: workspaceTerminalSessions(workspace, machineId),
+          sessions: workspaceTerminalSessions(workspace, machineId, visit),
           activeCount: this.state.activeTerminalCount,
           selectedId: this.state.selectedTerminalId,
           autoStart: this.terminalAutoStartWorkspaceId === workspace.id,
-          select: (terminalId, options) => { this.selectTerminal(terminalId, options); },
+          select: (terminalId, options) => { if (!visit.aborted) this.selectTerminal(terminalId, options); },
         },
         host: this.createWorkspaceHost(visit),
         piWebUnstable: { terminalCommandRuns },
         activeTerminalCount: this.state.activeTerminalCount,
         selectedTerminalId: this.state.selectedTerminalId,
         terminalAutoStart: this.terminalAutoStartWorkspaceId === workspace.id,
-        onSelectTerminal: (terminalId: string | undefined, options?: { replace?: boolean | undefined }) => { this.selectTerminal(terminalId, options); },
+        onSelectTerminal: (terminalId: string | undefined, options?: { replace?: boolean | undefined }) => { if (!visit.aborted) this.selectTerminal(terminalId, options); },
       }, createContext);
     };
     return createContext(coreWorkspacePluginBinding());
@@ -6018,11 +6029,12 @@ export class PiWebApp extends LitElement {
   }
 
   private createPluginRuntimeContext(): PluginRuntimeContext {
-    const createContext = (origin: string): PluginRuntimeContext => installPluginRuntimeScope({
+    const scope = this.workspaceVisits.machineVisit();
+    const createContext = (origin: string, owner?: AbortSignal): PluginRuntimeContext => installPluginRuntimeScope({
       state: this.state,
       prompt: this.createPromptEditor(),
       piWebUnstable: {
-        terminalCommandRuns: this.terminalCommandRunsForOrigin(origin),
+        terminalCommandRuns: this.terminalCommandRunsForOrigin(origin, scope.key, scope.bind(owner), owner),
         openSettings: (section) => { this.openSettings(section); },
       },
       openActionPalette: () => { this.openActionPalette(); },

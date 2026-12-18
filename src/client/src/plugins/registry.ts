@@ -14,7 +14,8 @@ const idPattern = /^[a-z][a-z0-9.-]*$/u;
 const localIdPattern = /^[a-z][a-z0-9.-]*$/u;
 const qualifiedContributionIdPattern = /^[a-z][a-z0-9.-]*:[a-z][a-z0-9.-]*$/u;
 const routeAliasPattern = /^[a-z][a-z0-9.-]*(?::[a-z][a-z0-9.-]*)?$/u;
-const pluginRuntimeScopes = new WeakMap<PluginRuntimeContext, (pluginId: string) => PluginRuntimeContext>();
+const globalPanelScopes = new WeakMap<GlobalPanelContext, (owner: AbortSignal) => GlobalPanelContext>();
+const pluginRuntimeScopes = new WeakMap<PluginRuntimeContext, (pluginId: string, owner?: AbortSignal) => PluginRuntimeContext>();
 const workspacePanelScopes = new WeakMap<WorkspacePanelContext, (binding: WorkspacePluginBinding) => WorkspacePanelContext>();
 const workspaceLabelScopes = new WeakMap<WorkspaceLabelContext, (binding: WorkspacePluginBinding) => WorkspaceLabelContext>();
 
@@ -158,7 +159,7 @@ export class PluginRegistry {
       const workspacePanels = (contributions.workspacePanels ?? []).map((panel) => this.qualifyWorkspacePanel(runtimePluginId, panel, registration, backendRevision, contributionIds, lifetime.signal));
       const globalPanels = (contributions.globalPanels ?? [])
         .filter((panel) => panel.scope !== "fleet" || this.bringsFleetPage(registration.machineId, sourcePluginId, panel.id))
-        .map((panel) => this.qualifyGlobalPanel(runtimePluginId, panel, registration.machineId, registration.sourcePluginId, contributionIds, fleet?.fleet));
+        .map((panel) => this.qualifyGlobalPanel(runtimePluginId, panel, registration.machineId, registration.sourcePluginId, contributionIds, fleet?.fleet, lifetime.signal));
       const workspaceLabels = (contributions.workspaceLabels ?? []).map((contribution) => this.qualifyWorkspaceLabelContribution(runtimePluginId, contribution, registration.machineId, registration.sourcePluginId, backendRevision, contributionIds, lifetime.signal));
       const themes = registration.machineId === undefined
         ? (contributions.themes ?? []).map((theme) => this.qualifyTheme(runtimePluginId, theme, contributionIds))
@@ -185,7 +186,7 @@ export class PluginRegistry {
         ? (contributions.themePairs ?? []).map((pair) => this.qualifyThemePair(runtimePluginId, pair, contributionIds))
         : [];
 
-      for (const renderer of [...messageRenderers, ...toolRenderers]) this.lifetimes.set(renderer, lifetime.signal);
+      for (const item of [...actions, ...messageRenderers, ...toolRenderers]) this.lifetimes.set(item, lifetime.signal);
       this.pluginIds.add(runtimePluginId);
       this.pluginNames.set(runtimePluginId, { name: plugin.name, id: sourcePluginId, machineId: registration.machineId, sourcePluginId: registration.sourcePluginId });
       for (const contributionId of contributionIds) this.contributionIds.add(contributionId);
@@ -231,7 +232,7 @@ export class PluginRegistry {
   getActions(context: PluginRuntimeContext): QualifiedPluginAction[] {
     const selectedMachineId = runtimeContextMachineId(context);
     return this.actions.filter((action) => this.isContributionActive(action.pluginId, action.machineId, selectedMachineId, action.sourcePluginId)).map((action) => {
-      const scopedContext = pluginRuntimeContextFor(context, action.pluginId);
+      const scopedContext = pluginRuntimeScopes.get(context)?.(action.pluginId, this.lifetime(action)) ?? context;
       const enabled = askPluginOr(action, "enabled", "the action is disabled", () => action.enabled?.(scopedContext), () => false);
       const disabledReason = enabled === false ? askPlugin(action, "disabledReason", "the action gives no reason", () => action.disabledReason?.(scopedContext)) : undefined;
       const qualified: QualifiedPluginAction = {
@@ -830,12 +831,16 @@ export class PluginRegistry {
     sourcePluginId: string | undefined,
     contributionIds: Set<QualifiedContributionId>,
     fleet: PluginFleet | undefined,
+    lifetime: AbortSignal,
   ): QualifiedGlobalPanelContribution {
     const id = this.qualify(pluginId, panel.id, contributionIds);
     const { visible, badge, toolbar, render } = panel;
     const scope = panel.scope === "fleet" ? "fleet" : "machine";
     const routeAliases = this.parseRouteAliases(id, panel.routeAliases, `${sourcePluginId ?? pluginId}:${panel.id}`);
-    const bound = (context: GlobalPanelContext): GlobalPanelContext => this.withPageShown(fleet === undefined ? context : { ...context, fleet }, id, undefined);
+    const bound = (context: GlobalPanelContext): GlobalPanelContext => {
+      const scoped = globalPanelScopes.get(context)?.(lifetime) ?? context;
+      return this.withPageShown(fleet === undefined ? scoped : { ...scoped, fleet }, id, undefined);
+    };
     const active = (context: GlobalPanelContext) => this.isGlobalPanelActive(scope, pluginId, machineId, context.machine.id, sourcePluginId);
     const owner = { id };
     return {
@@ -1042,8 +1047,9 @@ export interface PluginFleetSource {
   watchReachability(wanted: boolean): void;
 }
 
-function pluginRuntimeContextFor(context: PluginRuntimeContext, pluginId: string): PluginRuntimeContext {
-  return pluginRuntimeScopes.get(context)?.(pluginId) ?? context;
+export function installGlobalPanelScope(context: GlobalPanelContext, scope: (owner: AbortSignal) => GlobalPanelContext): GlobalPanelContext {
+  globalPanelScopes.set(context, scope);
+  return context;
 }
 
 function workspacePanelContextFor(context: WorkspacePanelContext, binding: WorkspacePluginBinding): WorkspacePanelContext {
@@ -1054,7 +1060,7 @@ function workspaceLabelContextFor(context: WorkspaceLabelContext, binding: Works
   return workspaceLabelScopes.get(context)?.(binding) ?? context;
 }
 
-export function installPluginRuntimeScope(context: PluginRuntimeContext, scope: (pluginId: string) => PluginRuntimeContext): PluginRuntimeContext {
+export function installPluginRuntimeScope(context: PluginRuntimeContext, scope: (pluginId: string, owner?: AbortSignal) => PluginRuntimeContext): PluginRuntimeContext {
   pluginRuntimeScopes.set(context, scope);
   return context;
 }

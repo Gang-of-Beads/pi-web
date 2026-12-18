@@ -919,7 +919,7 @@ Later releases may add answers: treat one you do not know as not sent. A file st
 | Member | Description |
 |---|---|
 | `machine`, `state`, `host` | As for workspace pages. |
-| `terminal.sessions` | The machine's own terminals, in its home folder: `list`, `start`, `close`, `closeAll`, `continue`, `rename`, `connect`. |
+| `terminal.sessions` | The machine's own terminals, in its home folder: `list`, `start`, `close`, `closeAll`, `continue`, `rename`, `attach`, `connect`. |
 | `terminal.open({ terminalId? })` | Show the global Terminal page. |
 | `terminal.runInNewTerminal({ title, command })` | Start a shell in the home folder, type the command once the shell has drawn its prompt, and show it. The machine's session daemon types it; an older one leaves it to the page. Resolves once the machine has the command, or the page has typed it, not when it finishes. Rejects after the page has told the reader what became of the command. In the notice row: the machine refused the shell (nothing ran), or gave no answer or a server error (the command may have started; the Terminal page opens, while that machine is still on screen, to look before running it again). In a dialog: the page could not type it (the dialog names the machine and shows the command with a copy key; Open Terminal moves to that machine and shows the shell). |
 | `terminal.selectedId`, `terminal.autoStart`, `terminal.select(id)` | The terminal selection. |
@@ -1117,13 +1117,15 @@ Draw from `state` and `subscribe(listener)`: `status` (`idle`, `loading`, `retry
 
 ### Terminals
 
+`terminal.sessions.attach?.(id, { ready, message, closed }, size)` returns one reader. `message` receives a JSON frame as text. Call `input(text)` or `resize({ cols, rows })` while connected; false means the frame was not sent. `detach()` disconnects this reader without closing the shell. Older hosts only have `connect`, which returns a WebSocket. A workspace visit ends on leaving its folder, while a machine terminal follows the machine across folder changes. Both detach on plugin disposal. After the visit ends, `attach` and `connect` throw `AbortError` synchronously. Other new operations reject, including `runInNewTerminal` while it is still checking the machine before dispatch.
+
 `terminal` on a workspace page runs in the current workspace on the page's machine.
 
 | Member | Description |
 |---|---|
-| `runCommand({ title, command, metadata?, open? })` | Start a command run in a terminal of the workspace; resolves with `{ run, completed }`, where `completed` resolves when the run ends. `open: true` shows it. |
+| `runCommand({ title, command, metadata?, open? })` | Start a command run in a terminal of the workspace; resolves with `{ run, completed }`, where `completed` resolves when the run ends. `open: true` shows it if the reader has not moved on. Leaving the workspace does not stop the command. `completed` rejects if its record becomes unavailable or the plugin stops observing it; that does not mean the command failed. |
 | `open({ terminalId? })` | Show the Terminal page. |
-| `sessions` | The workspace's terminals: `list`, `start`, `close`, `closeAll`, `continue`, `rename`, `connect`, `listCommandRuns`, `cancelCommandRun`. |
+| `sessions` | The workspace's terminals: `list`, `start`, `close`, `closeAll`, `continue`, `rename`, `attach`, `connect`, `listCommandRuns`, `cancelCommandRun`. |
 | `activeCount`, `selectedId`, `autoStart`, `select(id)` | The terminal state of the workspace. |
 
 Commands are shell source, typed into a terminal as written.

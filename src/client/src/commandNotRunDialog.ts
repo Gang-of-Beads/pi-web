@@ -1,7 +1,7 @@
 import { html } from "lit";
 import "./components/CommandNotRunCard";
 import type { PluginDialog, PluginDialogHandle } from "./plugins/types";
-import type { NewTerminalCommand, UntypedCommandOutcome } from "./plugins/machineTerminalSessions";
+import type { NewTerminalCommand, UntypedCommandOutcome } from "./runtime/machineTerminalSessions";
 
 /**
  * One sentence per way the page's typing failed, naming the machine the shell is on: a dialog stays

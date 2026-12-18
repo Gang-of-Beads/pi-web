@@ -2,22 +2,29 @@ import { machineTerminalSocket, terminalsApi } from "../api";
 import { HttpError } from "../api/http";
 import { PI_WEB_CAPABILITIES, supportsPiWebCapability, type PiWebCapability } from "../../../shared/capabilities";
 import { SHELL_READY_CAP_MS, SHELL_SETTLED_MS } from "../../../shared/terminalStartCommand";
-import type { MachineTerminalSessions } from "./types";
+import type { MachineTerminalSessions } from "../../../plugin-api";
+import { terminalAttachment, visitSocket } from "./terminalAttachment";
 
 /**
  * The host's side of the machine terminal capability handed to global pages: shells in the
  * machine's home folder (docs/design/go-to-scopes.md). The routes and the socket are the host's
  * business; the machine every call belongs to is bound here once.
  */
-export function machineTerminalSessions(machineId: string): MachineTerminalSessions {
+export function machineTerminalSessions(machineId: string, visit?: AbortSignal): MachineTerminalSessions {
+  const connect: MachineTerminalSessions["connect"] = (terminalId, size) => visitSocket(visit, () => machineTerminalSocket(terminalId, size, machineId));
+  const call = async <T>(request: () => Promise<T>): Promise<T> => {
+    visit?.throwIfAborted();
+    return request();
+  };
   return {
-    list: () => terminalsApi.machineTerminals(machineId),
-    start: (options) => terminalsApi.startMachineTerminal(options, machineId),
-    close: async (terminalId) => { await terminalsApi.closeMachineTerminal(terminalId, machineId); },
-    closeAll: async () => { await terminalsApi.closeMachineTerminals(machineId); },
-    continue: (terminalId) => terminalsApi.continueMachineTerminal(terminalId, machineId),
-    rename: (terminalId, name) => terminalsApi.renameMachineTerminal(terminalId, name, machineId),
-    connect: (terminalId, initialSize) => machineTerminalSocket(terminalId, initialSize, machineId),
+    connect,
+    attach: terminalAttachment(connect, visit),
+    list: () => call(() => terminalsApi.machineTerminals(machineId)),
+    start: (options) => call(() => terminalsApi.startMachineTerminal(options, machineId)),
+    close: async (terminalId) => { visit?.throwIfAborted(); await terminalsApi.closeMachineTerminal(terminalId, machineId); },
+    closeAll: async () => { visit?.throwIfAborted(); await terminalsApi.closeMachineTerminals(machineId); },
+    continue: (terminalId) => call(() => terminalsApi.continueMachineTerminal(terminalId, machineId)),
+    rename: (terminalId, name) => call(() => terminalsApi.renameMachineTerminal(terminalId, name, machineId)),
   };
 }
 
