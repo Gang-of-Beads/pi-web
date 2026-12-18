@@ -100,8 +100,9 @@ import { storedDeviceId } from "../operationLog";
 import type { FleetOpenResult } from "../../../shared/pluginApiTypes";
 import { SessionOpener } from "../runtime/sessionOpener";
 import { ConversationSelection } from "../runtime/conversationSelection";
-import { createPluginWorkspaceBackend } from "../plugins/workspaceBackend";
-import { createWorkspaceFiles as createPluginWorkspaceFiles } from "../plugins/workspaceFiles";
+import { createPluginWorkspaceBackend } from "../runtime/workspaceBackend";
+import { createWorkspaceFiles as createPluginWorkspaceFiles } from "../runtime/workspaceFiles";
+import { WorkspaceVisits } from "../runtime/workspaceVisits";
 import { queryNamespace, readNamespacedString, setNamespacedQueryKey } from "../namespacedQueryArgs";
 import { AppShellController } from "../appShell/appShellController";
 import { appRowPlace, type AppRowPlace } from "../appShell/appRowPlace";
@@ -915,6 +916,7 @@ export class PiWebApp extends LitElement {
   private recentOpens: readonly RecentOpen[] = readRecentOpens();
   /** The one navigation surface; see `navigateModel`. */
   @state() private navigateOpen = false;
+  private readonly workspaceVisits = new WorkspaceVisits(() => this.state);
   private readonly sessionBus = new SessionBusHost({
     current: () => {
       const session = this.state.selectedSession;
@@ -1943,6 +1945,7 @@ export class PiWebApp extends LitElement {
     this.realtime.watchPhase(undefined);
     this.announcedConnection = undefined;
     this.navigation.dispose();
+    this.workspaceVisits.dispose();
     this.sessionBus.dispose();
     this.conversations.dispose();
     if (this.transientErrorTimer !== undefined) window.clearTimeout(this.transientErrorTimer);
@@ -2011,6 +2014,7 @@ export class PiWebApp extends LitElement {
     if (!patchChangesState(this.state, patch)) return;
     const previous = this.state;
     this.state = { ...this.state, ...patch };
+    this.workspaceVisits.changed(previous);
     this.sessionBus.changed();
     this.conversations.changed(previous);
     if (patch.machines !== undefined) {
@@ -5516,27 +5520,33 @@ export class PiWebApp extends LitElement {
 
   private createWorkspaceLabelContext(workspace: Workspace): WorkspaceLabelContext {
     const machine = pluginMachineFromState(this.state);
+    const row = this.workspaceVisits.capture(workspace, "label");
     const createContext = (binding: WorkspacePluginBinding): WorkspaceLabelContext => {
-      const backend = createPluginWorkspaceBackend(binding, workspace, machine.id);
+      const owner = this.plugins.lifetime(binding);
+      const visit = row.bind(owner);
+      const backend = createPluginWorkspaceBackend(binding, workspace, machine.id, undefined, visit);
       return installWorkspaceLabelScope({
         machine,
         workspace,
         state: this.state,
-        files: this.createWorkspaceFiles(workspace, machine.id),
+        files: this.createWorkspaceFiles(workspace, machine.id, visit, owner),
         ...(backend === undefined ? {} : { backend }),
-        host: this.createWorkspaceHost(),
+        host: this.createWorkspaceHost(visit),
       }, createContext);
     };
     return createContext(coreWorkspacePluginBinding());
   }
 
-  private createWorkspaceFiles(workspace: Workspace, machineId: string): WorkspaceFiles {
+  private createWorkspaceFiles(workspace: Workspace, machineId: string, visit: AbortSignal, owner: AbortSignal | undefined): WorkspaceFiles {
+    const selected = this.workspaceVisits.capture(workspace, "panel").bind();
     return createPluginWorkspaceFiles(
       workspacesApi,
       workspace,
       machineId,
-      () => { void this.refreshWorkspaceFilesPage(); },
+      () => { if (!selected.aborted) void this.refreshWorkspaceFilesPage(); },
       workspaceEffectiveUploadFolder(workspace.effectiveConfig, this.workspaceUploadFolderFallback),
+      visit,
+      owner,
     );
   }
 
@@ -5550,29 +5560,33 @@ export class PiWebApp extends LitElement {
     }
   }
 
-  private createWorkspaceHost(): WorkspaceHost {
+  private createWorkspaceHost(visit?: AbortSignal): WorkspaceHost {
     return {
-      requestRender: () => { this.requestUpdate(); },
-      workspacePanelFullscreen: () => this.workspacePanelHoldsCanvas(),
-      workspacePanelFullscreenAvailable: () => this.appShell.isDesktopSideBySideLayout,
-      setWorkspacePanelFullscreen: (fullscreen) => { this.setWorkspacePanelFullscreen(fullscreen); },
-      refreshAppData: () => this.refreshAppData(),
+      ...(visit === undefined ? {} : { visit }),
+      requestRender: () => { if (visit?.aborted !== true) this.requestUpdate(); },
+      workspacePanelFullscreen: () => visit?.aborted !== true && this.workspacePanelHoldsCanvas(),
+      workspacePanelFullscreenAvailable: () => visit?.aborted !== true && this.appShell.isDesktopSideBySideLayout,
+      setWorkspacePanelFullscreen: (fullscreen) => { if (visit?.aborted !== true) this.setWorkspacePanelFullscreen(fullscreen); },
+      refreshAppData: () => visit?.aborted === true ? undefined : this.refreshAppData(),
     };
   }
 
   private createWorkspacePanelContext(workspace: Workspace): WorkspacePanelContext {
     const machine = pluginMachineFromState(this.state);
     const machineId = machine.id;
+    const panel = this.workspaceVisits.capture(workspace, "panel");
     const createContext = (binding: WorkspacePluginBinding): WorkspacePanelContext => {
+      const owner = this.plugins.lifetime(binding);
+      const visit = panel.bind(owner);
       const terminalCommandRuns = this.terminalCommandRunsForOrigin(binding.registrationPluginId, machineId);
-      const backend = createPluginWorkspaceBackend(binding, workspace, machineId);
-      const session = this.pluginPanelSession(binding, workspace, machineId);
-      const composer = this.pluginPanelComposer(binding);
+      const backend = createPluginWorkspaceBackend(binding, workspace, machineId, undefined, visit);
+      const session = this.pluginPanelSession(binding, workspace, machineId, visit);
+      const composer = this.pluginPanelComposer(binding, visit);
       return installWorkspacePanelScope({
         machine,
         workspace,
         state: this.state,
-        files: this.createWorkspaceFiles(workspace, machineId),
+        files: this.createWorkspaceFiles(workspace, machineId, visit, owner),
         ...(backend === undefined ? {} : { backend }),
         ...(session === undefined ? {} : { session }),
         ...(composer === undefined ? {} : { composer }),
@@ -5586,7 +5600,7 @@ export class PiWebApp extends LitElement {
           autoStart: this.terminalAutoStartWorkspaceId === workspace.id,
           select: (terminalId, options) => { this.selectTerminal(terminalId, options); },
         },
-        host: this.createWorkspaceHost(),
+        host: this.createWorkspaceHost(visit),
         piWebUnstable: { terminalCommandRuns },
         activeTerminalCount: this.state.activeTerminalCount,
         selectedTerminalId: this.state.selectedTerminalId,
@@ -5602,11 +5616,10 @@ export class PiWebApp extends LitElement {
    * host's state for it; none with no session open or for another workspace's page. `runCommand` only
    * for a page whose plugin declared session commands.
    */
-  private pluginPanelSession(binding: WorkspacePluginBinding, workspace: Workspace, machineId: string): PluginPanelSession | undefined {
+  private pluginPanelSession(binding: WorkspacePluginBinding, workspace: Workspace, machineId: string, lifetime: AbortSignal): PluginPanelSession | undefined {
     const session = this.state.selectedSession;
     if (session === undefined || sessionLocationVerdict(session.cwd, workspace.path) !== "described") return undefined;
-    const lifetime = this.plugins.lifetime(binding);
-    if (lifetime === undefined || lifetime.aborted) return undefined;
+    if (binding.registrationPluginId === "core" || lifetime.aborted) return undefined;
     const declared = binding.sessionCommands;
     const visit = this.conversations.current();
     const current = () => !lifetime.aborted && visit !== undefined && visit === this.conversations.current() && session.id === this.state.selectedSession?.id;
@@ -5639,12 +5652,11 @@ export class PiWebApp extends LitElement {
   }
 
   /** The draft and Send of the session on screen for any page, bound to that session; none with no session open or an archived one, which has no composer. */
-  private pluginPanelComposer(binding: WorkspacePluginBinding): PluginPanelComposer | undefined {
+  private pluginPanelComposer(binding: WorkspacePluginBinding, lifetime: AbortSignal): PluginPanelComposer | undefined {
     const session = this.state.selectedSession;
     if (session === undefined || session.archived === true) return undefined;
     const visit = this.conversations.current();
-    const lifetime = this.plugins.lifetime(binding);
-    if (visit === undefined || lifetime === undefined || lifetime.aborted) return undefined;
+    if (visit === undefined || binding.registrationPluginId === "core" || lifetime.aborted) return undefined;
     return createPanelComposer({
       bound: { machineId: selectedMachineId(this.state), sessionId: session.id },
       via: binding.sourcePluginId,

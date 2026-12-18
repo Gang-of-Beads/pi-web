@@ -159,7 +159,7 @@ export class PluginRegistry {
       const globalPanels = (contributions.globalPanels ?? [])
         .filter((panel) => panel.scope !== "fleet" || this.bringsFleetPage(registration.machineId, sourcePluginId, panel.id))
         .map((panel) => this.qualifyGlobalPanel(runtimePluginId, panel, registration.machineId, registration.sourcePluginId, contributionIds, fleet?.fleet));
-      const workspaceLabels = (contributions.workspaceLabels ?? []).map((contribution) => this.qualifyWorkspaceLabelContribution(runtimePluginId, contribution, registration.machineId, registration.sourcePluginId, backendRevision, contributionIds));
+      const workspaceLabels = (contributions.workspaceLabels ?? []).map((contribution) => this.qualifyWorkspaceLabelContribution(runtimePluginId, contribution, registration.machineId, registration.sourcePluginId, backendRevision, contributionIds, lifetime.signal));
       const themes = registration.machineId === undefined
         ? (contributions.themes ?? []).map((theme) => this.qualifyTheme(runtimePluginId, theme, contributionIds))
         : [];
@@ -450,7 +450,7 @@ export class PluginRegistry {
    */
   showPage(page: ShownPage | undefined): boolean {
     const previous = this.shownPage;
-    if (previous?.pageId === page?.pageId && previous?.machineId === page?.machineId && previous?.workspaceId === page?.workspaceId) return false;
+    if (previous?.pageId === page?.pageId && previous?.machineId === page?.machineId && previous?.workspaceId === page?.workspaceId && previous?.visit === page?.visit) return false;
     this.shownPage = page;
     if (previous !== undefined) this.emitTo(previous.pluginId, { kind: "page-hidden", ...shownPageScope(previous) });
     if (page !== undefined) this.emitTo(page.pluginId, { kind: "page-shown", ...shownPageScope(page) });
@@ -485,6 +485,7 @@ export class PluginRegistry {
    * offers actions the plugin can no longer answer for.
    */
   disposePlugin(runtimePluginId: string): void {
+    if (this.shownPage?.pluginId === runtimePluginId) this.shownPage = undefined;
     this.releasePluginResources(runtimePluginId);
     this.actions = this.actions.filter((entry) => entry.pluginId !== runtimePluginId);
     this.workspacePanels = this.workspacePanels.filter((entry) => entry.pluginId !== runtimePluginId);
@@ -856,7 +857,7 @@ export class PluginRegistry {
   /** A page's context whose `host.shown()` answers for that page on the context's machine and, for a workspace page, its workspace. */
   private withPageShown<C extends { readonly machine: { readonly id: string }; readonly host: WorkspaceHost }>(context: C, pageId: QualifiedContributionId, workspaceId: string | undefined): C {
     const machineId = context.machine.id;
-    return { ...context, host: { ...context.host, shown: () => this.isPageShown(pageId, machineId, workspaceId) } };
+    return { ...context, host: { ...context.host, shown: () => context.host.visit?.aborted !== true && this.isPageShown(pageId, machineId, workspaceId) } };
   }
 
   /**
@@ -883,11 +884,13 @@ export class PluginRegistry {
     sourcePluginId: string | undefined,
     backendRevision: string | undefined,
     contributionIds: Set<QualifiedContributionId>,
+    lifetime: AbortSignal,
   ): QualifiedWorkspaceLabelContribution {
     const id = this.qualify(pluginId, contribution.id, contributionIds);
     const visible = contribution.visible;
     const items = contribution.items;
     const binding = workspacePluginBinding(pluginId, sourcePluginId, backendRevision);
+    this.lifetimes.set(binding, lifetime);
     return {
       ...contribution,
       id,
@@ -1016,6 +1019,7 @@ export class PluginRegistry {
 
 /** The page `WorkspacePanel` has on screen, with the plugin it belongs to, the machine it is drawn for and, for a workspace page, the workspace (absent for a global page). */
 export interface ShownPage {
+  readonly visit?: AbortSignal;
   readonly pageId: QualifiedContributionId;
   readonly pluginId: string;
   readonly machineId: string;

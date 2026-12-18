@@ -100,6 +100,7 @@ export class WorkspacePanel extends LitElement {
       pluginId: page.panel.pluginId,
       machineId: page.context.machine.id,
       workspaceId: page.kind === "workspace" ? page.context.workspace.id : undefined,
+      ...(page.context.host.visit === undefined ? {} : { visit: page.context.host.visit }),
     });
   }
 

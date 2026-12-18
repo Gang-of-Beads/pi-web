@@ -1049,6 +1049,8 @@ export interface WorkspaceBackend {
     request(operation: string, input: JsonValue): Promise<JsonValue>;
 }
 export interface WorkspaceHost {
+    /** Ends when this workspace visit or plugin activation ends, not when a page is merely hidden. */
+    readonly visit?: AbortSignal;
     requestRender(): void;
     /** Whether the shown page holds the whole app canvas now. False for a
      *  page that did not declare `fullscreen`, and on a window too narrow to

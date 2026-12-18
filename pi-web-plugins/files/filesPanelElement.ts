@@ -1,23 +1,19 @@
 import { css, html, LitElement, type PropertyValues, type TemplateResult } from "lit";
 import { property, query, state } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
-import type { FileTreeEntry, StagedFileRequest, WorkspacePanelContext, WorkspaceUploadBatchProgress } from "@gang-of-beads/pi-web/plugin-api";
+import type { FileTreeEntry, StagedFileRequest, WorkspacePanelContext } from "@gang-of-beads/pi-web/plugin-api";
 import { renderHostCloseIcon, renderHostDisclosureIcon, adoptFilesHostStyles, describeFilesError, filesQuery, filesRegisterModal } from "./hostUi";
 import { createStore } from "./viewMode";
 import { ShownPoll } from "./shownPoll";
 import { FilesExplorer, explorerIdentityKey } from "./explorer";
-import { createWorkspaceUploadBatchState, cancelWorkspaceUploadBatch, completeWorkspaceUploadBatch, failWorkspaceUploadBatch, updateWorkspaceUploadBatchProgress, type WorkspaceUploadBatchState, type WorkspaceUploadFileState } from "./uploadBatches";
+import type { WorkspaceUploadBatchState, WorkspaceUploadFileState } from "./uploadBatches";
+import { UploadReceipts } from "./uploadReceipts";
 import { workspaceUploadPath } from "./uploadPaths";
 import { formatFileSize } from "./format";
 import "./fileViewerElement";
 
 interface PendingWorkspaceUploadReview {
   files: File[];
-}
-
-interface WorkspaceUploadBatchErrorShape {
-  readonly failures: readonly { path: string; error: string }[];
-  readonly responses: readonly { path: string }[];
 }
 
 /**
@@ -29,6 +25,7 @@ interface WorkspaceUploadBatchErrorShape {
  */
 export class FilesPanelLink {
   private panel: PiFilesPanel | undefined;
+  readonly uploads = new UploadReceipts(() => { this.panel?.requestUpdate(); });
   private stale = false;
   private marks = 0;
 
@@ -90,10 +87,8 @@ export class PiFilesPanel extends LitElement {
   @state() private createDirs = true;
   @state() private formError = "";
   @state() private dragActive = false;
-  @state() private batches: Record<string, WorkspaceUploadBatchState> = {};
   private dragDepth = 0;
   private uploadModalRegistration: { readonly isTop: boolean; focus(): boolean; unregister(): void } | undefined;
-  private uploadBatchSequence = 0;
   private explorer: FilesExplorer | undefined;
   private readonly poll = new ShownPoll(() => { this.pollTree(); });
 
@@ -101,7 +96,8 @@ export class PiFilesPanel extends LitElement {
     if (!changedProperties.has("context")) return;
     const context = this.context;
     if (context === undefined) return;
-    if (this.explorer === undefined || explorerIdentityKey(this.explorer.currentIdentity) !== this.contextKey(context)) {
+    const previous = changedProperties.get("context");
+    if (this.explorer === undefined || previous?.host.visit !== context.host.visit || explorerIdentityKey(this.explorer.currentIdentity) !== this.contextKey(context)) {
       this.resetForContext(context);
     }
     this.poll.reportShown(context.host.shown?.() ?? true);
@@ -135,7 +131,7 @@ export class PiFilesPanel extends LitElement {
   private readTree(): void {
     const explorer = this.explorer;
     const link = this.link;
-    if (explorer === undefined) return;
+    if (explorer === undefined || this.context?.host.visit?.aborted === true) return;
     const marks = link?.markCount ?? 0;
     void explorer.refresh().then((outcome) => {
       if (outcome !== "landed" || explorer !== this.explorer || link?.clearStaleFor(marks) !== true) return;
@@ -182,7 +178,7 @@ export class PiFilesPanel extends LitElement {
         @drop=${this.handleDrop}
       >
         <input id="workspace-upload-input" class="visually-hidden" type="file" multiple @change=${this.handleFileInputChange} />
-        ${this.renderUploadProgress()}
+        ${this.renderUploadProgress(context)}
         <section class=${state.selectedFilePath === undefined || state.selectedFilePath === "" ? "split list-only" : "split"}>
           <div class="list tree">
             ${state.tree.length === 0
@@ -193,6 +189,7 @@ export class PiFilesPanel extends LitElement {
           </div>
           <div class="viewer">
             <pi-files-viewer
+              .visit=${context.host.visit}
               .machineId=${context.machine.id}
               .projectId=${context.workspace.projectId}
               .workspaceId=${context.workspace.id}
@@ -236,8 +233,8 @@ export class PiFilesPanel extends LitElement {
     else explorer.selectFile(entry.path);
   }
 
-  private renderUploadProgress(): TemplateResult | null {
-    const batches = Object.values(this.batches).sort((left, right) => right.startedAt.localeCompare(left.startedAt));
+  private renderUploadProgress(context: WorkspacePanelContext): TemplateResult | null {
+    const batches = this.link?.uploads.list(context) ?? [];
     if (batches.length === 0) return null;
     return html`
       <section class="upload-progress" aria-label="Uploads">
@@ -265,7 +262,7 @@ export class PiFilesPanel extends LitElement {
           ${batch.files.map((file) => this.renderUploadFile(file))}
         </div>
         <div class="upload-actions">
-          ${batch.status === "uploading" ? html`<button @click=${() => { this.cancelUpload(batch.id); }}>Cancel</button>` : html`<button @click=${() => { this.clearUpload(batch.id); }}>Dismiss</button>`}
+          ${batch.status === "uploading" ? html`<button @click=${() => { this.link?.uploads.cancel(batch.id); }}>Cancel</button>` : html`<button @click=${() => { this.link?.uploads.dismiss(batch.id); }}>Dismiss</button>`}
         </div>
       </article>
     `;
@@ -405,6 +402,7 @@ export class PiFilesPanel extends LitElement {
 
   private submitUploadReview(event: SubmitEvent, context: WorkspacePanelContext, review: PendingWorkspaceUploadReview): void {
     event.preventDefault();
+    if (review !== this.pendingUpload || context.host.visit?.aborted === true) return;
     const validationError = workspaceUploadReviewError(review.files, this.destinationFolder);
     if (validationError !== undefined) {
       this.formError = validationError;
@@ -427,74 +425,17 @@ export class PiFilesPanel extends LitElement {
   private startUpload(files: readonly File[], options: { destinationFolder: string; createDirs: boolean; overwrite: boolean; selectUploadedFile: boolean }): void {
     const context = this.context;
     const explorer = this.explorer;
-    if (context === undefined || explorer === undefined || files.length === 0) return;
-    this.uploadBatchSequence += 1;
-    const batchId = `workspace-upload-${String(this.uploadBatchSequence)}`;
-    let batch: WorkspaceUploadBatchState;
-    try {
-      batch = createWorkspaceUploadBatchState({
-        id: batchId,
-        workspaceId: context.workspace.id,
-        destinationFolder: options.destinationFolder,
-        files,
-        startedAt: new Date().toISOString(),
-      });
-    } catch (error) {
-      this.formError = describeFilesError(error);
-      return;
-    }
-    this.batches = { ...this.batches, [batch.id]: batch };
-    const task = context.files.uploadFiles(files, {
-      destinationFolder: options.destinationFolder,
-      createDirs: options.createDirs,
-      overwrite: options.overwrite,
-      onProgress: (progress) => { this.updateBatchProgress(batch.id, progress); },
+    if (context === undefined || explorer === undefined || files.length === 0 || context.host.visit?.aborted === true) return;
+    const current = () => this.isConnected && this.explorer === explorer && context.host.visit?.aborted !== true;
+    const selection = explorer.state.selectedFilePath;
+    void this.link?.uploads.start(context, files, options).then(async (uploadedPath) => {
+      if (!current()) return;
+      await explorer.refresh();
+      if (!current() || context.host.shown?.() === false || explorer.state.selectedFilePath !== selection) return;
+      if (options.selectUploadedFile && uploadedPath !== undefined) explorer.selectFile(uploadedPath);
+    }).catch((error: unknown) => {
+      if (current()) this.formError = describeFilesError(error);
     });
-    void task.promise
-      .then(async (responses) => {
-        this.completeBatch(batch.id, responses);
-        await explorer.refresh();
-        const uploadedPath = responses[0]?.path;
-        if (options.selectUploadedFile && uploadedPath !== undefined) explorer.selectFile(uploadedPath);
-      })
-      .catch(async (error: unknown) => {
-        this.failBatch(batch.id, error);
-        if (batchErrorResponse(error) === undefined) return;
-        await explorer.refresh();
-      });
-  }
-
-  private cancelUpload(batchId: string): void {
-    const batch = this.batches[batchId];
-    if (batch?.status !== "uploading") return;
-    this.batches = { ...this.batches, [batchId]: cancelWorkspaceUploadBatch(batch, new Date().toISOString()) };
-  }
-
-  private clearUpload(batchId: string): void {
-    this.batches = Object.fromEntries(Object.entries(this.batches).filter(([id]) => id !== batchId));
-  }
-
-  private updateBatchProgress(batchId: string, progress: WorkspaceUploadBatchProgress): void {
-    const batch = this.batches[batchId];
-    if (batch?.status !== "uploading") return;
-    this.batches = { ...this.batches, [batchId]: updateWorkspaceUploadBatchProgress(batch, progress) };
-  }
-
-  private completeBatch(batchId: string, responses: Parameters<typeof completeWorkspaceUploadBatch>[1]): void {
-    const batch = this.batches[batchId];
-    if (batch?.status !== "uploading") return;
-    this.batches = { ...this.batches, [batchId]: completeWorkspaceUploadBatch(batch, responses, new Date().toISOString()) };
-  }
-
-  private failBatch(batchId: string, error: unknown): void {
-    const batch = this.batches[batchId];
-    if (batch?.status !== "uploading") return;
-    if (isUploadCancelled(error)) {
-      this.batches = { ...this.batches, [batchId]: cancelWorkspaceUploadBatch(batch, new Date().toISOString()) };
-      return;
-    }
-    const message = describeFilesError(error);
-    this.batches = { ...this.batches, [batchId]: failWorkspaceUploadBatch(batch, message, new Date().toISOString()) };
   }
 
   private syncUploadModal(): void {
@@ -549,7 +490,6 @@ export class PiFilesPanel extends LitElement {
       onChange: () => { this.requestUpdate(); },
     });
     this.explorer = explorer;
-    this.batches = {};
     this.closeUploadDialog();
     this.dragDepth = 0;
     this.dragActive = false;
@@ -634,18 +574,6 @@ export function workspaceUploadReviewError(files: readonly File[], destinationFo
     }
   }
   return undefined;
-}
-
-function batchErrorResponse(error: unknown): WorkspaceUploadBatchErrorShape | undefined {
-  if (!(error instanceof Error)) return undefined;
-  if (!("failures" in error) || !Array.isArray(error.failures)) return undefined;
-  const failures = error.failures;
-  const responses = "responses" in error && Array.isArray(error.responses) ? error.responses : [];
-  return { failures, responses };
-}
-
-function isUploadCancelled(error: unknown): boolean {
-  return error instanceof Error && error.name === "WorkspaceUploadCancelledError";
 }
 
 function fileListToArray(files: FileList | null | undefined): File[] {
