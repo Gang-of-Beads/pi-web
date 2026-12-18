@@ -1310,11 +1310,13 @@ export class SessionController {
    * while the machine holds it, no queued message: the page shows the outcome on its own row, and
    * the extension's notices still reach the chat.
    */
-  async runPluginCommand(pageMachineId: string, declared: readonly string[], request: PluginSessionCommandRequest): Promise<PluginSessionCommandOutcome> {
+  async runPluginCommand(pageMachineId: string, declared: readonly string[], request: PluginSessionCommandRequest, current: () => boolean): Promise<PluginSessionCommandOutcome> {
+    if (!current()) return admissionRefusal("session-changed", request.name);
     const before = this.pluginCommandScope();
     const commands = before?.machineId === pageMachineId && before.sessionId === request.sessionId
       ? await this.api.commands({ id: before.sessionId, cwd: before.cwd }, pageMachineId).then((list): readonly SlashCommand[] | "unknown" => list, (): "unknown" => "unknown")
       : "unknown";
+    if (!current()) return admissionRefusal("session-changed", request.name);
     const scope = this.pluginCommandScope();
     const admission = pluginCommandAdmission({ declared, pageMachineId, request, commands, onScreen: scope });
     if (admission !== "admit") return admissionRefusal(admission, request.name);

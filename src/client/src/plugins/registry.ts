@@ -89,6 +89,7 @@ export class PluginRegistry {
     this.fleet = hostServices?.fleet;
   }
   private readonly listeners = new Map<PluginLifecycleEventKind, { pluginId: string; listener: (event: PluginLifecycleEvent) => void }[]>();
+  private readonly lifetimes = new WeakMap<object, AbortSignal>();
   private readonly disposers = new Map<string, (() => void)[]>();
   private readonly pluginIds = new Set<string>();
   private readonly registeringPluginIds = new Set<string>();
@@ -96,6 +97,11 @@ export class PluginRegistry {
   private readonly gatewayMachineSpecificPluginIds = new Set<string>();
   private readonly remoteMachineSpecificPluginIds = new Map<string, Set<string>>();
   private readonly contributionIds = new Set<QualifiedContributionId>();
+
+  /** A retained view must never acquire the replacement registration's lifetime by ID. */
+  lifetime(contribution: object): AbortSignal | undefined {
+    return this.lifetimes.get(contribution);
+  }
 
   register(registration: PiWebPluginRegistration): void {
     const { plugin } = registration;
@@ -118,6 +124,8 @@ export class PluginRegistry {
       const savePiWebUpdateModes = this.savePiWebUpdateModes;
       const applyPiWebUpdate = this.applyPiWebUpdate;
       const statusMachineId = registration.machineId ?? "local";
+      const lifetime = new AbortController();
+      this.addDisposer(runtimePluginId, () => { lifetime.abort(); });
       const fleet = this.fleet?.open();
       if (fleet !== undefined) this.addDisposer(runtimePluginId, fleet.dispose);
       const activation = plugin.activate(Object.freeze({
@@ -147,7 +155,7 @@ export class PluginRegistry {
       if (Reflect.get(contributions, "drawerSections") !== undefined) throw new Error(`${sourcePluginId}: drawerSections was removed; PI WEB owns the chrome around the transcript. Contribute a workspacePanels page instead.`);
       const contributionIds = new Set<QualifiedContributionId>();
       const actions = (contributions.actions ?? []).map((action) => this.qualifyAction(runtimePluginId, action, registration.machineId, registration.sourcePluginId, contributionIds));
-      const workspacePanels = (contributions.workspacePanels ?? []).map((panel) => this.qualifyWorkspacePanel(runtimePluginId, panel, registration, backendRevision, contributionIds));
+      const workspacePanels = (contributions.workspacePanels ?? []).map((panel) => this.qualifyWorkspacePanel(runtimePluginId, panel, registration, backendRevision, contributionIds, lifetime.signal));
       const globalPanels = (contributions.globalPanels ?? [])
         .filter((panel) => panel.scope !== "fleet" || this.bringsFleetPage(registration.machineId, sourcePluginId, panel.id))
         .map((panel) => this.qualifyGlobalPanel(runtimePluginId, panel, registration.machineId, registration.sourcePluginId, contributionIds, fleet?.fleet));
@@ -177,6 +185,7 @@ export class PluginRegistry {
         ? (contributions.themePairs ?? []).map((pair) => this.qualifyThemePair(runtimePluginId, pair, contributionIds))
         : [];
 
+      for (const renderer of [...messageRenderers, ...toolRenderers]) this.lifetimes.set(renderer, lifetime.signal);
       this.pluginIds.add(runtimePluginId);
       this.pluginNames.set(runtimePluginId, { name: plugin.name, id: sourcePluginId, machineId: registration.machineId, sourcePluginId: registration.sourcePluginId });
       for (const contributionId of contributionIds) this.contributionIds.add(contributionId);
@@ -779,6 +788,7 @@ export class PluginRegistry {
     registration: Pick<PiWebPluginRegistration, "machineId" | "sourcePluginId" | "sessionCommands">,
     backendRevision: string | undefined,
     contributionIds: Set<QualifiedContributionId>,
+    lifetime: AbortSignal,
   ): QualifiedWorkspacePanelContribution {
     const { machineId, sourcePluginId } = registration;
     const id = this.qualify(pluginId, panel.id, contributionIds);
@@ -786,6 +796,7 @@ export class PluginRegistry {
     const visible = panel.visible;
     const onInvalidate = panel.onInvalidate;
     const binding = workspacePluginBinding(pluginId, sourcePluginId, backendRevision, registration.sessionCommands);
+    this.lifetimes.set(binding, lifetime);
     const sourceId = `${sourcePluginId ?? pluginId}:${panel.id}`;
     const routeAliases = this.parseRouteAliases(id, panel.routeAliases, sourceId);
     const toolbar = panel.toolbar;

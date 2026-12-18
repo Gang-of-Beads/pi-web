@@ -52,6 +52,8 @@ The existing operation log remains the only sender. A local withdrawal returns t
 
 ## Migration gates
 
+The [frontend and plugin host proposal](frontend-plugin-host.md) compares Pi TUI, PI WEB and DeepSeek Harness and proposes lifecycle and UI conflict rules for gates 4 and 5. It is not an implemented contract.
+
 1. **Directory.** Extract the machine and session read surface from plugin activation. The browser feeds roster, reachability, board and run changes; both the default list and plugins consume the same directory. Read before and after subscribing; unsubscribe on leave. Verify two consumers, switching machines during a read, partial vs empty, loss and recovery, removal and disposal. A non-UI reader must work without Lit or a plugin registry.
 2. **Open.** Isolate the journey from a row or deep link to a scoped session. Check navigation supersession, a missing folder, archived and gone sessions, denial, reconnect and Back. Opening data is not rendering it.
 3. **Conversation.** Extract a session handle with a transcript window, streaming, gap repair, dialogs and commands. Check create → draft → send → acceptance → reply → reload, including a dropped acknowledgement, stop, take-back and `/new`. Do not support multiple simultaneous streams until each can be released independently.

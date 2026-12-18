@@ -672,7 +672,7 @@ export class ChatView extends LitElement {
   /** The plugin that draws a tool's rows, by tool name; the host's tool card otherwise. */
   @property({ attribute: false }) findToolRenderer?: (toolName: string) => QualifiedToolRendererContribution | undefined;
   /** The session on screen as a renderer of the plugin named sees it; absent on a host that offers none. */
-  @property({ attribute: false }) rendererSession?: (pluginId: string) => PluginPanelSession | undefined;
+  @property({ attribute: false }) rendererSession?: (pluginId: string, renderer: object) => PluginPanelSession | undefined;
   /** Plugin buttons drawn beside Copy; see `MessageActionContribution`. */
   @property({ attribute: false }) messageActions: readonly QualifiedMessageActionContribution[] = [];
   /** A plugin button's run threw or rejected: the reader is told. */
@@ -2308,7 +2308,7 @@ export class ChatView extends LitElement {
 
   /** A renderer reads the bus as its package's plugin, the identity its channels are declared for. */
   private rendererSessionFor(renderer: { readonly pluginId: string; readonly sourcePluginId?: string | undefined }): PluginPanelSession | undefined {
-    return this.rendererSession?.(renderer.sourcePluginId ?? renderer.pluginId);
+    return this.rendererSession?.(renderer.sourcePluginId ?? renderer.pluginId, renderer);
   }
 
   private sessionField(renderer: { readonly pluginId: string; readonly sourcePluginId?: string | undefined }): { session?: PluginPanelSession } {

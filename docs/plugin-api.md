@@ -806,7 +806,7 @@ A page runs one of its package's declared extension commands in the session on s
 const outcome = await context.session?.runCommand?.({ sessionId: rowsReadFor, name: "deploy-stop", args: deploy.id });
 ```
 
-- `sessionId` is the session the page's rows were read for. Another session on screen when the call is made refuses it (`session-changed`), so rows read for one session never act on another.
+- `sessionId` is the session the page's rows were read for. Leaving that session or disabling the plugin before dispatch refuses the command (`session-changed`), even if the same session or plugin returns while the host checks the command list.
 - The host builds the text, `/name args`, and runs it through this device's outbox like a typed command: at most once, and kept sending while the machine cannot be reached (the promise stays pending). No command row is drawn in the chat; the extension's own notices still appear there.
 - While the machine holds the command before running it (during a compaction, for example), the page that ran it does not list it among the reader's queued messages, and Stop or Clear queue there does not put it in the reader's composer. Stop and Clear queue drop it like the rest of the queue, and the promise resolves `refused` (`machine-refused`) if it has not resolved yet.
 - Only extension commands by their invocation name are run. A built-in (`/new`, `/compact`, even when an extension registers the same name), a skill, a prompt template, a name two extensions share (pi lists them as `name:1`, `name:2`), a name the package did not declare and words with a line break are refused before anything is sent.
@@ -849,10 +849,10 @@ await bus?.request("deploy:stop", { id });
 | `resource` | answers a request the same way, with `result: { path }`, an absolute path of a file on its machine | `resourceUrl(channel, input, { download? })` gives a URL to load the file from; see below |
 
 - A channel is `<owner>:<name>` in lower case. By default only the plugins declared in the same `package.json` may read or ask it; `"access": "public"` opens it to every plugin.
-- `{ known: false }` is not empty: nothing was published since the session was opened or its extensions were reloaded, the page's first read has not answered yet, the session is not open on its machine, the machine's PI WEB is older than the bus, or the channel is not this plugin's. The host draws the page again when a state changes, and `onState` hears it.
+- `{ known: false }` is not empty: nothing was published since the session was opened or its extensions were reloaded, the page's first read has not answered yet, the session is not open on its machine, the machine's PI WEB is older than the bus, or the channel is not this plugin's. The host draws the page again when a state changes. If the channel stops including the plugin, `onState` receives `{ known: false }` even when the published value stayed the same.
 - A fast state is carried at most four times a second, the latest value last.
-- The handle belongs to the session it was read from. Once another session is on screen it reads unknown, its listeners are dropped and a request rejects `session-changed`; read `context.session.bus` again from the new context. A request already sent still resolves with that session's answer.
-- Keep each unsubscribe function and call it when the page goes away: the host drops listeners only when the session changes.
+- The handle belongs to one visit and one plugin activation. Leaving the session or disabling the plugin ends both reads and subscriptions for that handle. It reads unknown and new requests reject with `session-changed`. Even when returning to the same session, read `context.session.bus` again from the new context. A request already sent still resolves with that session's answer.
+- Keep each unsubscribe function and call it when the page goes away. Closing a panel alone does not end a session visit.
 - A request rejects with `timeout` after 20 seconds without an answer, `no-runtime` when the session is not open (asking never opens it), `not-declared`, `not-allowed`, `too-large` or `not-json` (a value is JSON of at most 64 KiB, both ways), `extension-error` when the extension answered `error` (a string, or an object with a `message`), and `unreachable` when the machine did not answer at all.
 - Access is a contract the host keeps, not a sandbox: a request names the plugin that asks.
 - Values are not stored: after a session-daemon restart the extension publishes again when its session starts.
@@ -893,7 +893,7 @@ composer.setDraft(transcript);
 const sent = await composer.send();
 ```
 
-- `context.composer` belongs to the machine and session on screen when the context was made. Once another session is on screen, `setDraft`, `insertText` and `send` do nothing and answer `"left"`; `draft()` still reads that session's draft. Use the context each `render` receives.
+- `context.composer` belongs to the machine and session on screen when the context was made. After leaving that visit or disabling the plugin, even after returning, `setDraft`, `insertText` and `send` do nothing and answer `"left"`; `draft()` still reads that session's draft. Use the context each `render` receives.
 - `draft()` is the session's draft: the composer's while it shows the session, else the stored one.
 - `setDraft(text)` replaces the draft and `insertText(text)` appends to it after a space, as a composer control's `replaceDraft` and `insertText` do. They answer `"written"`, `"left"`, or `"not-stored"` (this browser could not store the draft).
 - `send()` sends the session's draft and its attachments and clears them, as the Send button does. `send(text)` sends those words as a message of their own and leaves the draft alone.

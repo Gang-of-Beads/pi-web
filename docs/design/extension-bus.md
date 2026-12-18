@@ -135,8 +135,8 @@ const off  = bus?.on("background:finished", (event, dropped) => toast(event));
 const answer = await bus?.request("background:stop", { id });   // resolves a value, or rejects with a coded Error
 ```
 
-- **Scope.** The handle is bound to the session it was made for (machine + session). When another
-  session comes on screen it reads unknown, its listeners are dropped, and a request rejects
+- **Scope.** The handle belongs to one plugin activation and one visit (machine, session and cwd).
+  Leaving or disabling the plugin permanently retires it: it reads unknown, drops listeners and rejects new requests with
   `session-changed`: rows read for one session never act on another.
 - **Unknown is a value.** `state` answers `{ known: false }` until the extension has published in this
   runtime (after a reload of the extensions too), until the page's first read of the session has
@@ -186,7 +186,7 @@ const answer = await bus?.request("background:stop", { id });   // resolves a va
   channels and their readers, not what a plugin is.
 - `daemon/extensionBus/busDeclarations.ts`: a package's channels and the plugins it declares.
 - `shared/extensionBusFrames.ts`: the frame, snapshot and answer shapes and their parsers.
-- `client/src/plugins/sessionBusHost.ts`: the handle above over the session's stream; it holds one
+- `client/src/runtime/sessionBusHost.ts`: the handle above over the session's stream; it holds one
   session's states, the one on screen, with the scope they were read for.
 
 ### Open
