@@ -2317,7 +2317,9 @@ export class ChatView extends LitElement {
   }
 
   private renderCustomBody(renderer: QualifiedMessageRendererContribution, part: Extract<ChatPart, { type: "custom" }>) {
-    const failed = () => html`<strong>This message could not be rendered</strong><small>${renderer.pluginId} failed while drawing "${part.tag}".</small>`;
+    const readable = part.drawn !== undefined && part.drawn.length > 0 ? html`<pre>${part.drawn.join("\n")}</pre>`
+      : part.text === undefined ? null : html`<formatted-text .text=${part.text}></formatted-text>`;
+    const failed = () => html`<strong>This message could not be rendered</strong><small>${renderer.pluginId} failed while drawing "${part.tag}".</small>${readable}`;
     return askPluginOr(renderer, "render", "the row says it could not be rendered", () => renderer.render({
       sessionId: this.sessionId,
       messageId: "",

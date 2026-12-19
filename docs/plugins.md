@@ -93,6 +93,10 @@ To apply such a change:
 
 Restarting the session daemon may interrupt running sessions. Look at active work first.
 
+### When two plugins draw the same thing
+
+Two plugins can each offer to draw the same message type, tool or code language, or answer the same page address. Both stay on. PI WEB shows its own content there, and the address opens neither page, until you pick one under **Display choices** in **Settings → PI WEB Plugins**. That section appears only when there is something to decide. The choice applies to the selected machine in this browser. If the chosen plugin is turned off or removed, PI WEB's own content returns (a page address opens nothing) and the choice is kept for when the plugin comes back. **Automatic** clears it.
+
 ## Built-in plugins
 
 PI WEB ships these plugins in its npm package; no `pi install` is needed. Each can be turned off in **Settings → PI WEB Plugins** or with `plugins.<id>.enabled: false`. After updating PI WEB, restart the session daemon so bundled server halves run the installed revision, then reload the tab.

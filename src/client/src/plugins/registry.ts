@@ -1,4 +1,6 @@
 import { html, svg } from "lit";
+import { browserLocalStorage } from "../browserLocalStorage";
+import { ProviderChoices, type ProviderChoice, type ProviderPosition } from "./providerChoices";
 import { requirePluginBackendRevision } from "../../../shared/pluginBackendProtocol";
 import { pluginsPath } from "../api/clients";
 import type { PiWebUpdateModes, PluginFleet } from "../../../shared/pluginApiTypes";
@@ -75,11 +77,12 @@ export class PluginRegistry {
   private readonly applyPiWebUpdate: ((machineId: string) => Promise<void>) | undefined;
   private readonly openPage: ((pageId: QualifiedContributionId) => void) | undefined;
 
-  private readonly ui: PluginHostUi | undefined;
+  private readonly choices = new ProviderChoices(browserLocalStorage());
+  private readonly ui: PluginHostUi | ((lifetime: AbortSignal, pluginId: string) => PluginHostUi) | undefined;
   private readonly fleet: PluginFleetSource | undefined;
   private readonly facts = new PluginFactBus({ "machine.reachability-changed": (listening) => { this.fleet?.watchReachability(listening); } });
 
-  constructor(hostServices?: { fetchJson?: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>; readPiWebStatus?: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>; savePiWebAutoUpdate?: (machineId: string, enabled: boolean) => Promise<void>; savePiWebUpdateModes?: (machineId: string, modes: Partial<PiWebUpdateModes>) => Promise<void>; applyPiWebUpdate?: (machineId: string) => Promise<void>; ui?: PluginHostUi; openPage?: (pageId: QualifiedContributionId) => void; fleet?: PluginFleetSource }) {
+  constructor(hostServices?: { fetchJson?: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>; readPiWebStatus?: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>; savePiWebAutoUpdate?: (machineId: string, enabled: boolean) => Promise<void>; savePiWebUpdateModes?: (machineId: string, modes: Partial<PiWebUpdateModes>) => Promise<void>; applyPiWebUpdate?: (machineId: string) => Promise<void>; ui?: PluginHostUi | ((lifetime: AbortSignal, pluginId: string) => PluginHostUi); openPage?: (pageId: QualifiedContributionId) => void; fleet?: PluginFleetSource }) {
     this.fetchJson = hostServices?.fetchJson;
     this.readPiWebStatus = hostServices?.readPiWebStatus;
     this.savePiWebAutoUpdate = hostServices?.savePiWebAutoUpdate;
@@ -92,6 +95,7 @@ export class PluginRegistry {
   private readonly listeners = new Map<PluginLifecycleEventKind, { pluginId: string; listener: (event: PluginLifecycleEvent) => void }[]>();
   private readonly lifetimes = new WeakMap<object, AbortSignal>();
   private readonly disposers = new Map<string, (() => void)[]>();
+  private disposed = false;
   private readonly pluginIds = new Set<string>();
   private readonly registeringPluginIds = new Set<string>();
   private readonly gatewayPluginIds = new Set<string>();
@@ -105,6 +109,7 @@ export class PluginRegistry {
   }
 
   register(registration: PiWebPluginRegistration): void {
+    if (this.disposed) throw new Error("This plugin host has closed.");
     const { plugin } = registration;
     const runtimePluginId = registration.id;
     const sourcePluginId = registration.sourcePluginId ?? runtimePluginId;
@@ -140,7 +145,7 @@ export class PluginRegistry {
         ...(this.fetchJson === undefined ? {} : {
           callOperation: (operation: string, input?: unknown) => this.callPluginOperation(pluginOperationPath(registration.machineId, sourcePluginId, operation), input),
         }),
-        ...(this.ui === undefined ? {} : { ui: this.ui }),
+        ...(this.ui === undefined ? {} : { ui: typeof this.ui === "function" ? this.ui(lifetime.signal, sourcePluginId) : this.ui }),
         ...(readPiWebStatus === undefined ? {} : { readPiWebStatus: (options?: { readonly fresh?: boolean }) => readPiWebStatus(statusMachineId, options) }),
         ...(savePiWebAutoUpdate === undefined ? {} : { savePiWebAutoUpdate: (enabled: boolean) => savePiWebAutoUpdate(statusMachineId, enabled) }),
         ...(savePiWebUpdateModes === undefined ? {} : { savePiWebUpdateModes: (modes: Partial<PiWebUpdateModes>) => savePiWebUpdateModes(statusMachineId, modes) }),
@@ -261,13 +266,13 @@ export class PluginRegistry {
   getComposerContributions(selectedMachineId: string | undefined): QualifiedComposerContribution[] {
     return this.composerContributions
       .filter((contribution) => selectedMachineId !== undefined && this.isContributionActive(contribution.pluginId, contribution.machineId, selectedMachineId, contribution.sourcePluginId))
-      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title));
+      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 
   getActivityNotes(selectedMachineId: string | undefined): QualifiedActivityNoteContribution[] {
     return this.activityNotes
       .filter((note) => selectedMachineId !== undefined && this.isContributionActive(note.pluginId, note.machineId, selectedMachineId, note.sourcePluginId))
-      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.localId.localeCompare(right.localId));
+      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.localId.localeCompare(right.localId) || left.id.localeCompare(right.id));
   }
 
   /** The labels drawn on a Navigate list's items while `shownMachineId`'s lists are shown, in `order`, then id. */
@@ -345,7 +350,7 @@ export class PluginRegistry {
   getNavSections(selectedMachineId: string | undefined): QualifiedNavSectionContribution[] {
     return this.navSections
       .filter((section) => selectedMachineId !== undefined && this.isContributionActive(section.pluginId, section.machineId, selectedMachineId, section.sourcePluginId))
-      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.localId.localeCompare(right.localId));
+      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.localId.localeCompare(right.localId) || left.id.localeCompare(right.id));
   }
 
   private qualifyNavSection(
@@ -368,24 +373,25 @@ export class PluginRegistry {
   getSettingsSections(selectedMachineId: string | undefined): QualifiedSettingsSectionContribution[] {
     return this.settingsSections
       .filter((section) => selectedMachineId !== undefined && this.isContributionActive(section.pluginId, section.machineId, selectedMachineId, section.sourcePluginId))
-      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title));
+      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 
   /**
-   * The renderer that claims a tag, or undefined when nobody does - which
-   * the transcript then draws with the extension's own pi drawing or pi's default, never as nothing.
+   * The renderer that draws a tag, or undefined when nobody claims it or several do and the reader
+   * has not chosen (`ProviderChoices`) - which the transcript then draws with the extension's own
+   * pi drawing or pi's default, never as nothing.
    */
   findMessageRenderer(tag: string, selectedMachineId: string | undefined): QualifiedMessageRendererContribution | undefined {
-    return this.messageRenderers.find((renderer) => renderer.tag === tag
-      && selectedMachineId !== undefined
-      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId));
+    if (selectedMachineId === undefined) return undefined;
+    return this.choices.pick(selectedMachineId, "Message", tag, this.messageRenderers.filter((renderer) => renderer.tag === tag
+      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId)), providerId);
   }
 
-  /** The renderer that claims a tool's rows, or undefined - the host's tool card draws it. */
+  /** The renderer that draws a tool's rows, or undefined when nobody claims the tool or several do and the reader has not chosen - the host's tool card draws it. */
   findToolRenderer(toolName: string, selectedMachineId: string | undefined): QualifiedToolRendererContribution | undefined {
-    return this.toolRenderers.find((renderer) => renderer.toolName === toolName
-      && selectedMachineId !== undefined
-      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId));
+    if (selectedMachineId === undefined) return undefined;
+    return this.choices.pick(selectedMachineId, "Tool", toolName, this.toolRenderers.filter((renderer) => renderer.toolName === toolName
+      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId)), providerId);
   }
 
   /** The name a plugin declares where the selected machine's contributions come from; undefined when it is not loaded for that machine. */
@@ -401,15 +407,40 @@ export class PluginRegistry {
   getMessageActions(selectedMachineId: string | undefined): QualifiedMessageActionContribution[] {
     return this.messageActions
       .filter((action) => selectedMachineId !== undefined && this.isContributionActive(action.pluginId, action.machineId, selectedMachineId, action.sourcePluginId))
-      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title));
+      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
+  }
+
+  /**
+   * The places of a machine that more than one loaded plugin claims, or that carry a choice the
+   * reader made, with who claims each. A page address a page's own id answers is never shared.
+   */
+  providerChoices(machineId: string): ProviderChoice[] {
+    const active = (entry: { pluginId: string; machineId?: string; sourcePluginId?: string }): boolean => this.isContributionActive(entry.pluginId, entry.machineId, machineId, entry.sourcePluginId);
+    const places = <T extends ProviderSource & { readonly id: QualifiedContributionId }>(position: ProviderPosition, entries: readonly T[], names: (entry: T) => readonly string[]): ProviderChoice[] => {
+      const claims = new Map<string, T[]>();
+      for (const entry of entries) {
+        for (const name of names(entry)) claims.set(name, [...(claims.get(name) ?? []), entry]);
+      }
+      return [...claims]
+        .filter(([name]) => !entries.some((entry) => entry.id === name))
+        .map(([name, group]) => this.choices.describe(machineId, position, name, group.map((entry) => ({ id: providerId(entry), label: `${this.pluginNames.get(entry.pluginId)?.name ?? entry.pluginId} (${providerId(entry)})` }))))
+        .filter((choice) => choice.providers.length > 1 || choice.preferred !== "");
+    };
+    return [
+      ...places("Message", this.messageRenderers.filter(active), (entry) => [entry.tag]),
+      ...places("Tool", this.toolRenderers.filter(active), (entry) => [entry.toolName]),
+      ...places("Code", this.codeFenceRenderers.filter(active), (entry) => [entry.language]),
+      ...places("Workspace route", this.workspacePanels.filter(active), (entry) => entry.routeAliases ?? []),
+      ...places("Global route", this.getActiveGlobalPanels(machineId), (entry) => entry.routeAliases ?? []),
+    ].sort((left, right) => left.position.localeCompare(right.position) || left.name.localeCompare(right.name));
   }
 
   /** The renderer that claims a fence language, or undefined - the plain code block stays. */
   findCodeFenceRenderer(language: string, selectedMachineId: string | undefined): QualifiedCodeFenceRendererContribution | undefined {
     const wanted = language.toLowerCase();
-    return this.codeFenceRenderers.find((renderer) => renderer.language === wanted
-      && selectedMachineId !== undefined
-      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId));
+    if (selectedMachineId === undefined) return undefined;
+    return this.choices.pick(selectedMachineId, "Code", wanted, this.codeFenceRenderers.filter((renderer) => renderer.language === wanted
+      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId)), providerId);
   }
 
   /**
@@ -485,6 +516,11 @@ export class PluginRegistry {
    * listeners and state are gone is the worst of both: the surface still
    * offers actions the plugin can no longer answer for.
    */
+  dispose(): void {
+    this.disposed = true;
+    for (const id of [...this.pluginIds]) this.disposePlugin(id);
+  }
+
   disposePlugin(runtimePluginId: string): void {
     if (this.shownPage?.pluginId === runtimePluginId) this.shownPage = undefined;
     this.releasePluginResources(runtimePluginId);
@@ -507,6 +543,12 @@ export class PluginRegistry {
     this.listSections = this.listSections.filter((entry) => entry.pluginId !== runtimePluginId);
     for (const contributionId of [...this.contributionIds]) {
       if (contributionId.startsWith(`${runtimePluginId}:`)) this.contributionIds.delete(contributionId);
+    }
+    const entry = this.pluginNames.get(runtimePluginId);
+    if (entry?.machineId !== undefined && entry.sourcePluginId !== undefined) {
+      const overrides = this.remoteMachineSpecificPluginIds.get(entry.sourcePluginId);
+      overrides?.delete(entry.machineId);
+      if (overrides?.size === 0) this.remoteMachineSpecificPluginIds.delete(entry.sourcePluginId);
     }
     this.pluginIds.delete(runtimePluginId);
     this.pluginNames.delete(runtimePluginId);
@@ -560,8 +602,6 @@ export class PluginRegistry {
   ): QualifiedCodeFenceRendererContribution {
     const language = renderer.language.trim().toLowerCase();
     if (language === "") throw new Error(`Code fence renderer ${renderer.id} of ${pluginId} names no language`);
-    const claimed = this.codeFenceRenderers.find((candidate) => candidate.language === language && candidate.machineId === machineId);
-    if (claimed !== undefined) throw new Error(`Code fence language ${language} is already rendered by ${claimed.id}`);
     if (claimedLanguages.has(language)) throw new Error(`Code fence language ${language} is claimed twice by ${pluginId}`);
     claimedLanguages.add(language);
     return {
@@ -583,8 +623,6 @@ export class PluginRegistry {
     contributionIds: Set<QualifiedContributionId>,
     claimedToolNames: Set<string>,
   ): QualifiedToolRendererContribution {
-    const claimed = this.toolRenderers.find((candidate) => candidate.toolName === renderer.toolName && candidate.machineId === machineId);
-    if (claimed !== undefined) throw new Error(`Tool ${renderer.toolName} is already rendered by ${claimed.id}`);
     if (claimedToolNames.has(renderer.toolName)) throw new Error(`Tool ${renderer.toolName} is claimed twice by ${pluginId}`);
     claimedToolNames.add(renderer.toolName);
     return {
@@ -630,8 +668,6 @@ export class PluginRegistry {
     contributionIds: Set<QualifiedContributionId>,
     claimedTags: Set<string>,
   ): QualifiedMessageRendererContribution {
-    const claimed = this.messageRenderers.find((candidate) => candidate.tag === renderer.tag && candidate.machineId === machineId);
-    if (claimed !== undefined) throw new Error(`Message tag ${renderer.tag} is already rendered by ${claimed.id}`);
     if (claimedTags.has(renderer.tag)) throw new Error(`Message tag ${renderer.tag} is claimed twice by ${pluginId}`);
     claimedTags.add(renderer.tag);
     return {
@@ -702,12 +738,12 @@ export class PluginRegistry {
   }
 
   getWorkspacePanels(): QualifiedWorkspacePanelContribution[] {
-    return [...this.workspacePanels].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title));
+    return [...this.workspacePanels].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 
   /** Global pages, in the order Go to lists them (docs/design/go-to-scopes.md). */
   getGlobalPanels(): QualifiedGlobalPanelContribution[] {
-    return [...this.globalPanels].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title));
+    return [...this.globalPanels].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 
   /** The global pages active on the selected machine, visible or not; `visible` decides only what Go to offers. A fleet page is active on every machine. */
@@ -715,14 +751,15 @@ export class PluginRegistry {
     return this.getGlobalPanels().filter((panel) => this.isGlobalPanelActive(panel.scope, panel.pluginId, panel.machineId, selectedMachineId, panel.sourcePluginId));
   }
 
-  /** A route's page id when it names an active global page on the selected machine, by id or by one unambiguous alias. */
+  /** A route's page id when it names an active global page on the selected machine: by id, by an alias one page answers, or by an alias several answer once the reader chose among them. */
   resolveGlobalPanelRouteId(value: string, selectedMachineId: string): QualifiedContributionId | undefined {
     const active = this.getActiveGlobalPanels(selectedMachineId);
     const exact = active.find((panel) => panel.id === value);
     if (exact !== undefined) return exact.id;
     const aliases = active.filter((panel) => panel.routeAliases?.includes(value) === true);
-    if (aliases.length > 1) console.warn(`Ambiguous PI WEB global page route: ${value}`);
-    return aliases.length === 1 ? aliases[0]?.id : undefined;
+    const choice = this.choices.pick(selectedMachineId, "Global route", value, aliases, providerId);
+    if (choice === undefined && aliases.length > 1) console.warn(`Ambiguous PI WEB global page route: ${value}`);
+    return choice?.id;
   }
 
   resolveWorkspacePanelRouteId(value: string, selectedMachineId: string): QualifiedContributionId | undefined {
@@ -730,9 +767,9 @@ export class PluginRegistry {
     const exact = activePanels.find((panel) => panel.id === value);
     if (exact !== undefined) return exact.id;
     const aliases = activePanels.filter((panel) => panel.routeAliases?.includes(value) === true);
-    if (aliases.length === 1) return aliases[0]?.id;
-    if (aliases.length > 1) console.warn(`Ambiguous PI WEB workspace panel route: ${value}`);
-    return undefined;
+    const choice = this.choices.pick(selectedMachineId, "Workspace route", value, aliases, providerId);
+    if (choice === undefined && aliases.length > 1) console.warn(`Ambiguous PI WEB workspace panel route: ${value}`);
+    return choice?.id;
   }
 
   async invalidateWorkspacePanels(context: WorkspacePanelContext, panelId?: QualifiedContributionId): Promise<void> {
@@ -747,11 +784,11 @@ export class PluginRegistry {
   }
 
   getThemes(): QualifiedThemeContribution[] {
-    return [...this.themes].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.name.localeCompare(right.name));
+    return [...this.themes].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   }
 
   getThemePairs(): QualifiedThemePairContribution[] {
-    return [...this.themePairs].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.name.localeCompare(right.name));
+    return [...this.themePairs].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   }
 
   getWorkspaceLabelItems(context: WorkspaceLabelContext): WorkspaceLabelItem[] {
@@ -1090,6 +1127,17 @@ export function installWorkspaceLabelScope(
 ): WorkspaceLabelContext {
   workspaceLabelScopes.set(context, scope);
   return context;
+}
+
+interface ProviderSource {
+  readonly pluginId: string;
+  readonly sourcePluginId?: string | undefined;
+  readonly localId: string;
+}
+
+/** A provider as a display choice names it: the package's plugin id, which a machine's copy and the gateway's share, and the contribution's own id. */
+function providerId(entry: ProviderSource): string {
+  return `${entry.sourcePluginId ?? entry.pluginId}:${entry.localId}`;
 }
 
 function workspacePluginBinding(

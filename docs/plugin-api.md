@@ -346,7 +346,7 @@ interface WorkspacePanelContribution {
 - `visible` hides the page for a workspace it does not apply to. `badge` puts a short count or mark on its entry.
 - `fronts` names the agent-side surface the page stands for, as the plugin's server half declares it in [`agentFacts.surfaces`](#agent-facts). Go to leaves the page out while the session on screen reports that surface absent, and keeps it when the surface failed to load or nothing is known yet.
 - `onInvalidate` runs when an action or the host calls `refreshWorkspacePanels()` for this page; refresh the page's data there and call `host.requestRender()`.
-- `routeAliases` are other names that open this page: former URL values, and host slots such as `core:global.terminal`.
+- `routeAliases` are other names that open this page: former URL values, and host slots such as `core:global.terminal`. When pages of two plugins answer the same alias, the address opens neither until the reader picks one under [Display choices](plugins.md#when-two-plugins-draw-the-same-thing); a page's own id always opens that page. The same holds for a global page's `routeAliases`.
 - `fullscreen: true` lets the page take the whole app canvas on a wide window. PI WEB draws no enter or exit control for it: draw an enter control while `host.workspacePanelFullscreenAvailable?.()` is true that calls `host.setWorkspacePanelFullscreen(true)`, and an exit control while `host.workspacePanelFullscreen()` is true. PI WEB ignores the request from a page that did not declare `fullscreen`, gives the canvas back when the reader opens another page, Chat or Sessions, and keeps the request while the window is too narrow. The bar above the page keeps the app's corner keys: Back returns to the Go to list, Go to folds the page column away and keeps the request until the column opens again, and over the list the grid key gives the canvas back and opens the navigation panel. Hosts older than `workspacePanelFullscreenAvailable` lack it: offer no enter control there.
 
 What `toolbar` and `render` return is drawn inside the host's panel, which carries the panel styles: classes such as `toolbar`, `viewer`, `empty-state` and `muted` apply to it. Inside your own element's shadow root those styles do not reach; adopt `ui.workspacePanelStyles` there (see [Host UI](#host-ui)).
@@ -673,7 +673,7 @@ The view carries `sessionId`, `messageId`, `tag`, `payload` (the extension's dat
 - `sendMessage(text)`: send text to the session as the reader, exactly as typing it would;
 - `session`: the session the row belongs to, `{ id, cwd, path?, bus }`, with the [extension bus](#reading-the-sessions-extensions) read as this plugin; absent on older hosts.
 
-The host draws the card chrome around `render`'s output. An unclaimed type is drawn by the extension's own renderer or as Pi's default. One plugin claims a tag per machine; a second claim fails registration ("Message tag … is already rendered by …").
+The host draws the card chrome around `render`'s output. An unclaimed type is drawn by the extension's own renderer or as Pi's default. When several plugins claim the same tag, PI WEB keeps them active and shows the basic content until you select a renderer in **Settings → PI WEB Plugins → Display choices**. Choices apply to this machine in this browser. Removing a preferred renderer restores basic content, not a different plugin. Reinstalling the same provider restores the choice. Choose **Automatic** to reset it.
 
 ### Tool renderers
 
@@ -685,7 +685,7 @@ interface ToolRendererContribution {
 }
 ```
 
-A tool renderer draws one tool's calls in the transcript, claiming the tool by the name the agent calls it. `details` is what the tool's last update or its result carried, so the drawing follows the call live; read it defensively. `session` is the session the row belongs to, with its [extension bus](#reading-the-sessions-extensions) read as this plugin: a row can follow what its extension publishes, ask it, and load the files it names with `session.bus.resourceUrl`. It has no `runCommand` (a row draws, a page acts) and is absent on older hosts. `interrupted` is a call the turn left unfinished. Return `undefined` for a call you cannot draw yet, and the host's tool card draws it; a `render` that throws does the same and is logged, so a tool row is never empty. One plugin claims a tool name per machine; a second claim fails registration. [pi-web-workflows](https://github.com/Gang-of-Beads/pi-web-workflows) draws the pi-dynamic-workflows `workflow` tool this way.
+A tool renderer draws one tool's calls in the transcript, claiming the tool by the name the agent calls it. `details` is what the tool's last update or its result carried, so the drawing follows the call live; read it defensively. `session` is the session the row belongs to, with its [extension bus](#reading-the-sessions-extensions) read as this plugin: a row can follow what its extension publishes, ask it, and load the files it names with `session.bus.resourceUrl`. It has no `runCommand` (a row draws, a page acts) and is absent on older hosts. `interrupted` is a call the turn left unfinished. Return `undefined` for a call you cannot draw yet, and the host's tool card draws it; a `render` that throws does the same and is logged, so a tool row is never empty. Competing renderers use the same display choices as message tags. [pi-web-workflows](https://github.com/Gang-of-Beads/pi-web-workflows) draws the pi-dynamic-workflows `workflow` tool this way.
 
 ### Code-fence renderers
 
@@ -697,7 +697,7 @@ interface CodeFenceRendererContribution {
 }
 ```
 
-Claims one fenced code language (matched lowercase). Once a code block has settled, `render` receives the fence's source and returns a DOM node drawn in the block's place; the source block stays underneath for copying. Only a reply the agent is still writing waits for its text: earlier replies, and a reply whose tools are running, are settled while the session works. A thrown error or rejected promise leaves the plain code block. One plugin claims a language per machine; a second claim fails registration. The bundled `mermaid` plugin is the reference.
+Claims one fenced code language (matched lowercase). Once a code block has settled, `render` receives the fence's source and returns a DOM node drawn in the block's place; the source block stays underneath for copying. Only a reply the agent is still writing waits for its text: earlier replies, and a reply whose tools are running, are settled while the session works. A thrown error or rejected promise leaves the plain code block. If several plugins claim a language, the source remains visible until you choose a renderer. The bundled `mermaid` plugin is the reference.
 
 ### Navigation sections
 
@@ -984,8 +984,8 @@ The session opened is the one the machine's board lists, or else the one the mac
 
 | Member | Description |
 |---|---|
-| `confirm({ title, message, confirmLabel, tone? })` | Ask on the host's dialog. Resolves `true` only for the confirming key; Cancel, Escape, the backdrop and the back gesture resolve `false`. Name the thing in `title`, the consequence in `message`, and use `tone: "danger"` for what cannot be undone. Optional. |
-| `showDialog({ label, content, presentation?, onClose? })` | Present your own dialog over the app's modal layer; returns `{ close() }`. `presentation` is `"overlay"` (default), `"alert"` (the compact card, at most 480px wide) or `"fullscreen"` (edge to edge; the content must draw its own close control). |
+| `confirm({ title, message, confirmLabel, tone? })` | Ask on the host's dialog. Resolves `true` only for the confirming key; Cancel, Escape, the backdrop, the back gesture and your plugin being turned off resolve `false`. It waits its turn like `showDialog`. Name the thing in `title`, the consequence in `message`, and use `tone: "danger"` for what cannot be undone. Optional. |
+| `showDialog({ label, content, presentation?, onClose? })` | Present your own dialog over the app's modal layer; returns `{ close() }`. While another plugin's dialog is open, yours waits its turn, first asked first shown; a dialog you open from your own open dialog stacks on it. `onClose` runs once however the dialog ends, including when your plugin is turned off before a waiting dialog was shown. Ask through the `ui` of the current activation: a dialog asked through an earlier activation's `ui` is still shown, but ends only when the reader closes it. `presentation` is `"overlay"` (default), `"alert"` (the compact card, at most 480px wide) or `"fullscreen"` (edge to edge; the content must draw its own close control). |
 | `registerModal({ element, … })` | Register a modal you render yourself with the app's focus and stacking. |
 | `renderList(model)` | Draw a status list the way every status page draws it. See [Drawing a status list](#drawing-a-status-list). Optional. |
 | `renderButton(button)`, `renderOutput(view)`, `renderMessageField(field)`, `renderExpandableRow(row)`, `renderToggle(toggle)` | The host's button, output view, one-line message field, row that opens and labelled checkbox, each usable on its own. See [Building a row](#building-a-row). Optional. |
@@ -1474,7 +1474,7 @@ Operation calls (`callOperation`, `api/plugins/<plugin-id>/<operation>`):
 
 Routes of a plugin that is not active answer `409` with `code: "plugin-not-active"`; a route new since the web server started answers `404`.
 
-Registration errors appear in **Settings → PI WEB Plugins** and the browser console: invalid plugin or contribution id, duplicate contribution id, unsupported API version, a second claim on a message tag, tool name or code-fence language, a removed contribution kind. Package errors appear on the plugin's card and in `pi-web logs`: an invalid or reserved id, a missing module, an unsafe path, a browser path that does not match the package's directory entries exactly, `runs` without `serverModule`, an unknown host fact, a package over the size limit, a duplicate id.
+Registration errors appear in **Settings → PI WEB Plugins** and the browser console: invalid plugin or contribution id, duplicate contribution id, unsupported API version, a repeated claim on a message tag, tool name or code-fence language within one plugin, a removed contribution kind. Package errors appear on the plugin's card and in `pi-web logs`: an invalid or reserved id, a missing module, an unsafe path, a browser path that does not match the package's directory entries exactly, `runs` without `serverModule`, an unknown host fact, a package over the size limit, a duplicate id.
 
 ## Manifest and browser assets
 

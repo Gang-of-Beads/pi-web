@@ -11,6 +11,7 @@ import type { MachineReachabilityView } from "../machineReachability";
 import type { PiWebFleetReport, PiWebFleetRunResponse } from "../../../shared/apiTypes";
 import type { FleetStatusRead } from "../fleetMachineOffer";
 import type { QualifiedContributionId, QualifiedThemeContribution } from "../plugins/types";
+import type { ProviderChoice } from "../plugins/providerChoices";
 import { isPluginSettingsSection, type SettingsReveal, type SettingsSection } from "../settingsRoute";
 import { searchSettings, type SettingsEntry } from "../settingsSearch";
 import type { PluginRuntimeContext, QualifiedSettingsSectionContribution } from "../plugins/types";
@@ -86,6 +87,8 @@ export class SettingsDialog extends LitElement {
   @property({ attribute: false }) onRefreshFleet?: () => void | Promise<void>;
   @property({ attribute: false }) onRunFleet?: (operation: "restart" | "update", machineIds?: readonly string[]) => Promise<PiWebFleetRunResponse | undefined>;
   @property({ attribute: false }) onNavigate?: (section: SettingsSection) => void;
+  @property({ attribute: false }) providerChoices?: (machineId: string) => ProviderChoice[];
+  @property({ attribute: false }) onProviderChange?: () => void;
   @property({ attribute: false }) pluginSections: readonly QualifiedSettingsSectionContribution[] = [];
   @property({ attribute: false }) pluginRuntimeContext?: PluginRuntimeContext;
   @property({ attribute: false }) onClose?: () => void;
@@ -415,6 +418,8 @@ export class SettingsDialog extends LitElement {
           .onReload=${() => this.loadPluginsForTarget()}
           .onTogglePlugin=${(pluginId: string, enabled: boolean) => this.togglePlugin(pluginId, enabled)}
           .browserFailures=${this.pluginLoadFailures.get(this.settingsTarget().id)}
+          .providerChoices=${this.providerChoices?.(this.settingsTarget().id) ?? []}
+          .onProviderChange=${this.onProviderChange}
         ></settings-plugins-panel>
       `;
     }

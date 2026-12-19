@@ -31,13 +31,12 @@ describe("code fence renderer contributions", () => {
     expect(registry.findCodeFenceRenderer("mermaid", undefined)).toBeUndefined();
   });
 
-  it("refuses a second claim on the same language and a blank language", () => {
+  it("falls back on competing renderers and rejects duplicate or blank declarations", () => {
     const registry = new PluginRegistry();
     registry.register({ id: "diagrams", plugin: fencePlugin("Diagrams", [mermaid]) });
 
-    expect(() => {
-      registry.register({ id: "other", plugin: fencePlugin("Other", [{ ...mermaid, id: "mine" }]) });
-    }).toThrow(/already rendered by diagrams:mermaid/u);
+    registry.register({ id: "other", plugin: fencePlugin("Other", [{ ...mermaid, id: "mine" }]) });
+    expect(registry.findCodeFenceRenderer("mermaid", "machine-1")).toBeUndefined();
     expect(() => {
       new PluginRegistry().register({ id: "twice", plugin: fencePlugin("Twice", [mermaid, { ...mermaid, id: "again" }]) });
     }).toThrow(/claimed twice by twice/u);

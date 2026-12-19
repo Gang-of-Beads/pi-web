@@ -85,11 +85,13 @@ export interface PluginHostUi {
   }) => { readonly isTop: boolean; focus(): boolean; unregister(): void };
   /** Present a dialog over the app's modal layer: the host owns the shared
    *  surface, focus, Escape, backdrop, and the back gesture; the plugin owns
-   *  only the content and its close callbacks. */
+   *  only the content and its close callbacks. Dialogs of different plugins
+   *  take turns (`DialogQueue`). */
   readonly showDialog: (dialog: PluginDialog) => PluginDialogHandle;
   /** Ask the reader to confirm on the app's own dialog (B40), never `window.confirm`.
-   *  Resolves true only for the confirming key; Cancel, Escape, the backdrop and
-   *  the back gesture resolve false. */
+   *  Resolves true only for the confirming key; Cancel, Escape, the backdrop,
+   *  the back gesture and the plugin being turned off resolve false. It waits
+   *  its turn like `showDialog`. */
   readonly confirm: (request: PluginConfirmRequest) => Promise<boolean>;
   readonly renderList: (model: PluginListModel) => TemplateResult;
   readonly renderButton: (button: PluginButton) => TemplateResult;

@@ -216,11 +216,15 @@ export interface PluginHostUi {
     };
     /** Present a dialog over the app's modal layer: the host owns the shared
      *  surface, focus, Escape, backdrop, and the back gesture; the plugin owns
-     *  only the content and its close callbacks. */
+     *  only the content and its close callbacks. While another plugin's dialog is
+     *  open, this one waits its turn; a dialog opened from your own open dialog
+     *  stacks on it. `onClose` runs once however the dialog ends, also when the
+     *  plugin is turned off before a waiting dialog was ever shown. */
     readonly showDialog: (dialog: PluginDialog) => PluginDialogHandle;
     /** Ask the reader to confirm on the app's own dialog (B40), never `window.confirm`.
-     *  Resolves true only for the confirming key; Cancel, Escape, the backdrop and
-     *  the back gesture resolve false. Optional: an older host lacks it. */
+     *  Resolves true only for the confirming key; Cancel, Escape, the backdrop,
+     *  the back gesture and the plugin being turned off resolve false. It waits
+     *  its turn like `showDialog`. Optional: an older host lacks it. */
     readonly confirm?: (request: PluginConfirmRequest) => Promise<boolean>;
     /** Draw a status page's list the way every status page draws it (grouped rows,
      *  tone colours, the empty-page box). Optional: an older host lacks it. */
@@ -603,6 +607,9 @@ export interface FollowingCustomRow {
  * entry rows, the custom entries of that type an extension draws (`kind` tells them apart). The
  * runtime supplies the card chrome so plugin cards keep the corner and settled-outcome contracts;
  * an unclaimed tag is drawn by the extension's own pi renderer or as pi's default, never as nothing.
+ * Several plugins may claim one tag: the row is drawn as an unclaimed one until the reader chooses
+ * a plugin for it (Settings, PI WEB Plugins, Display choices), and load order never decides.
+ * Claiming a tag twice in one plugin is a registration error.
  */
 export interface MessageRendererViewModel {
     readonly sessionId: string;
@@ -681,8 +688,9 @@ export interface ToolRendererViewModel {
  * Claims one tool's rows in the transcript by its name: the claimant draws the call, live and
  * once it settles, in place of the host's tool card. It returns undefined for a call it cannot
  * draw yet (its details have not arrived), and the host's card draws it; a thrown error does the
- * same and is logged - a tool row is never an empty hole. One plugin per tool name per machine; a second
- * claim is a registration error, not a silent override.
+ * same and is logged - a tool row is never an empty hole. Several plugins may claim one tool name: the
+ * host's card draws it until the reader chooses one (Settings, PI WEB Plugins, Display choices), and
+ * load order never decides. Claiming a name twice in one plugin is a registration error.
  */
 export interface ToolRendererContribution {
     id: LocalContributionId;
@@ -697,8 +705,10 @@ export interface ToolRendererContribution {
  * transcript shows in the block's place, keeping the source block underneath
  * for copy. A thrown error or rejected promise leaves the plain code block
  * standing - a diagram that fails to draw is still readable text, never an
- * empty hole. One plugin per language per machine; a second claim is a
- * registration error, not a silent override.
+ * empty hole. Several plugins may claim one language: the plain code block stays
+ * until the reader chooses one (Settings, PI WEB Plugins, Display choices), and
+ * load order never decides. Claiming a language twice in one plugin is a
+ * registration error.
  */
 export interface CodeFenceRendererContribution {
     id: LocalContributionId;

@@ -1,4 +1,5 @@
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
+import { BASIC_DISPLAY, type ProviderChoice, type ProviderVerdict } from "../../plugins/providerChoices";
 import { settingsControlStyles } from "./settingsControlStyles.js";
 import { customElement, property } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
@@ -24,8 +25,21 @@ function modelUseLine(use: PiWebPluginModelUse): string {
   return `${head}, ${tokenCount.format(use.inputTokens + use.outputTokens)} tokens (${cost}) since the session daemon started`;
 }
 
+/** What the reader is told under each shared place, by why it is drawn the way it is. */
+const PROVIDER_VERDICT_WORDS: Readonly<Record<ProviderVerdict["why"], (using: string, basicOffered: boolean) => string>> = {
+  chosen: (using) => `Using ${using}.`,
+  only: (using) => `Using ${using}, the only plugin loaded for it.`,
+  basic: () => "Showing PI WEB's own content, as you chose.",
+  undecided: (_using, basicOffered) => basicOffered
+    ? "Several plugins draw this. PI WEB's own content shows until you choose one."
+    : "Several pages answer to this address. It opens none of them until you choose one.",
+  away: (using, basicOffered) => `${using} is not loaded. ${basicOffered ? "PI WEB's own content shows" : "The address opens nothing"} until it returns or you choose again.`,
+};
+
 @customElement("settings-plugins-panel")
 export class SettingsPluginsPanel extends LitElement {
+  @property({ attribute: false }) providerChoices: readonly ProviderChoice[] = [];
+  @property({ attribute: false }) onProviderChange?: () => void;
   @property({ attribute: false }) pluginsResponse: PiWebPluginsResponse | undefined;
   @property({ attribute: false }) configResponse: PiWebConfigResponse | undefined;
   /** The machine's installed Pi packages; undefined until they are read, which is not "none". */
@@ -56,9 +70,40 @@ export class SettingsPluginsPanel extends LitElement {
         .notices=${this.panelNotices(plugins.length > 0)}
         .onAction=${this.onReload}
       >
+        ${this.renderProviders()}
         ${this.renderPanelContent(plugins, hasPluginResponse)}
       </settings-panel-frame>
     `;
+  }
+
+  /** The places several plugins claim: the reader decides each; the plugins all stay loaded. */
+  private renderProviders(): TemplateResult | typeof nothing {
+    if (this.providerChoices.length === 0) return nothing;
+    return html`<section class="section-card providers" aria-label="Display choices">
+      <h3>Display choices</h3>
+      <small>More than one plugin can draw these on ${this.targetLabel}. Your choice is kept in this browser, and every plugin keeps running.</small>
+      ${this.providerChoices.map((row, index) => this.renderProvider(row, index))}
+    </section>`;
+  }
+
+  private renderProvider(row: ProviderChoice, index: number): TemplateResult {
+    const { preferred, providers, verdict } = row;
+    const using = verdict.kind === "provider" ? providers.find((provider) => provider.id === verdict.id)?.label ?? verdict.id : preferred;
+    const id = `provider-${String(index)}`;
+    return html`<div class="provider">
+      <label for=${id}>${row.position}: ${row.name}</label>
+      <select id=${id} aria-describedby="${id}-says" @change=${(event: Event) => {
+        if (!(event.currentTarget instanceof HTMLSelectElement)) return;
+        row.choose(event.currentTarget.value);
+        this.onProviderChange?.();
+      }}>
+        <option value="" .selected=${live(preferred === "")}>Automatic</option>
+        ${row.basicOffered ? html`<option value=${BASIC_DISPLAY} .selected=${live(preferred === BASIC_DISPLAY)}>PI WEB's own content</option>` : nothing}
+        ${verdict.why === "away" ? html`<option value=${preferred} .selected=${live(true)} disabled>${preferred} (not loaded)</option>` : nothing}
+        ${providers.map((provider) => html`<option value=${provider.id} .selected=${live(preferred === provider.id)}>${provider.label}</option>`)}
+      </select>
+      <small id="${id}-says">${PROVIDER_VERDICT_WORDS[verdict.why](using, row.basicOffered)}</small>
+    </div>`;
   }
 
   private panelNotices(showTrustedCodeWarning: boolean): readonly SettingsNotice[] {
@@ -260,6 +305,12 @@ export class SettingsPluginsPanel extends LitElement {
 
   static override styles = [interactiveSurfaceStyles, settingsControlStyles, css`
     :host { display: block; }
+    .providers { display: grid; gap: var(--pi-space-3); margin-bottom: var(--pi-space-6); overflow-wrap: anywhere; }
+    .providers small { color: var(--pi-muted); }
+    .provider { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--pi-space-2); margin-top: var(--pi-space-4); }
+    .provider label { color: var(--pi-text); font-weight: var(--pi-weight-semibold); }
+    .provider select { min-width: 0; width: 100%; padding: 0 var(--pi-space-5); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-bg); color: var(--pi-text); }
+    .provider select:focus { border-color: var(--pi-accent); outline: var(--pi-focus-ring-width) solid var(--pi-accent); outline-offset: var(--pi-focus-ring-offset-inset); }
     input { font: inherit; }
     input:disabled { opacity: var(--pi-disabled-opacity); cursor: not-allowed; }
     .loading-card, .plugin-note, .plugin-card, .recovery { border: 1px solid var(--pi-border); border-radius: var(--pi-radius-lg); background: var(--pi-surface); padding: var(--pi-space-6); }
