@@ -1,6 +1,6 @@
 # A frontend hosts views, not the agent
 
-**Migration design.** Installation implies trust; the plugin owns its application policy. Gates 4a to 4d below are shipped; gate 5 describes the target, not shipped behavior. This expands gates 4 and 5 in [A client runtime shared by frontends](frontend-runtime.md).
+**Migration design.** Installation implies trust; the plugin owns its application policy. Gates 4a to 4d below are shipped. Of gate 5 the composition is shipped; a replaceable root is the target, not shipped behavior. This expands gates 4 and 5 in [A client runtime shared by frontends](frontend-runtime.md).
 
 A frontend should be able to draw a single chat, a dashboard or its own routes without constructing `PiWebApp`. It must be able to close a panel without killing a shell, switch folders without acting through yesterday's button, and restart without becoming a second sender. A package that adds a panel should not have to implement a frontend.
 
@@ -37,7 +37,7 @@ Server plugin ── operations / routes ─► its declared process (web, daemo
                           └────── renderer-specific integration ──────┘
 ```
 
-**A root is not a large panel.** The bootstrap owner selects and mounts one trusted frontend. It supplies application-relative transport, storage, clock and connectivity adapters to one client runtime. The frontend owns the route grammar, Back, pending affordances, what is actually visible and which UI contributions it supports. The runtime arbitrates scoped work and exposes stable snapshots, invalidations and commands. The current UI is the first consumer. Today its composition is still inside `PiWebApp`; moving that composition out is required before claiming root replacement.
+**A root is not a large panel.** The bootstrap owner selects and mounts one trusted frontend. It constructs one client runtime and answers its ports; the runtime itself uses the page's storage, sockets and base address. The frontend owns the route grammar, Back, pending affordances, what is actually visible and which UI contributions it supports. The runtime arbitrates scoped work and exposes stable snapshots, invalidations and commands. The current UI is the first consumer. The composition is `ClientRuntime` (`runtime/clientRuntime.ts`): the state, the controllers and the scoped services, with no interface. The default app owns one and answers its `ClientPorts`; what the app adds on top (lists, unread, pins, plugins, terminals) stays in the app.
 
 **A feature plugin is not a second root.** Separate a renderer-neutral operation or fact from an optional visual contribution. A plugin may provide both. Existing API v2 `html`, `svg`, Lit templates, element registration and host UI helpers belong to the default renderer adapter. A different renderer can present data itself, explicitly host a compatible adapter, or omit that visual contribution. Never run a hidden default app to obtain a plugin's behavior. Do not import an unsupported browser module merely to discover that it registers custom elements. If a package has not separated data from rendering, treat it as a renderer-specific package until migrated.
 

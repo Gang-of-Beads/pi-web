@@ -14,7 +14,7 @@ The first consumer is the existing UI. The goal is a second frontend that can ow
 | What has the reader seen? | The frontend reports actual visibility; unread state consumes the acknowledgement | Marking a background subscription read |
 | What does a plugin see? | `plugins/`: registration lifetime, allowed channels, compatibility and UI adaptation | Owning a machine or a second network connection |
 
-These are responsibilities, not six copies of each object. `components/` owns focus, scroll, gestures, navigation history and rendering. The browser adapter supplies storage, visibility, connectivity and URL resolution. `src/shared/` remains the wire boundary. Do not export Lit, mutable controllers, credentials or the whole app state as an SDK.
+These are responsibilities, not six copies of each object. `components/` owns focus, scroll, gestures, navigation history and rendering. The client uses the page's storage, sockets and base address itself; its owner answers what only an interface knows, such as whether the page is in view and what the address names. `src/shared/` remains the wire boundary. Do not export Lit, mutable controllers, credentials or the whole app state as an SDK.
 
 ## State and lifetime
 
@@ -52,7 +52,7 @@ The existing operation log remains the only sender. A local withdrawal returns t
 
 ## Migration gates
 
-The [frontend and plugin host design](frontend-plugin-host.md) compares Pi TUI, PI WEB and DeepSeek Harness and sets the lifecycle and UI conflict rules for gates 4 and 5. Gates 1 to 4 are implemented; gate 5 is not.
+The [frontend and plugin host design](frontend-plugin-host.md) compares Pi TUI, PI WEB and DeepSeek Harness and sets the lifecycle and UI conflict rules for gates 4 and 5. Gates 1 to 4 are implemented. Of gate 5 the composition is: `ClientRuntime` (`runtime/clientRuntime.ts`) builds the client with no interface, and the default app is one owner of it. A second frontend on it is not implemented.
 
 1. **Directory.** Extract the machine and session read surface from plugin activation. The browser feeds roster, reachability, board and run changes; both the default list and plugins consume the same directory. Read before and after subscribing; unsubscribe on leave. Verify two consumers, switching machines during a read, partial vs empty, loss and recovery, removal and disposal. A non-UI reader must work without Lit or a plugin registry.
 2. **Open.** Isolate the journey from a row or deep link to a scoped session. Check navigation supersession, a missing folder, archived and gone sessions, denial, reconnect and Back. Opening data is not rendering it.
@@ -61,3 +61,7 @@ The [frontend and plugin host design](frontend-plugin-host.md) compares Pi TUI, 
 5. **Bootstrap.** Only after the default frontend uses those boundaries, validate an independent renderer without `PiWebApp`. Decide trust, selection, recovery, compatibility and versioning before offering an alternate root. No hidden default UI or competing connection owners.
 
 Each gate requires an independent consumer, the existing UI, and a failure path. Move the next owner only after the preceding journey is verified. The full frontend is not replaceable yet.
+
+## One client, one owner
+
+`ClientRuntime` is the one place the client is put together. An owner constructs it with `ClientPorts`, and for one mount calls `start` once and `dispose` once; a disposed client is not started again. Every port is optional: the client keeps the state, the sockets, the outbox and the scoped services whether or not anyone draws them. A port is either a question the client cannot answer itself (is the page in view, what does the address name, where do returned words go) or a notice at a fixed place in the client's own work, so an owner that keeps more (unread marks, pins, plugins, terminals) follows each change once and in a fixed order. `changed` is the first notice of a state patch: the state is already replaced, and the client's services follow before the next draw. A page has one client: it is the browser's only outbox sender.

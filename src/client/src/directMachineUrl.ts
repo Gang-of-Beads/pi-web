@@ -91,7 +91,7 @@ let current: DirectMachines = new Map();
 
 /**
  * The page's direct machines: set from the roster as it arrives (`MachineController.applyRoster`,
- * before anything reads a machine) and on every machine-list change (`PiWebApp.setState`).
+ * before anything reads a machine) and on every machine-list change (`ClientRuntime.setState`).
  */
 export function setDirectMachines(machines: DirectMachines): void {
   current = machines;

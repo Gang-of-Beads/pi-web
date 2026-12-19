@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { sessionPinsApi, type MachinePins } from "../api/clients";
 import { RealtimeSocket, type BrowserRealtimeEvent } from "../sessionSocket";
 import { PiWebApp } from "./PiWebApp";
+import { piWebAppMemberOwner } from "./piWebAppClient.testSupport";
 
 /** A machine's pins answer with no project pins: what these tests are about is the global set. */
 function pinAnswer(ids: string[]): MachinePins {
@@ -41,9 +42,10 @@ function createApp(): PiWebApp {
 }
 
 function call(app: PiWebApp, name: string, ...args: unknown[]): unknown {
-  const method: unknown = Reflect.get(app, name);
+  const target = piWebAppMemberOwner(app, name);
+  const method: unknown = Reflect.get(target, name);
   if (typeof method !== "function") throw new Error(`PiWebApp.${name} is not callable`);
-  return Reflect.apply(method, app, args);
+  return Reflect.apply(method, target, args);
 }
 
 const flush = async (): Promise<void> => { for (let index = 0; index < 6; index += 1) await Promise.resolve(); };
