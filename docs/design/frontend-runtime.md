@@ -1,6 +1,6 @@
 # A client runtime shared by frontends
 
-The first consumer is the existing UI. The goal is a second frontend that can own every screen and interaction without mounting `PiWebApp`, copying the outbox or implementing another replay loop. The boundaries below are internal until both consumers prove them. No new package, public plugin contract or frontend switch is implied by this record.
+The first consumer is the existing UI. The goal is a second frontend that can own every screen and interaction without mounting `PiWebApp`, copying the outbox or implementing another replay loop. The second consumer is a frontend a plugin brings: what it is handed is the public `FrontendHost` ([plugin API, Frontends](../plugin-api.md#frontends)), and how the reader chooses it is in [the plugin host design](frontend-plugin-host.md). The boundaries below stay internal: no new package is implied by this record.
 
 ## Ownership
 
@@ -52,7 +52,7 @@ The existing operation log remains the only sender. A local withdrawal returns t
 
 ## Migration gates
 
-The [frontend and plugin host design](frontend-plugin-host.md) compares Pi TUI, PI WEB and DeepSeek Harness and sets the lifecycle and UI conflict rules for gates 4 and 5. Gates 1 to 4 are implemented. Of gate 5 the composition is: `ClientRuntime` (`runtime/clientRuntime.ts`) builds the client with no interface, `PluginHost` (`plugins/pluginHost.ts`) builds the plugins of the page on it, and the default app is one owner of both. A second frontend on it is not implemented.
+The [frontend and plugin host design](frontend-plugin-host.md) compares Pi TUI, PI WEB and DeepSeek Harness and sets the lifecycle and UI conflict rules for gates 4 and 5. Gates 1 to 4 are implemented. Gate 5 is implemented too: `ClientRuntime` (`runtime/clientRuntime.ts`) builds the client with no interface, `PluginHost` (`plugins/pluginHost.ts`) builds the plugins of the page on it, the default app is one owner of both, and a frontend from a plugin runs on a second owner (`frontends/frontendPage.ts`) that hands it the public `FrontendHost`.
 
 1. **Directory.** Extract the machine and session read surface from plugin activation. The browser feeds roster, reachability, board and run changes; both the default list and plugins consume the same directory. Read before and after subscribing; unsubscribe on leave. Verify two consumers, switching machines during a read, partial vs empty, loss and recovery, removal and disposal. A non-UI reader must work without Lit or a plugin registry.
 2. **Open.** Isolate the journey from a row or deep link to a scoped session. Check navigation supersession, a missing folder, archived and gone sessions, denial, reconnect and Back. Opening data is not rendering it.
@@ -60,7 +60,7 @@ The [frontend and plugin host design](frontend-plugin-host.md) compares Pi TUI, 
 4. **Host services.** Move terminal, files and extension operations behind scoped capabilities. Keep the current plugin API as an adapter. Exercise plugin enable/disable, pending dialogs, terminal reconnect and workspace changes.
 5. **Bootstrap.** Only after the default frontend uses those boundaries, validate an independent renderer without `PiWebApp`. Decide trust, selection, recovery, compatibility and versioning before offering an alternate root. No hidden default UI or competing connection owners.
 
-Each gate requires an independent consumer, the existing UI, and a failure path. Move the next owner only after the preceding journey is verified. The full frontend is not replaceable yet.
+Each gate requires an independent consumer, the existing UI, and a failure path. Move the next owner only after the preceding journey is verified. The frontend is replaceable by one a plugin brings; what its host does not carry yet is listed in the [plugin API reference](../plugin-api.md#what-this-version-does-not-hand-a-frontend).
 
 ## One client, one owner
 

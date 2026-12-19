@@ -14,6 +14,7 @@ The TypeScript declarations are the source of truth for shapes: `@gang-of-beads/
 - [Browser entry](#browser-entry)
 - [Contributions](#contributions)
 - [Contexts](#contexts)
+- [Frontends](#frontends)
 - [Host UI](#host-ui)
 - [Workspace helpers](#workspace-helpers)
 - [Server entry](#server-entry)
@@ -47,6 +48,7 @@ Import types with `import type`. If you import one of the runtime values, your b
 | Browser API | `apiVersion: 2` | The default export of a browser module. Any other value is refused with the expected version. Browser API v1 was removed without a shim. |
 | Server API | `apiVersion: 1` | The default export of a server module. |
 | Plugin lifecycle | `lifecycleVersion: 1` | The browser manifest's version. A gateway refuses a remote manifest whose lifecycle it does not support. |
+| Frontend host | `apiVersion: 1` | The host a [frontend](#frontends) is handed. A host older than frontends ignores the contribution. |
 
 Within these versions the contract grows by adding optional members. A plugin stays compatible with older hosts by feature detection:
 
@@ -292,6 +294,7 @@ Where the list contributions draw:
 | [`messageRenderers`](#message-renderers) | The drawing of custom transcript rows of one type. |
 | [`toolRenderers`](#tool-renderers) | The drawing of one tool's calls in the transcript. |
 | [`codeFenceRenderers`](#code-fence-renderers) | The drawing of one fenced code language. |
+| [`frontends`](#frontends) | A drawing of the whole page that the reader can choose in place of PI WEB's own. |
 | [`navSections`](#navigation-sections) | **Host-internal, legacy.** Reserved project/workspace sections; no default navigation surface. |
 
 Contributions are scoped to their machine: a remote machine's contributions appear only while that machine is selected. Besides [fleet pages](#global-pages), the Machines list of `listLabels`, `listActions` and `listSections` is an exception: only this PI WEB's own plugins draw on it, whichever machine is selected (see [List labels](#list-labels)). `drawerSections` was removed; returning it fails registration.
@@ -731,6 +734,8 @@ Actions and settings sections receive a `PluginRuntimeContext`:
 
 `state` is a snapshot taken when the context was built. Other `state` fields may exist at runtime; they are not part of the contract.
 
+The members that open or focus a part of the app are surfaces of PI WEB's own frontend. Under a [frontend from a plugin](#other-plugins-views) some of them do nothing.
+
 ### Prompt editor
 
 | Method | Description |
@@ -946,8 +951,8 @@ Later releases may add answers: treat one you do not know as not sent. A file st
 |---|---|
 | `machine`, `state`, `host` | As for workspace pages. |
 | `terminal.sessions` | The machine's own terminals, in its home folder: `list`, `start`, `close`, `closeAll`, `continue`, `rename`, `attach`, `connect`. |
-| `terminal.open({ terminalId? })` | Show the global Terminal page. |
-| `terminal.runInNewTerminal({ title, command })` | Start a shell in the home folder, type the command once the shell has drawn its prompt, and show it. The machine's session daemon types it; an older one leaves it to the page. Resolves once the machine has the command, or the page has typed it, not when it finishes. Rejects after the page has told the reader what became of the command. In the notice row: the machine refused the shell (nothing ran), or gave no answer or a server error (the command may have started; the Terminal page opens, while that machine is still on screen, to look before running it again). In a dialog: the page could not type it (the dialog names the machine and shows the command with a copy key; Open Terminal moves to that machine and shows the shell). |
+| `terminal.open({ terminalId? })` | Show the global Terminal page. A [frontend from a plugin](#other-plugins-views) that shows no page for it only chooses the terminal. |
+| `terminal.runInNewTerminal({ title, command })` | Start a shell in the home folder, type the command once the shell has drawn its prompt, and show it. The machine's session daemon types it; an older one leaves it to the page. Resolves once the machine has the command, or the page has typed it, not when it finishes. Rejects with what became of a command that was not typed; PI WEB's own frontend has told the reader by then, as follows, and [another frontend](#other-plugins-views) has not. In the notice row: the machine refused the shell (nothing ran), or gave no answer or a server error (the command may have started; the Terminal page opens, while that machine is still on screen, to look before running it again). In a dialog: the page could not type it (the dialog names the machine and shows the command with a copy key; Open Terminal moves to that machine and shows the shell). |
 | `terminal.selectedId`, `terminal.autoStart`, `terminal.select(id)` | The terminal selection. |
 | `fleet` | [The fleet](#fleet), the same as the activation context's. Optional. |
 | `checkForPiWebUpdates()`, `openUpdateCommandSetting()` | **Host-internal, unstable.** Optional. |
@@ -1003,6 +1008,185 @@ Only `complete` lets a missing session mean "not there". Never show `unloaded`, 
 | `superseded` | Another navigation took over, including an open already under way. |
 
 The session opened is the one the machine's board lists, or else the one the machine locates by id. A plugin keeps its own pins (in browser storage, or its own server storage) as `{ machineId, sessionId }` pairs and opens them through `openSession`. It never builds a URL for a session.
+
+## Frontends
+
+A plugin can draw the whole page in place of PI WEB's own frontend. Contribute it under `frontends`:
+
+```ts
+interface FrontendContribution {
+  id: string;
+  title: string;
+  description?: string;
+  mount: (host: FrontendHost) => void | Promise<void>;
+}
+```
+
+The frontend decides its pages, addresses, history, layout and keys. PI WEB keeps running everything under it: the link to each machine, the delivery of what the reader writes, recovery after a lost connection, and the other plugins. `mount` receives one host to read and act through. The rest comes from the plugin's [activation context](#activation-context): [the fleet](#fleet) for machines, session boards and opening a session, the [session and machine facts](#session-and-machine-facts), `on`, `fetchJson`, `callOperation` and `ui`.
+
+```ts
+activate: (context) => ({
+  contributions: {
+    frontends: [{
+      id: "plain",
+      title: "Plain",
+      mount: (host) => {
+        const rows = document.createElement("pre");
+        host.container.append(rows);
+        const draw = () => {
+          const snapshot = host.conversation.current()?.snapshot();
+          rows.textContent = snapshot === undefined ? "No conversation" : snapshot.messages.map((row) => row.role).join("\n");
+        };
+        const stop = host.conversation.onDidChange(draw);
+        host.signal.addEventListener("abort", stop);
+        draw();
+      },
+    }],
+  },
+}),
+```
+
+Only a plugin served by the PI WEB the page was loaded from brings a frontend; a remote machine's copy does not. A frontend is trusted code like any plugin.
+
+### Choosing a frontend, and the way back
+
+- The reader chooses under **Frontend** in **Settings → PI WEB Plugins**, in PI WEB's own frontend. The choice is kept in this browser and takes the page at the next load; closing Settings after a choice reloads the page.
+- `mount` draws in `host.container` and resolves once the reader can use the page. A throw, a rejection, a chosen frontend that no loaded plugin brings, or no answer within 20 seconds of the page's start reloads the page with PI WEB's own frontend for that one load, which says why. The choice stays, and the next load tries the frontend again.
+- `?frontend=default` in the address runs PI WEB's own frontend for as long as the address says so, whatever is chosen.
+- `host.useDefaultFrontend()` reloads the page with PI WEB's own frontend for one load, which tells the reader that the next load is the frontend's again. It is the way to what only PI WEB's own frontend has, Settings among it. `host.useDefaultFrontend({ forget: true })` also clears the choice, and says nothing.
+- Turning the frontend's plugin off while it has the page hands the page back the same way.
+- Nothing else watches a frontend after it mounted: the reader is the recovery. One that breaks later is left through `?frontend=default` in the address or, where the address cannot be edited (an installed app), by turning its plugin off from another browser, which hands the page back at once or at its next load. Offer `useDefaultFrontend` where the reader can always reach it.
+
+### Frontend host
+
+The host is frozen. Its `apiVersion` is `1`, a version of its own beside the browser API's: version 1 gains members and never changes one. What a call answers with, a part's `type` and a question's `kind` gain values the same way: treat one you do not know as not done, or as something the host draws.
+
+| Member | Description |
+|---|---|
+| `container` | The element the frontend draws in: empty, as tall as the page, and the frontend's alone. |
+| `signal` | Ends when the page is handed back to PI WEB's own frontend. |
+| `place` | [Where the page is](#place): one machine, one project and one folder at a time. |
+| `conversation` | [The conversation](#conversation) open at that place. |
+| `views` | [What the other plugins draw](#other-plugins-views): their pages, rows, code blocks and actions. |
+| `notices` | [What PI WEB tells the reader](#notices). |
+| `useDefaultFrontend(options?)` | Hand the page back; see above. |
+
+Every `onDid…` member takes a listener and returns the function that removes it.
+
+### Place
+
+`host.place` is the one place the page is at. Every machine and its sessions are read from [the fleet](#fleet); `fleet.openSession` moves the place to the session's machine, project and folder by itself.
+
+| Member | Description |
+|---|---|
+| `read()` | `{ machineId, projects, projectId, workspaces, workspaceId }`, frozen, and the same object until something in it changes. `projects` is the machine's projects as `{ id, name, path }`; `workspaces` is the chosen project's folders. A listing that has not answered is `undefined`, never an empty list. |
+| `onDidChange(listener)` | Called with the new snapshot. |
+| `openMachine(machineId)` | Move to a machine of the machine list; its projects are read. |
+| `openProject(projectId)` | Move to a project of `projects`, and to the folder of it the reader used last. The project already open stays as it is, with its folder. |
+| `openWorkspace(workspaceId)` | Move to a folder of `workspaces`. |
+
+A move to where the place already is changes nothing and resolves to `true`. Any other move leaves the conversation that was open and opens none, and resolves to `false` when its target is not in the listing in hand or another move took over.
+
+### Conversation
+
+`host.conversation` is the conversation open at the place.
+
+| Member | Description |
+|---|---|
+| `current()` | The visit to the conversation on screen, or `undefined` while none is open. Read it again after every change. |
+| `onDidChange(listener)` | Called after another conversation came on screen, the one on screen was left, or anything its snapshot reports changed. |
+| `start()` | Start a new conversation in the folder of the place and open it: `"started"`, `"noFolder"` when the place has no folder, `"folderMissing"` when the folder is gone from the machine's disk. |
+| `close()` | Leave the conversation on screen without opening another. |
+| `onDidReceiveWords(listener)` | Words for the place the reader writes in; see below. |
+
+A visit lasts from the moment a conversation came on screen until the reader left it. Coming back to the same conversation is another visit, with another object. After a visit ended its `snapshot()` is `undefined` and its calls do nothing, so work that outlasts the visit cannot act on the conversation that replaced it.
+
+| Visit member | Description |
+|---|---|
+| `snapshot()` | The conversation as the page holds it now. |
+| `send({ text, behavior? })` | Write a message as the reader. Resolves to `{ kind: "written", clientMessageId }` once this browser stored it; delivery follows by itself, across a reload too. `"empty"`, `"left"` (the visit had ended) and `"notStored"` (this browser could not store it, so nothing will be sent) write nothing. While a turn runs, `behavior: "steer"` (the default) reaches the agent between its steps and `"followUp"` waits for the turn to end; with no turn running `behavior` says nothing, and the message starts a turn or waits for a compaction that is running. A line that starts with `/` or `!` is a command, as in PI WEB's own composer. |
+| `takeBack(clientMessageId)` | Take back a message this browser wrote that the agent has not taken yet. `"withdrawnHere"`: the machine had not confirmed it; its words come back at once and the machine is told to drop it. `"sentToMachine"`: the machine holds it and was asked; its row reads `takingBack` until the machine answers, and the words come back then. A message the agent took first stays in the transcript. `"notWritten"`: this browser could not store the request. `"left"`: the visit had ended. |
+| `stop()` | Stop the running turn. Messages still queued come back as words. |
+| `earlier()`, `newer()`, `newest()` | Read the rows before the window in hand, after it, or the newest. |
+| `answerDialog(dialogId, answer)`, `cancelDialog(dialogId)` | Answer a question the frontend drew itself, or close one unanswered. [`views.drawDialog`](#other-plugins-views) draws a question and takes the reader's answer. |
+
+The snapshot is frozen and replaced by a new object on every change. A row that did not change is the same object as before, so a frontend may key its drawing by it. Members this page does not name may be present on the snapshot, a row or a part, and may change; do not read them.
+
+| Snapshot member | Description |
+|---|---|
+| `machineId`, `sessionId`, `cwd`, `projectId`, `workspaceId` | Which conversation it is. |
+| `pending` | A new conversation the machine has not created yet. `sessionId` is this page's own until it has; what the reader writes meanwhile waits and is sent then, in the same visit. |
+| `archived` | An archived conversation takes no message. |
+| `opening` | The transcript is being read for the first time: `messages` says nothing yet. |
+| `transcriptFailed` | Why the transcript could not be read. `messages` says nothing then: an empty list is not an empty conversation. |
+| `messages` | The rows in hand, oldest first. |
+| `start`, `end`, `total` | The window in hand, counted in the machine's entries, not in rows. Earlier ones exist while `start > 0`, newer ones while `end < total`. |
+| `status` | `{ isStreaming, isCompacting }`, or `undefined` until it has been read, which is not "idle". `statusReadFailed` says why when it could not be read. |
+| `pendingDialogs` | The questions its extensions wait on: `{ dialogId, kind, title, message?, options?, placeholder?, prefill? }`. [`views.drawDialog`](#other-plugins-views) draws any of them. A frontend that draws one itself answers `confirm` with `true` or `false`, `select` with one of `options`, and `input` and `editor` with a string. A `custom` one is a screen the extension draws or [a card it declared](pi-extensions.md#interactive-cards), which only the host draws. |
+
+A row is `{ role, parts, meta? }`. `meta.delivery` is present on a message this browser wrote: `{ clientMessageId, state, kind? }`, where `sending` and `takingBack` are this device's until the machine answers and `received`, `queued` and `delivered` are the machine's. A part is one of:
+
+| `type` | Members |
+|---|---|
+| `text`, `thinking` | `text` |
+| `toolExecution` | `toolName`, `summary`, `status` (`pending`, `running`, `success`, `error`), `args?`, `resultText?`, `details?`, `toolCallId?` |
+| `custom` | An extension's custom message or entry: `tag`, `kind` (`message` or `entry`), `payload`, `text?`, `drawn?` (the lines the extension's own pi renderer draws) |
+| `image`, `skillInvocation`, `skillRead`, `toolCall`, `toolResult`, `extensionNotice`, `empty` | Not described by this version. |
+
+The list of part types may grow. For a type the frontend does not know, draw the part's `text` when it has one, and nothing otherwise.
+
+Words reach the place the reader writes in through `onDidReceiveWords`, as `{ machineId, sessionId, reason, text }`:
+
+| `reason` | Meaning |
+|---|---|
+| `returned` | The reader's own words came back: a message taken back or refused, or a queue that Stop returned. They belong where they can be edited and sent again. |
+| `insert` | A card or an extension offers text at the cursor. |
+| `replace` | An extension sets the whole text. |
+
+`machineId` and `sessionId` name the conversation the words belong to, which need not be the one on screen any more. While nobody listens, returned words are kept in their session's saved draft, where PI WEB's own frontend shows them; offered text is dropped, and a card is not offered `insertIntoComposer`. Returned words that carry attachments go to the saved draft whoever listens: this version carries no attachments.
+
+### Other plugins' views
+
+`host.views` places what the frontend does not draw itself: the other plugins' pages, rows, code blocks and actions, and the questions of the session's extensions. The host draws into the elements the frontend names and keeps the drawing current; the frontend never handles a plugin's template. Give the host an element of its own for each drawing.
+
+| Member | Description |
+|---|---|
+| `pages()` | The pages offered where the page is, the folder's first: `{ id, title, scope, badge? }`, with `scope` `"workspace"` or `"global"`. |
+| `showPage(pageId, element)` | Draw a page in `element`, replacing what it holds, until the returned function is called. One page is on screen at a time: a call ends the page shown before, whatever becomes of the call. A page that is not there for the place (a folder's page with no folder, another machine's page) is not drawn, and one on screen is ended when the place leaves it; `shownPage()` tells. A global page of the machine is drawn even while it keeps itself out of `pages()`: a plugin may ask for it through `onDidRequestPage`. The page comes with the styles it has on PI WEB's own frontend, and its plugin hears [`page-shown` and `page-hidden`](#whether-the-page-is-shown) while the tab is visible, `element` is in view and no plugin dialog covers it; an overlay the frontend draws itself is not known to the host. A page cannot take the whole canvas: its `host.workspacePanelFullscreenAvailable?.()` answers `false`. |
+| `shownPage()` | The id of the page the host draws now, or `undefined`: none was shown, it is not there for the place, it was ended, the place left it, or its element is out of the document. |
+| `onDidRequestPage(listener)` | A plugin asked for a page to be on screen: a terminal it opened, an action that shows its page. While nobody listens nothing is shown. |
+| `drawPart(element, part)` | Draw a `custom` or `toolExecution` part of the current snapshot as the [message](#message-renderers) or [tool renderer](#tool-renderers) chosen for it draws it. Answers `"drawn"`; `"none"` when no plugin draws it now (none claims it, several do and the reader has not chosen, or the plugin leaves this one to the frontend); `"failed"` when the plugin chosen for it threw. For anything but `"drawn"` the host leaves nothing of its own in `element`, and the frontend draws the part itself. Call it again whenever `onDidChange` or the conversation reports a change. The host draws the plugin's content only; the card around it is the frontend's. |
+| `drawDialog(element, dialogId)` | Draw a question of the snapshot's `pendingDialogs` as PI WEB's own frontend draws it, and take the reader's answer: every kind, a `custom` screen or card included. Answers `"drawn"`, or `"none"` when the conversation on screen has no such question open, which also clears a drawing of it left in `element`. Draw the snapshot's questions again whenever the conversation reports a change, each in an element of its own, and drop the element of one that closed. With several open, a tap aimed at one must not land on the next: keep a closed one's room while a finger is down, as PI WEB's own frontend does. |
+| `drawCode(language, source)` | The node the [code-fence renderer](#code-fence-renderers) chosen for a language draws, as a promise, or `undefined` when none is. A rejection leaves the plain code standing. |
+| `actions()` | The [actions](#actions) plugins offer where the page is: `{ id, title, description?, group?, shortcut?, enabled, disabledReason? }`. `shortcut` is the key the plugin suggests; the frontend decides whether to bind it. |
+| `runAction(actionId)` | Run an action of `actions()`. One that is not there or not enabled does nothing; one that throws is said on the [notices](#notices). |
+| `onDidChange(listener)` | What `pages()` or `actions()` answer may have changed, or a part may draw differently: read and draw again. |
+
+Plugin dialogs (`ui.showDialog`, `ui.confirm`) are drawn by the host over the page, on the surface PI WEB's own frontend uses. Which plugin draws a row, a tool or a code language that several claim is the reader's [display choice](plugins.md#when-two-plugins-draw-the-same-thing), made in PI WEB's own frontend.
+
+A page, a row and an action are handed the same contexts as on PI WEB's own frontend, with these differences:
+
+- An action's context members that name a surface of PI WEB's own frontend do nothing: `openActionPalette`, `focusPrompt`, `openThemePicker`, `configureAuth`, `logoutAuth`, `archiveSession`, and `selectMainView` with `"chat"` or `"navigation"`.
+- `selectMainView(pageId)`, `selectWorkspaceTool`, `openTerminal` and a page's `terminal.open` ask the frontend for the page through `onDidRequestPage`; with nobody listening a terminal is only chosen.
+- `terminal.runInNewTerminal` rejects with what became of a command that was not typed, and tells the reader nothing itself.
+- A page's `prompt` reads empty, and its `composer` works on the session's saved draft, which a frontend from a plugin does not show.
+- `fleet.renameMachine` and `fleet.removeMachine` answer `unsupported`: they are dialogs of PI WEB's own frontend. `fleet.addMachine` opens the add-machine dialog of the plugin that brings one, and `openMachine` and `refreshMachine` work as everywhere.
+- `actions()` holds what plugins contribute. PI WEB's own commands (its palette, pickers and Settings, its session and folder commands) belong to its own frontend and are not among them.
+- A folder's Terminal page does not start a shell by itself: its `terminal.autoStart` is `false`.
+
+### Notices
+
+`host.notices` is what PI WEB has to tell the reader: a read that failed, a refusal, something it could not keep. There is one notice at a time, about the page, the machine on screen or the conversation on screen.
+
+| Member | Description |
+|---|---|
+| `read()` | `{ text, tone }` with `tone` `"error"` or `"info"`, or `undefined`. |
+| `onDidChange(listener)` | Called with the notice to show now, or `undefined`. |
+| `dismiss()` | The reader has seen it. |
+
+### What this version does not hand a frontend
+
+Composer controls, settings sections, list labels, actions and sections, themes, activity notes and message actions of other plugins are drawn by PI WEB's own frontend only. So are PI WEB's Settings (which plugins are on, the display choices, sign-in), attachments, the drafts its composer keeps, a session's model and thinking level, its name, archiving or deleting it, removing a folder, pins and unread marks, and the notice that a newer PI WEB is waiting. `host.useDefaultFrontend()` takes the reader to PI WEB's own frontend for any of them. The page keeps the `--pi-*` design tokens of the theme last applied in PI WEB's own frontend. A frontend that needs one of these today reads PI WEB's JSON endpoints through `fetchJson`, which is not a stable contract.
 
 ## Host UI
 
@@ -1150,7 +1334,7 @@ Draw from `state` and `subscribe(listener)`: `status` (`idle`, `loading`, `retry
 | Member | Description |
 |---|---|
 | `runCommand({ title, command, metadata?, open? })` | Start a command run in a terminal of the workspace; resolves with `{ run, completed }`, where `completed` resolves when the run ends. `open: true` shows it if the reader has not moved on. Leaving the workspace does not stop the command. `completed` rejects if its record becomes unavailable or the plugin stops observing it; that does not mean the command failed. |
-| `open({ terminalId? })` | Show the Terminal page. |
+| `open({ terminalId? })` | Show the Terminal page. A [frontend from a plugin](#other-plugins-views) that shows no page for it only chooses the terminal. |
 | `sessions` | The workspace's terminals: `list`, `start`, `close`, `closeAll`, `continue`, `rename`, `attach`, `connect`, `listCommandRuns`, `cancelCommandRun`. |
 | `activeCount`, `selectedId`, `autoStart`, `select(id)` | The terminal state of the workspace. |
 

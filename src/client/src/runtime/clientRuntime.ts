@@ -241,7 +241,7 @@ export class ClientRuntime {
     sessions: this.sessions,
     locate: (ref, machineId) => sessionsApi.locateSession(ref, machineId),
     selection: () => ({ selectedMachineId: selectedMachineId(this.state), selectedSessionId: this.state.selectedSession?.id, sessionTarget: this.state.sessionTarget }),
-    move: (machineId) => this.ports.opening?.move?.(machineId) ?? this.moveToMachine(machineId),
+    move: (machineId) => this.ports.opening?.move?.(machineId) ?? this.openMachine(machineId),
     present: (session) => { this.ports.opening?.present?.(session); },
     recordSelection: () => { this.ports.opening?.recordSelection?.(); },
     reconcileMove: () => { this.ports.opening?.reconcileMove?.(); },
@@ -423,8 +423,11 @@ export class ClientRuntime {
     }
   }
 
-  /** The selected machine or none, without the address or the reader's memory of where they were on it. */
-  private async moveToMachine(machineId: string): Promise<boolean> {
+  /**
+   * Move to a machine of the list, without the address or the reader's memory of where they were
+   * on it. False when the list does not have it: nothing moved.
+   */
+  async openMachine(machineId: string): Promise<boolean> {
     if (machineId === selectedMachineId(this.state)) return true;
     const target = this.state.machines.find((candidate) => candidate.id === machineId);
     if (target === undefined) return false;
