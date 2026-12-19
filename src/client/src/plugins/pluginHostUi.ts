@@ -29,9 +29,10 @@ import type { PluginDialog, PluginDialogHandle, PluginHostUi } from "./types";
 const HOST_ICON_STYLES = css`${unsafeCSS(uiIconStyle)}${unsafeCSS(disclosureIconStyle)}`;
 
 /**
- * The app-owned dialog layer a host binds when it can present plugin dialogs.
- * The production host is the shell: dialogs render inside its dialog area with
- * the same modal-layer frame and back-gesture accounting as its own dialogs.
+ * The frontend's dialog layer, which the plugins' host binds when the frontend
+ * presents plugin dialogs (`PluginHostPorts.dialogs`). The default app's is its
+ * shell: dialogs render inside its dialog area with the same modal-layer frame
+ * and back-gesture accounting as its own dialogs.
  */
 export interface PluginDialogHost {
   showDialog(dialog: PluginDialog): PluginDialogHandle;

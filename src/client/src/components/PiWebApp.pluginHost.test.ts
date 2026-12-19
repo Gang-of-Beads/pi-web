@@ -5,6 +5,7 @@ import { loadExternalPlugins, type PluginManifestEntry } from "../plugins/extern
 import { PluginRegistry } from "../plugins/registry";
 import type { PiWebPlugin, PluginRuntimeContext, WorkspacePanelContext } from "../plugins/types";
 import { PiWebApp } from "./PiWebApp";
+import { piWebAppMemberOwner } from "./piWebAppClient.testSupport";
 
 vi.mock("../plugins/external", () => ({ loadExternalPlugins: vi.fn() }));
 
@@ -107,7 +108,7 @@ describe("PiWebApp plugin host", () => {
 
     expect(appPluginRegistry(app).hasPlugin("stable")).toBe(true);
     expect(appPluginRegistry(app).hasPlugin("retry")).toBe(false);
-    expect(Reflect.get(app, "gatewayPluginLoadPromise")).toBeUndefined();
+    expect(Reflect.get(piWebAppMemberOwner(app, "gatewayPluginLoadPromise"), "gatewayPluginLoadPromise")).toBeUndefined();
 
     await ensureGatewayPluginsLoaded(app);
 
@@ -150,7 +151,7 @@ describe("PiWebApp plugin host", () => {
 
     await ensureGatewayPluginsLoaded(app);
     expect(appPluginRegistry(app).hasPlugin("retryable")).toBe(false);
-    expect(Reflect.get(app, "gatewayPluginLoadPromise")).toBeUndefined();
+    expect(Reflect.get(piWebAppMemberOwner(app, "gatewayPluginLoadPromise"), "gatewayPluginLoadPromise")).toBeUndefined();
 
     await ensureGatewayPluginsLoaded(app);
 
@@ -189,9 +190,9 @@ function createPluginRuntimeContext(app: PiWebApp): PluginRuntimeContext {
 }
 
 async function ensureGatewayPluginsLoaded(app: PiWebApp): Promise<void> {
-  const ensure: unknown = Reflect.get(app, "ensureGatewayPluginsLoaded");
+  const ensure: unknown = Reflect.get(piWebAppMemberOwner(app, "ensureGatewayPluginsLoaded"), "ensureGatewayPluginsLoaded");
   if (typeof ensure !== "function") throw new Error("PiWebApp gateway plugin loader was unavailable");
-  const result: unknown = Reflect.apply(ensure, app, []);
+  const result: unknown = Reflect.apply(ensure, piWebAppMemberOwner(app, "ensureGatewayPluginsLoaded"), []);
   if (!(result instanceof Promise)) throw new Error("PiWebApp gateway plugin loader did not return a promise");
   await result;
 }

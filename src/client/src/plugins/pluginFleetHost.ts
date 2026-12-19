@@ -28,7 +28,8 @@ export interface PluginFleetHostDependencies {
   runStartTranscript(machineId: string, sessionId: string): RunStartTranscript;
   /** Which device sent the newest user message a run that just ended took; `atStart` is undefined when the page did not see the run start. See runAskedBy. */
   askedBy(machineId: string, sessionId: string, atStart: RunStartTranscript | undefined): SessionRunAskedBy;
-  management: FleetMachineManagement;
+  /** What the frontend offers of them: a missing one is answered `unsupported`, never `started`. */
+  management: Partial<FleetMachineManagement>;
   facts: Pick<PluginFactBus, "emit">;
 }
 
@@ -103,11 +104,11 @@ export class PluginFleetHost {
       onDidChangeSessions: (machineId: string, listener: (snapshot: FleetSessionsSnapshot) => void) => held(listener, (notify) => this.deps.directory.onDidChangeSessions(machineId, notify)),
       refreshSessions: (machineId: string, caller?: AbortSignal) => active() ? this.deps.directory.refreshSessions(machineId, caller) : Promise.resolve(),
       openSession: (target: { readonly machineId: string; readonly sessionId: string }) => this.openSession(target.machineId, target.sessionId, signal),
-      addMachine: () => (active() && this.deps.management.addMachine() ? "started" : "unsupported"),
-      renameMachine: (machineId: string) => this.onListed(signal, machineId, (machine) => this.started(() => { this.deps.management.renameMachine(machine); })),
-      removeMachine: (machineId: string) => this.onListed(signal, machineId, (machine) => (machine.kind === "local" ? "unsupported" : this.started(() => { this.deps.management.removeMachine(machine); }))),
-      openMachine: (machineId: string) => this.onListed(signal, machineId, (machine) => (machine.kind === "remote" && machine.baseUrl !== undefined ? this.started(() => { this.deps.management.openMachine(machine); }) : "unsupported")),
-      refreshMachine: (machineId: string) => this.onListed(signal, machineId, (machine) => this.started(() => { this.deps.management.refreshMachine(machine); })),
+      addMachine: () => (active() && this.deps.management.addMachine?.() === true ? "started" : "unsupported"),
+      renameMachine: (machineId: string) => this.onListed(signal, machineId, (machine) => this.manage("renameMachine", machine)),
+      removeMachine: (machineId: string) => this.onListed(signal, machineId, (machine) => (machine.kind === "local" ? "unsupported" : this.manage("removeMachine", machine))),
+      openMachine: (machineId: string) => this.onListed(signal, machineId, (machine) => (machine.kind === "remote" && machine.baseUrl !== undefined ? this.manage("openMachine", machine) : "unsupported")),
+      refreshMachine: (machineId: string) => this.onListed(signal, machineId, (machine) => this.manage("refreshMachine", machine)),
     });
     return { fleet, dispose };
   }
@@ -134,8 +135,10 @@ export class PluginFleetHost {
     }
   }
 
-  private started(act: () => void): FleetMachineActionResult {
-    act();
+  private manage(action: "renameMachine" | "removeMachine" | "openMachine" | "refreshMachine", machine: Machine): FleetMachineActionResult {
+    const management = this.deps.management;
+    if (management[action] === undefined) return "unsupported";
+    management[action](machine);
     return "started";
   }
 

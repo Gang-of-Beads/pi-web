@@ -12,7 +12,7 @@ server. Part 2 (token authentication) is built as the web/API's access gate; see
 
 - The browser talks to one origin, the PI WEB it opened. Every machine-scoped call is an
   application path `api/machines/<id>/…` (built in `src/client/src/api/clients.ts`, `urls.ts`,
-  `sockets.ts`, `pluginBackends.ts`, and the plugin loader in `PiWebApp.ts`).
+  `sockets.ts`, `pluginBackends.ts`, and the plugin loader in `plugins/pluginHost.ts`).
 - For a remote id the web process forwards: HTTP through the allowlist in
   `src/shared/federatedRoutes.ts` (`src/server/web/machines/machineProxyRoutes.ts`), WebSockets by
   bridging two sockets, and plugin manifests/modules through `machinePluginProxyRoutes.ts`.

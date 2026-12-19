@@ -52,7 +52,7 @@ The existing operation log remains the only sender. A local withdrawal returns t
 
 ## Migration gates
 
-The [frontend and plugin host design](frontend-plugin-host.md) compares Pi TUI, PI WEB and DeepSeek Harness and sets the lifecycle and UI conflict rules for gates 4 and 5. Gates 1 to 4 are implemented. Of gate 5 the composition is: `ClientRuntime` (`runtime/clientRuntime.ts`) builds the client with no interface, and the default app is one owner of it. A second frontend on it is not implemented.
+The [frontend and plugin host design](frontend-plugin-host.md) compares Pi TUI, PI WEB and DeepSeek Harness and sets the lifecycle and UI conflict rules for gates 4 and 5. Gates 1 to 4 are implemented. Of gate 5 the composition is: `ClientRuntime` (`runtime/clientRuntime.ts`) builds the client with no interface, `PluginHost` (`plugins/pluginHost.ts`) builds the plugins of the page on it, and the default app is one owner of both. A second frontend on it is not implemented.
 
 1. **Directory.** Extract the machine and session read surface from plugin activation. The browser feeds roster, reachability, board and run changes; both the default list and plugins consume the same directory. Read before and after subscribing; unsubscribe on leave. Verify two consumers, switching machines during a read, partial vs empty, loss and recovery, removal and disposal. A non-UI reader must work without Lit or a plugin registry.
 2. **Open.** Isolate the journey from a row or deep link to a scoped session. Check navigation supersession, a missing folder, archived and gone sessions, denial, reconnect and Back. Opening data is not rendering it.

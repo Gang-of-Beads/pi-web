@@ -1,0 +1,306 @@
+import { PI_WEB_CAPABILITIES, supportsPiWebCapability } from "../../../shared/capabilities";
+import { machineScopedPluginId } from "../../../shared/machinePluginIds";
+import { canonicalJson } from "../../../shared/unknownValues";
+import type { FleetOpenResult } from "../../../shared/pluginApiTypes";
+import { configApi, fleetApi, type Machine } from "../api";
+import { request } from "../api/http";
+import { selectedMachineId } from "../controllers/types";
+import { LOCAL_MACHINE_ID } from "../machineKeys";
+import { describeError } from "../notice";
+import { storedDeviceId } from "../operationLog";
+import type { ClientPorts, ClientRuntime } from "../runtime/clientRuntime";
+import { DialogQueue } from "./dialogQueue";
+import { loadExternalPlugins, type ExternalPluginLoadResult } from "./external";
+import { PluginFleetHost, type FleetMachineManagement } from "./pluginFleetHost";
+import { createPluginHostUi, type PluginDialogHost } from "./pluginHostUi";
+import { createPluginLoadRetry } from "./pluginLoadRetry";
+import { PluginRegistry } from "./registry";
+import { runAskedBy, runStartTranscript } from "./runAskedBy";
+import type { PiWebPlugin, PluginSettings, QualifiedContributionId } from "./types";
+
+/**
+ * What the plugins' host asks of the frontend it serves. Every member is optional: a frontend
+ * answers what it has, and plugins are told the rest is unsupported or simply see nothing happen.
+ */
+export interface PluginHostPorts {
+  /** A registration pass ended: plugins may have come or gone, and those running may have new settings. */
+  pluginsChanged?(): void;
+  /** The plugins of the PI WEB serving this page have had their first load, complete or not. */
+  gatewayPluginsSettled?(): void;
+  /** A plugin's load failure was recorded or cleared. */
+  failuresChanged?(): void;
+  /** Where plugin dialogs are drawn. Without it `ui.showDialog` and `ui.confirm` throw: a question nobody was shown has no answer. */
+  dialogs?: PluginDialogHost;
+  /** The frontend's own actions, registered first as the plugin `core`. */
+  corePlugin?: PiWebPlugin;
+  openPage?(pageId: QualifiedContributionId): void;
+  /** How this frontend opens a session a plugin named; without it the client opens it and nothing is presented. */
+  openSession?(target: { readonly machineId: string; readonly sessionId: string }, signal: AbortSignal): Promise<FleetOpenResult>;
+  /** The frontend's machine dialogs and checks; a plugin asking for a missing one is answered `unsupported`. */
+  management?: Partial<FleetMachineManagement>;
+  readPiWebStatus?(machineId: string, options?: { readonly fresh?: boolean }): Promise<unknown>;
+  /** A plugin started this machine's update. */
+  updateStarted?(machineId: string): void;
+}
+
+/**
+ * The plugins of one page, apart from any interface: the registry they activate in, what they read
+ * of the fleet and hear of sessions, the queue their dialogs take turns in, and the loading of each
+ * machine's browser halves with its failures and retries.
+ *
+ * It serves one client and one frontend. The frontend decides where contributions are drawn and
+ * answers `PluginHostPorts`; the client's announcements reach the plugins through `pluginClientPorts`.
+ */
+export class PluginHost {
+  /** What browser plugins read of the fleet, and the facts they hear (issue #57). Built before the registry, which opens one per plugin as it registers. */
+  readonly fleet: PluginFleetHost;
+  readonly registry: PluginRegistry;
+  /** Plugins this browser could not load or register, per machine id, then source plugin id; a new map on every change. */
+  loadFailures: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
+  private readonly loadedMachinePluginIds = new Set<string>();
+  private readonly machinePluginLoadPromises = new Map<string, Promise<void>>();
+  private gatewayPluginLoadPromise: Promise<void> | undefined;
+  private gatewayPluginsSettled = false;
+  private readonly pluginRetry = createPluginLoadRetry((attempt) => this.retryMissingPlugins(attempt));
+  /** The plugins each machine's manifest loaded into this page, so a toggle can dispose exactly those and never a core one. */
+  private readonly externalPluginIds = new Map<string, Set<string>>();
+  private readonly pluginFollows = new Map<string, Promise<void>>();
+
+  constructor(private readonly client: ClientRuntime, private readonly ports: PluginHostPorts = {}) {
+    this.fleet = new PluginFleetHost({
+      roster: client.roster,
+      directory: client.directory,
+      watchReachability: (owner, wanted) => { client.machineProbes.setVisible(owner, wanted); },
+      openSession: (target, signal) => (ports.openSession === undefined ? client.sessionOpener.open(target, signal) : ports.openSession(target, signal)),
+      navigationIntent: () => {
+        const intent = client.navigation.begin();
+        return () => client.navigation.isCurrent(intent);
+      },
+      runStartTranscript: (machineId, sessionId) => (this.showsLoadedTranscript(machineId, sessionId) ? runStartTranscript(client.state.messages) : "unseen"),
+      askedBy: (machineId, sessionId, atStart) => (this.showsLoadedTranscript(machineId, sessionId) ? runAskedBy(client.state.messages, storedDeviceId(), atStart) : "unknown"),
+      management: ports.management ?? {},
+      facts: { emit: (kind, fact) => { this.registry.emitFact(kind, fact); } },
+    });
+    const dialogs = ports.dialogs;
+    const questions = dialogs === undefined ? undefined : new DialogQueue(dialogs);
+    this.registry = new PluginRegistry({
+      ui: questions === undefined ? createPluginHostUi() : (owner, pluginId) => createPluginHostUi({ showDialog: (dialog) => questions.open(pluginId, owner, dialog) }),
+      ...(ports.readPiWebStatus === undefined ? {} : { readPiWebStatus: (machineId: string, options?: { readonly fresh?: boolean }) => ports.readPiWebStatus?.(machineId, options) ?? Promise.resolve(undefined) }),
+      savePiWebAutoUpdate: async (machineId, enabled) => { await configApi.saveConfig({ autoUpdate: enabled }, machineId); },
+      savePiWebUpdateModes: async (machineId, modes) => { await configApi.saveConfig({ updates: modes }, machineId); },
+      applyPiWebUpdate: async (machineId) => {
+        await fleetApi.start(machineId, "update");
+        ports.updateStarted?.(machineId);
+      },
+      ...(ports.openPage === undefined ? {} : { openPage: (pageId: QualifiedContributionId) => { ports.openPage?.(pageId); } }),
+      fleet: this.fleet,
+      fetchJson: (path, init) => request<unknown>(path, (value) => value, {
+        ...(init?.method === undefined ? {} : { method: init.method }),
+        ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      }),
+    });
+    if (ports.corePlugin !== undefined) this.registry.register({ id: "core", plugin: ports.corePlugin });
+  }
+
+  /** Ends every plugin, then what they read of the fleet, then the retries of loads that failed. The client outlives this. */
+  dispose(): void {
+    this.registry.dispose();
+    this.fleet.dispose();
+    this.pluginRetry.dispose();
+  }
+
+  /** The browser came back online or into view: try now whatever is still missing. */
+  wake(): void {
+    this.pluginRetry.wake();
+  }
+
+  /** Whether a plugin that may draw this machine's messages failed to load in this tab. */
+  pluginsIncomplete(machineId: string): boolean {
+    return [machineId, LOCAL_MACHINE_ID].some((id) => (this.loadFailures.get(id)?.size ?? 0) > 0);
+  }
+
+  ensureGatewayPluginsLoaded(): Promise<void> {
+    const existing = this.gatewayPluginLoadPromise;
+    if (existing !== undefined) return existing;
+    const load = this.loadExternalPlugins().then((complete) => {
+      if (!complete && this.gatewayPluginLoadPromise === load) this.gatewayPluginLoadPromise = undefined;
+      if (this.gatewayPluginsSettled) return;
+      this.gatewayPluginsSettled = true;
+      this.ports.gatewayPluginsSettled?.();
+    });
+    this.gatewayPluginLoadPromise = load;
+    return load;
+  }
+
+  /**
+   * A machine said its running plugins changed (B19 slice C): read its manifest again, load what
+   * was turned on and dispose what was turned off, one follow per machine at a time. A remote
+   * machine whose plugins this page never loaded has nothing on the page to follow.
+   */
+  followPluginChanges(machineId: string): void {
+    const previous = this.pluginFollows.get(machineId) ?? Promise.resolve();
+    const next = previous.then(() => this.reconcilePagePlugins(machineId)).catch((error: unknown) => { console.warn(`Could not follow the plugin change on ${machineId}`, error); });
+    this.pluginFollows.set(machineId, next);
+  }
+
+  async loadPluginsForSelectedMachine(): Promise<void> {
+    await this.ensureGatewayPluginsLoaded();
+    const machine = this.client.state.selectedMachine;
+    if (machine?.kind !== "remote") return;
+    await this.loadPluginsForMachine(machine);
+  }
+
+  async loadPluginsForMachine(machine: Machine, attempt = 0): Promise<void> {
+    await this.ensureGatewayPluginsLoaded();
+    if (machine.kind !== "remote" || this.loadedMachinePluginIds.has(machine.id)) return;
+    const runtime = this.client.state.machineRuntimes[machine.id];
+    if (runtime?.ok === true && !supportsPiWebCapability(runtime, PI_WEB_CAPABILITIES.pluginLifecycle)) {
+      console.warn(`PI WEB plugins from ${machine.name} require a matching plugin lifecycle capability; update and restart PI WEB on that machine`);
+      return;
+    }
+    const existing = this.machinePluginLoadPromises.get(machine.id);
+    if (existing !== undefined) return existing;
+
+    const load = this.registerExternalPlugins(`PI WEB plugins from ${machine.name}`, machine.id, () => loadExternalPlugins(`api/machines/${encodeURIComponent(machine.id)}/pi-web-plugins/manifest.json`, {
+      machineId: machine.id,
+      shouldLoadPlugin: (entry) => !this.registry.hasPlugin(machineScopedPluginId(machine.id, entry.id))
+        && this.registry.shouldLoadRemotePlugin(entry.id, entry.machineSpecific),
+      attempt,
+    }))
+      .then((loaded) => { if (loaded) this.loadedMachinePluginIds.add(machine.id); })
+      .finally(() => { this.machinePluginLoadPromises.delete(machine.id); });
+    this.machinePluginLoadPromises.set(machine.id, load);
+    await load;
+  }
+
+  /** Whether the page shows this session with its transcript loaded, the only transcript a run's asker is read from. */
+  private showsLoadedTranscript(machineId: string, sessionId: string): boolean {
+    const state = this.client.state;
+    return selectedMachineId(state) === machineId && state.selectedSession?.id === sessionId && !state.isOpeningSession;
+  }
+
+  private loadExternalPlugins(attempt = 0): Promise<boolean> {
+    return this.registerExternalPlugins("PI WEB plugins", LOCAL_MACHINE_ID, () => loadExternalPlugins("pi-web-plugins/manifest.json", {
+      shouldLoadPlugin: (entry) => !this.registry.hasPlugin(entry.id),
+      attempt,
+    }));
+  }
+
+  private async reconcilePagePlugins(machineId: string): Promise<void> {
+    if (machineId === LOCAL_MACHINE_ID) {
+      await this.registerExternalPlugins("PI WEB plugins", LOCAL_MACHINE_ID, () => loadExternalPlugins("pi-web-plugins/manifest.json", {
+        shouldLoadPlugin: (entry) => !this.registry.hasPlugin(entry.id),
+      }));
+      return;
+    }
+    const machine = this.client.state.machines.find((candidate) => candidate.id === machineId);
+    if (machine?.kind !== "remote" || !this.loadedMachinePluginIds.has(machineId)) return;
+    await this.registerExternalPlugins(`PI WEB plugins from ${machine.name}`, machineId, () => loadExternalPlugins(`api/machines/${encodeURIComponent(machineId)}/pi-web-plugins/manifest.json`, {
+      machineId,
+      shouldLoadPlugin: (entry) => !this.registry.hasPlugin(machineScopedPluginId(machineId, entry.id))
+        && this.registry.shouldLoadRemotePlugin(entry.id, entry.machineSpecific),
+    }));
+  }
+
+  /**
+   * Dispose what this machine's manifest loaded and no longer lists, and forget the load failures of
+   * plugins it no longer lists (a plugin that failed and was then turned off has nothing to fail);
+   * a load that read no manifest disposes and forgets nothing.
+   */
+  private disposeUnlistedPlugins(machineId: string, listed: readonly string[] | undefined): void {
+    if (listed === undefined) return;
+    const keep = new Set(listed);
+    const loaded = this.externalPluginIds.get(machineId) ?? new Set<string>();
+    for (const pluginId of [...loaded]) {
+      if (keep.has(pluginId)) continue;
+      this.registry.disposePlugin(pluginId);
+      loaded.delete(pluginId);
+    }
+    const runtimeIdOf = (sourceId: string): string => (machineId === LOCAL_MACHINE_ID ? sourceId : machineScopedPluginId(machineId, sourceId));
+    for (const sourceId of [...(this.loadFailures.get(machineId)?.keys() ?? [])]) {
+      if (!keep.has(runtimeIdOf(sourceId))) this.setPluginLoadFailure(machineId, sourceId, undefined);
+    }
+  }
+
+  /** A plugin already running gets its machine's changed settings; one whose settings are unchanged hears nothing. */
+  private followPluginSettings(settingsById: ReadonlyMap<string, PluginSettings | undefined> | undefined): void {
+    for (const [pluginId, settings] of settingsById ?? []) {
+      if (!this.registry.hasPlugin(pluginId)) continue;
+      if (JSON.stringify(canonicalJson(this.registry.pluginSettings(pluginId) ?? {})) === JSON.stringify(canonicalJson(settings ?? {}))) continue;
+      this.registry.applyPluginSettings(pluginId, settings ?? {});
+    }
+  }
+
+  /** One retry of every plugin still missing: this machine's, then the selected remote machine's. */
+  private async retryMissingPlugins(attempt: number): Promise<boolean> {
+    const local = await this.loadExternalPlugins(attempt);
+    if (local) this.gatewayPluginLoadPromise = Promise.resolve();
+    const machine = this.client.state.selectedMachine;
+    if (machine?.kind !== "remote" || this.loadedMachinePluginIds.has(machine.id)) return local;
+    await this.loadPluginsForMachine(machine, attempt);
+    return local && this.loadedMachinePluginIds.has(machine.id);
+  }
+
+  private async registerExternalPlugins(label: string, machineId: string, load: () => Promise<ExternalPluginLoadResult>): Promise<boolean> {
+    try {
+      const result = await load();
+      this.disposeUnlistedPlugins(machineId, result.listed);
+      let complete = result.failures.length === 0;
+      for (const failure of result.failures) {
+        console.warn(`Failed to load PI WEB plugin ${failure.entry.id} (${failure.entry.module})`, failure.error);
+        this.notePluginLoadFailure(machineId, failure.entry.id, failure.error);
+      }
+      for (const registration of result.registrations) {
+        if (this.registry.hasPlugin(registration.id)) continue;
+        try {
+          this.registry.register(registration);
+          this.externalPluginIds.set(machineId, new Set([...(this.externalPluginIds.get(machineId) ?? []), registration.id]));
+          this.setPluginLoadFailure(machineId, registration.sourcePluginId ?? registration.id, undefined);
+        } catch (error) {
+          complete = false;
+          console.warn(`Failed to register PI WEB plugin ${registration.id}`, error);
+          this.notePluginLoadFailure(machineId, registration.sourcePluginId ?? registration.id, error);
+        }
+      }
+      this.followPluginSettings(result.settings);
+      this.ports.pluginsChanged?.();
+      if (!complete) this.pluginRetry.failed();
+      return complete;
+    } catch (error) {
+      console.warn(`Failed to load ${label}`, error);
+      this.pluginRetry.failed();
+      return false;
+    }
+  }
+
+  private notePluginLoadFailure(machineId: string, pluginId: string, error: unknown): void {
+    this.setPluginLoadFailure(machineId, pluginId, describeError(error));
+  }
+
+  /** Record or clear one plugin's load failure; each change is a new map, so the open Settings sees it. */
+  private setPluginLoadFailure(machineId: string, pluginId: string, failure: string | undefined): void {
+    if (failure === undefined && this.loadFailures.get(machineId)?.has(pluginId) !== true) return;
+    const failures = new Map(this.loadFailures.get(machineId));
+    if (failure === undefined) failures.delete(pluginId);
+    else failures.set(pluginId, failure);
+    const next = new Map(this.loadFailures);
+    next.set(machineId, failures);
+    this.loadFailures = next;
+    this.ports.failuresChanged?.();
+  }
+}
+
+/**
+ * The client's announcements the plugins hear, for the `ClientPorts` of the client a host serves.
+ * The host is built after its client, so it is read when an announcement arrives; one that
+ * arrives before there is a host has no plugin to hear it.
+ */
+export function pluginClientPorts(host: () => PluginHost | undefined): Pick<ClientPorts, "streamFrame" | "machineFrame" | "runStarted" | "runEnded" | "fleetMachinesChanged"> {
+  return {
+    streamFrame: (machineId, event) => { host()?.fleet.streamFrame(machineId, event); },
+    machineFrame: (machineId, event) => { host()?.fleet.machineFrame(machineId, event); },
+    runStarted: (machineId, sessionId) => { host()?.fleet.runStarted(machineId, sessionId); },
+    runEnded: (machineId, sessionId, outcome) => { host()?.fleet.runEnded(machineId, sessionId, outcome); },
+    fleetMachinesChanged: (previous, next, removed) => { host()?.fleet.machinesChanged(previous, next, removed); },
+  };
+}

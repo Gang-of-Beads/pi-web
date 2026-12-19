@@ -6,7 +6,7 @@ import { loadSurface, warmLazySurfaces, type LazySurface } from "./lazySurfaces.
 import { sessionStateBadgeStyles } from "./sessionStateBadgeStyles.js";
 import type { ChatLine } from "./shared";
 import { clearErrorPatch, errorNoticePatch, NOTICE_ON_ROW, noticePatch, noticeScope, type NoticeFields, type NoticeScreen } from "../errorNotice";
-import { HttpError, request } from "../api/http";
+import { HttpError } from "../api/http";
 import { RequestTimeoutError } from "../api/requestDeadline";
 import { sessionPinsApi, type MachinePins } from "../api/clients";
 import { workspaceTerminalSessions } from "../runtime/workspaceTerminalSessions";
@@ -14,8 +14,6 @@ import { machineTerminalSessions, runInNewMachineTerminal, RunInNewTerminalFailu
 import { showCommandNotRun } from "../commandNotRunDialog";
 import { scopePages } from "../scopePages";
 import { chosenListTiles } from "../listTiles";
-import { DialogQueue } from "../plugins/dialogQueue";
-import { createPluginHostUi, type PluginDialogHost } from "../plugins/pluginHostUi";
 import { describeError, noticeAboutMachine, noticeForReader, noticeForSession, RetiredBy } from "../notice";
 import { clearPlaceholderFrame, isNavigateFrame, layerFrameState, notePlaceholderFrame, placeholderFrameOutstanding } from "../historyWrites";
 import { BANNER_MIN_VISIBLE_MS, bannerHoldDecision, TRANSIENT_GRACE_MS } from "./bannerHold";
@@ -36,12 +34,10 @@ import { renderArchivedStrip } from "./archivedStrip";
 import { sessionWorkSettled } from "../sessionWorkSettled";
 import type { SessionStateBadgeKind } from "./activityBadge";
 import { isSessionActive } from "../../../shared/activity";
-import { canonicalJson } from "../../../shared/unknownValues";
 import { pageCommandOf, type PageCommandName } from "../../../shared/builtinSlashCommands";
 import { lastReplyText } from "../chatMessages";
 import { PI_WEB_CAPABILITIES, supportsPiWebCapability } from "../../../shared/capabilities";
 import type { ProjectRenameResult } from "../../../shared/projectRenameProtocol";
-import { machineScopedPluginId } from "../../../shared/machinePluginIds";
 import { remoteReportedDownNotice } from "../controllers/machineController";
 import { dedupeById, type BoardAnswer } from "../sync/sessionBoard";
 import { dataTransferHasFiles, FileDragDepth, fileDropFrameStyle, filesFromDataTransfer } from "../fileDrop";
@@ -74,19 +70,15 @@ import { projectFolderFlag } from "../projectFolder";
 import { projectTrustActions } from "../projectTrustActions";
 import { workspaceViewTransition } from "../workspaceViewTransition";
 import { refreshOnReturn, workspaceChangeVerdict, type WorkspaceScope } from "../workspaceChange";
-import type { PluginMachine, PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, GlobalPanelContext, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceFiles, WorkspaceHost, WorkspaceTask, WorkspaceLabelContext, WorkspaceLabelItem, WorkspacePanelContext, WorkspacePluginBinding, PluginDialog, PluginDialogHandle, NavSectionContext, PluginSettings } from "../plugins/types";
+import type { PluginMachine, PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, GlobalPanelContext, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceFiles, WorkspaceHost, WorkspaceTask, WorkspaceLabelContext, WorkspaceLabelItem, WorkspacePanelContext, WorkspacePluginBinding, PluginDialog, PluginDialogHandle, NavSectionContext } from "../plugins/types";
 import { CORE_MATERIAL_LIGHT_THEME_ID, isNativeThemeId, applyNativeMaterialLightTheme, CORE_MATERIAL_DARK_THEME_ID, DEFAULT_THEME_PREFERENCE, NATIVE_THEME_CHOICES, applyNativeMaterialDarkTheme, applyPiWebTheme, findThemePairForTheme, readStoredThemePreference, resolveThemePreference, resolvedThemePreferenceId, selectableThemeContributions, serializedThemePreference, writeStoredThemePreference, type ThemePreference, type ThemePreferenceResolution } from "../theme";
 import { corePlugin } from "../plugins/core";
-import { loadExternalPlugins, type ExternalPluginLoadResult } from "../plugins/external";
-import { createPluginLoadRetry } from "../plugins/pluginLoadRetry";
 import { sessionSelectionFacts } from "../plugins/sessionSelectionFacts";
 import { projectFolderAccess } from "../plugins/projectFolderAccess";
-import { PluginRegistry, installGlobalPanelScope, installPluginRuntimeScope, installWorkspaceLabelScope, installWorkspacePanelScope, type PluginFleetSource, type ShownPage } from "../plugins/registry";
+import { PluginHost, pluginClientPorts, type PluginHostPorts } from "../plugins/pluginHost";
+import { installGlobalPanelScope, installPluginRuntimeScope, installWorkspaceLabelScope, installWorkspacePanelScope, type ShownPage } from "../plugins/registry";
 import { sessionLocationVerdict } from "../sessionLocationVerdict";
-import { PluginFleetHost } from "../plugins/pluginFleetHost";
 import { ListEntryPort } from "../plugins/listEntries";
-import { runAskedBy, runStartTranscript } from "../plugins/runAskedBy";
-import { storedDeviceId } from "../operationLog";
 import type { FleetOpenResult } from "../../../shared/pluginApiTypes";
 import { createPluginWorkspaceBackend } from "../runtime/workspaceBackend";
 import { createWorkspaceFiles as createPluginWorkspaceFiles } from "../runtime/workspaceFiles";
@@ -698,36 +690,9 @@ export class PiWebApp extends LitElement {
   private readonly directory = this.client.directory;
   private readonly conversations = this.client.conversations;
   private readonly sessionOpener = this.client.sessionOpener;
-  /** What browser plugins read of the fleet, and the facts they hear (issue #57). Declared before the registry, which opens one per plugin as it registers. */
-  private readonly pluginFleet: PluginFleetHost = new PluginFleetHost({
-    roster: this.roster,
-    directory: this.directory,
-    watchReachability: (owner, wanted) => { this.machineProbes.setVisible(owner, wanted); },
-    openSession: (target, signal) => this.openSessionFromQuickSwitcher(target.sessionId, target.machineId, signal),
-    navigationIntent: () => {
-      const intent = this.navigation.begin();
-      return () => this.navigation.isCurrent(intent);
-    },
-    runStartTranscript: (machineId, sessionId) => (this.showsLoadedTranscript(machineId, sessionId) ? runStartTranscript(this.state.messages) : "unseen"),
-    askedBy: (machineId, sessionId, atStart) => (this.showsLoadedTranscript(machineId, sessionId) ? runAskedBy(this.state.messages, storedDeviceId(), atStart) : "unknown"),
-    management: {
-      addMachine: () => {
-        const action = this.plugins.getReservedAction(this.createPluginRuntimeContext(), "add-machine");
-        if (action === undefined) return false;
-        this.runAction(action);
-        return true;
-      },
-      renameMachine: (machine) => { this.renamingMachine = machine; },
-      removeMachine: (machine) => { this.removeMachine(machine); },
-      openMachine: (machine) => { if (machine.baseUrl !== undefined) window.open(machine.baseUrl, "_blank", "noopener,noreferrer"); },
-      refreshMachine: (machine) => {
-        this.machineProbes.refresh(machine);
-        void Promise.all([this.machines.refreshMachineHealth(machine.id, true), this.machines.refreshMachineRuntime(machine.id)]);
-      },
-    },
-    facts: { emit: (kind, fact) => { this.plugins.emitFact(kind, fact); } },
-  });
-  private readonly plugins = createPluginRegistry({ showDialog: (dialog) => this.openPluginDialog(dialog) }, (machineId, options) => this.piWebStatusController.read(machineId, options), (pageId) => { this.goTo(pageId); }, this.pluginFleet, (machineId) => { this.followStartedUpdate(machineId); });
+  /** The plugins of this page: their registry, what they read of the fleet, and their loading (plugins/pluginHost.ts). */
+  private readonly pluginHost = new PluginHost(this.client, this.pluginHostPorts());
+  private readonly plugins = this.pluginHost.registry;
   /** What plugins add to the Navigate lists and the session search's sections (r145, r150). */
   private readonly listEntries = new ListEntryPort({
     registry: this.plugins,
@@ -735,12 +700,6 @@ export class PiWebApp extends LitElement {
     requestRender: () => { this.requestUpdate(); },
     actionFailed: (title, error) => { this.handleMessageActionFailed(title, error); },
   });
-  private readonly loadedMachinePluginIds = new Set<string>();
-  /** Plugins this browser could not load or register, per machine id, then source plugin id, for their Settings cards (B38). */
-  private pluginLoadFailures: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
-  private readonly machinePluginLoadPromises = new Map<string, Promise<void>>();
-  private gatewayPluginLoadPromise: Promise<void> | undefined;
-  private readonly pluginRetry = createPluginLoadRetry((attempt) => this.retryMissingPlugins(attempt));
   private themePreference: ThemePreference = readStoredThemePreference() ?? DEFAULT_THEME_PREFERENCE;
   @state() private activeThemeId: QualifiedContributionId | undefined;
   /** The stored spelling of the preference the applied look was painted for; see themePaint. */
@@ -1126,7 +1085,7 @@ export class PiWebApp extends LitElement {
    * the liveness check retire any socket that only looks alive.
    */
   private readonly onBrowserOnline = () => {
-    this.pluginRetry.wake();
+    this.pluginHost.wake();
     this.projects.wake();
     this.workspaces.wake();
     this.machines.wake();
@@ -1162,7 +1121,7 @@ export class PiWebApp extends LitElement {
       this.realtime.reconnectNow();
       this.sessions.reconnectSocketNow();
       this.sessions.kickOutbox();
-      this.pluginRetry.wake();
+      this.pluginHost.wake();
       void this.sessions.recheckTranscript();
       this.projects.wake();
       this.workspaces.wake();
@@ -1530,7 +1489,7 @@ export class PiWebApp extends LitElement {
   private recheckAfterSocketOpen(): void {
     void this.checkClientFreshness();
     if (this.ownWaitingPlugins().length === 0) return;
-    this.followPluginChanges(LOCAL_MACHINE_ID);
+    this.pluginHost.followPluginChanges(LOCAL_MACHINE_ID);
     this.schedulePiWebStatusRefresh(0, { fresh: true });
   }
 
@@ -1724,7 +1683,7 @@ export class PiWebApp extends LitElement {
     window.addEventListener("keydown", this.onReaderInput, { passive: true, capture: true });
     void this.loadClientConfig();
     void this.checkClientFreshness();
-    void this.ensureGatewayPluginsLoaded();
+    void this.pluginHost.ensureGatewayPluginsLoaded();
     void this.loadProjectsAndRestoreRoute()
       .then((restored) => { if (restored) this.installOffer.noteSettled(); })
       .finally(() => { this.schedulePiWebStatusRefresh(); });
@@ -1806,7 +1765,7 @@ export class PiWebApp extends LitElement {
     ackWatch.watch(undefined);
     this.realtime.watchPhase(undefined);
     this.announcedConnection = undefined;
-    this.plugins.dispose();
+    this.pluginHost.dispose();
     if (this.transientErrorTimer !== undefined) window.clearTimeout(this.transientErrorTimer);
     if (this.bannerHoldTimer !== undefined) window.clearTimeout(this.bannerHoldTimer);
     if (this.transientGraceTimer !== undefined) window.clearTimeout(this.transientGraceTimer);
@@ -1839,11 +1798,9 @@ export class PiWebApp extends LitElement {
     this.reconnectingRecheck = undefined;
     this.releaseQuickOpenWatches();
     this.unsubscribeSessionBoards();
-    this.pluginFleet.dispose();
     if (this.versionRecheckTimer !== undefined) window.clearInterval(this.versionRecheckTimer);
     this.versionRecheckTimer = undefined;
     window.removeEventListener("online", this.onBrowserOnline);
-    this.pluginRetry.dispose();
     window.removeEventListener("pointerdown", this.onInteractionLivenessProbe, { capture: true });
     window.removeEventListener("pointerdown", this.onReaderInput, { capture: true });
     window.removeEventListener("keydown", this.onReaderInput, { capture: true });
@@ -1859,6 +1816,42 @@ export class PiWebApp extends LitElement {
 
   private setState(patch: Partial<AppState>) {
     this.client.setState(patch);
+  }
+
+  /** What this app answers for the plugins' host: its dialog surface, its own actions, its navigation and its machine dialogs. */
+  private pluginHostPorts(): PluginHostPorts {
+    return {
+      pluginsChanged: () => {
+        this.applyPreferredTheme(false);
+        this.requestUpdate();
+      },
+      gatewayPluginsSettled: () => {
+        this.themePluginsSettled = true;
+        this.applyPreferredTheme(false);
+      },
+      failuresChanged: () => { this.requestUpdate(); },
+      dialogs: { showDialog: (dialog) => this.openPluginDialog(dialog) },
+      corePlugin,
+      openPage: (pageId) => { this.goTo(pageId); },
+      openSession: (target, signal) => this.openSessionFromQuickSwitcher(target.sessionId, target.machineId, signal),
+      readPiWebStatus: (machineId, options) => this.piWebStatusController.read(machineId, options),
+      updateStarted: (machineId) => { this.followStartedUpdate(machineId); },
+      management: {
+        addMachine: () => {
+          const action = this.plugins.getReservedAction(this.createPluginRuntimeContext(), "add-machine");
+          if (action === undefined) return false;
+          this.runAction(action);
+          return true;
+        },
+        renameMachine: (machine) => { this.renamingMachine = machine; },
+        removeMachine: (machine) => { this.removeMachine(machine); },
+        openMachine: (machine) => { if (machine.baseUrl !== undefined) window.open(machine.baseUrl, "_blank", "noopener,noreferrer"); },
+        refreshMachine: (machine) => {
+          this.machineProbes.refresh(machine);
+          void Promise.all([this.machines.refreshMachineHealth(machine.id, true), this.machines.refreshMachineRuntime(machine.id)]);
+        },
+      },
+    };
   }
 
   /**
@@ -1895,11 +1888,7 @@ export class PiWebApp extends LitElement {
         recordSelection: () => { this.updateUrl({ forcePush: true }); },
         reconcileMove: () => { this.nameMachineAfterSupersededMove(); },
       },
-      streamFrame: (machineId, event) => { this.pluginFleet.streamFrame(machineId, event); },
-      machineFrame: (machineId, event) => { this.pluginFleet.machineFrame(machineId, event); },
-      runStarted: (machineId, sessionId) => { this.pluginFleet.runStarted(machineId, sessionId); },
-      runEnded: (machineId, sessionId, outcome) => { this.pluginFleet.runEnded(machineId, sessionId, outcome); },
-      fleetMachinesChanged: (previous, next, removed) => { this.pluginFleet.machinesChanged(previous, next, removed); },
+      ...pluginClientPorts(() => this.pluginHost),
       conversationLeft: () => {
         this.committedChatIdentity = undefined;
         this.readyChatIdentity = undefined;
@@ -1929,7 +1918,7 @@ export class PiWebApp extends LitElement {
         this.sessionCleanupDialog = undefined;
         this.setState({ piWebStatus: undefined });
         this.schedulePiWebStatusRefresh();
-        void this.loadPluginsForSelectedMachine();
+        void this.pluginHost.loadPluginsForSelectedMachine();
       },
       rosterChanged: (previous, next) => { if (machineUnreadInputsChanged(previous, next)) this.syncSessionUnreadMachines(); },
       // Read once on the first connect too, not only when re-establishing: a
@@ -1957,7 +1946,7 @@ export class PiWebApp extends LitElement {
       },
       rereadAnnounced: (machineId) => {
         this.refreshMachinePins(machineId);
-        this.followPluginChanges(machineId);
+        this.pluginHost.followPluginChanges(machineId);
         const reads: Promise<unknown>[] = [this.sessionUnread.refresh(machineId)];
         const workspace = machineId === selectedMachineId(this.state) ? this.state.selectedWorkspace : undefined;
         if (workspace === undefined) return reads;
@@ -1967,7 +1956,7 @@ export class PiWebApp extends LitElement {
       },
       machineKeepsChanged: (machineId, event) => {
         if (event.type === "pins.changed") this.refreshMachinePins(machineId);
-        else if (event.type === "plugins.changed") this.followPluginChanges(machineId);
+        else if (event.type === "plugins.changed") this.pluginHost.followPluginChanges(machineId);
         else this.sessionUnread.applyEvent(machineId, event);
       },
       workspaceEvent: (machineId, event) => {
@@ -2262,7 +2251,7 @@ export class PiWebApp extends LitElement {
     this.restoringRouteTerminalId = routeSurface.selectedTerminalId;
     try {
       await this.restoreRouteMachine(parsedRoute);
-      await this.loadPluginsForSelectedMachine();
+      await this.pluginHost.loadPluginsForSelectedMachine();
       if (!this.isCurrentRouteRestore(restoreSeq, intent)) return;
       const route = resolveAppRoute(parsedRoute, (value) => this.resolvePageRouteId(value));
       const mainView = this.resolveRestoredMainView(restoredMainView) ?? route.view ?? this.defaultRouteView(route);
@@ -3407,7 +3396,7 @@ export class PiWebApp extends LitElement {
   private async addProjectOnShownMachine(): Promise<void> {
     this.navigation.begin();
     if (!(await this.moveToMachine(this.browsedMachineId()))) return;
-    await this.loadPluginsForSelectedMachine();
+    await this.pluginHost.loadPluginsForSelectedMachine();
     this.closeNavigate();
     this.openProjectDialog();
   }
@@ -4914,7 +4903,7 @@ export class PiWebApp extends LitElement {
   private async openMachineShell(machineId: string, terminalId: string): Promise<void> {
     if (!await this.moveToMachine(machineId)) return;
     if (selectedMachineId(this.state) !== machineId) return;
-    await this.loadPluginsForSelectedMachine();
+    await this.pluginHost.loadPluginsForSelectedMachine();
     if (selectedMachineId(this.state) === machineId) this.openGlobalTerminal(machineId, terminalId);
   }
 
@@ -5587,184 +5576,9 @@ export class PiWebApp extends LitElement {
     });
   }
 
-  private ensureGatewayPluginsLoaded(): Promise<void> {
-    const existing = this.gatewayPluginLoadPromise;
-    if (existing !== undefined) return existing;
-    const load = this.loadExternalPlugins().then((complete) => {
-      if (!complete && this.gatewayPluginLoadPromise === load) this.gatewayPluginLoadPromise = undefined;
-      if (!this.themePluginsSettled) {
-        this.themePluginsSettled = true;
-        this.applyPreferredTheme(false);
-      }
-    });
-    this.gatewayPluginLoadPromise = load;
-    return load;
-  }
-
-  private loadExternalPlugins(attempt = 0): Promise<boolean> {
-    return this.registerExternalPlugins("PI WEB plugins", "local", () => loadExternalPlugins("pi-web-plugins/manifest.json", {
-      shouldLoadPlugin: (entry) => !this.plugins.hasPlugin(entry.id),
-      attempt,
-    }));
-  }
-
-  /** The plugins each machine's manifest loaded into this page, so a toggle can dispose exactly those and never a core one. */
-  private readonly externalPluginIds = new Map<string, Set<string>>();
-  private readonly pluginFollows = new Map<string, Promise<void>>();
-
-  /**
-   * A machine said its running plugins changed (B19 slice C): read its manifest again, load what
-   * was turned on and dispose what was turned off, one follow per machine at a time. A remote
-   * machine whose plugins this page never loaded has nothing on the page to follow.
-   */
-  private followPluginChanges(machineId: string): void {
-    const previous = this.pluginFollows.get(machineId) ?? Promise.resolve();
-    const next = previous.then(() => this.reconcilePagePlugins(machineId)).catch((error: unknown) => { console.warn(`Could not follow the plugin change on ${machineId}`, error); });
-    this.pluginFollows.set(machineId, next);
-  }
-
-  private async reconcilePagePlugins(machineId: string): Promise<void> {
-    if (machineId === LOCAL_MACHINE_ID) {
-      await this.registerExternalPlugins("PI WEB plugins", LOCAL_MACHINE_ID, () => loadExternalPlugins("pi-web-plugins/manifest.json", {
-        shouldLoadPlugin: (entry) => !this.plugins.hasPlugin(entry.id),
-      }));
-      return;
-    }
-    const machine = this.state.machines.find((candidate) => candidate.id === machineId);
-    if (machine?.kind !== "remote" || !this.loadedMachinePluginIds.has(machineId)) return;
-    await this.registerExternalPlugins(`PI WEB plugins from ${machine.name}`, machineId, () => loadExternalPlugins(`api/machines/${encodeURIComponent(machineId)}/pi-web-plugins/manifest.json`, {
-      machineId,
-      shouldLoadPlugin: (entry) => !this.plugins.hasPlugin(machineScopedPluginId(machineId, entry.id))
-        && this.plugins.shouldLoadRemotePlugin(entry.id, entry.machineSpecific),
-    }));
-  }
-
-  /**
-   * Dispose what this machine's manifest loaded and no longer lists, and forget the load failures of
-   * plugins it no longer lists (a plugin that failed and was then turned off has nothing to fail);
-   * a load that read no manifest disposes and forgets nothing.
-   */
-  private disposeUnlistedPlugins(machineId: string, listed: readonly string[] | undefined): void {
-    if (listed === undefined) return;
-    const keep = new Set(listed);
-    const loaded = this.externalPluginIds.get(machineId) ?? new Set<string>();
-    for (const pluginId of [...loaded]) {
-      if (keep.has(pluginId)) continue;
-      this.plugins.disposePlugin(pluginId);
-      loaded.delete(pluginId);
-    }
-    const runtimeIdOf = (sourceId: string): string => (machineId === LOCAL_MACHINE_ID ? sourceId : machineScopedPluginId(machineId, sourceId));
-    for (const sourceId of [...(this.pluginLoadFailures.get(machineId)?.keys() ?? [])]) {
-      if (!keep.has(runtimeIdOf(sourceId))) this.setPluginLoadFailure(machineId, sourceId, undefined);
-    }
-  }
-
-  /** A plugin already running gets its machine's changed settings; one whose settings are unchanged hears nothing. */
-  private followPluginSettings(settingsById: ReadonlyMap<string, PluginSettings | undefined> | undefined): void {
-    for (const [pluginId, settings] of settingsById ?? []) {
-      if (!this.plugins.hasPlugin(pluginId)) continue;
-      if (JSON.stringify(canonicalJson(this.plugins.pluginSettings(pluginId) ?? {})) === JSON.stringify(canonicalJson(settings ?? {}))) continue;
-      this.plugins.applyPluginSettings(pluginId, settings ?? {});
-    }
-  }
-
   /** Whether the machine in Settings applies a plugin toggle live, so the page follows it and needs no reload. */
   private settingsMachineFollowsToggles(): boolean {
     return supportsPiWebCapability(this.selectedMachineRuntime(), PI_WEB_CAPABILITIES.livePluginToggle);
-  }
-
-  /** One retry of every plugin still missing: this machine's, then the selected remote machine's. */
-  private async retryMissingPlugins(attempt: number): Promise<boolean> {
-    const local = await this.loadExternalPlugins(attempt);
-    if (local) this.gatewayPluginLoadPromise = Promise.resolve();
-    const machine = this.state.selectedMachine;
-    if (machine?.kind !== "remote" || this.loadedMachinePluginIds.has(machine.id)) return local;
-    await this.loadPluginsForMachine(machine, attempt);
-    return local && this.loadedMachinePluginIds.has(machine.id);
-  }
-
-  /** Whether a plugin that may draw this machine's messages failed to load in this tab. */
-  private pluginsIncomplete(machineId: string): boolean {
-    return [machineId, "local"].some((id) => (this.pluginLoadFailures.get(id)?.size ?? 0) > 0);
-  }
-
-  private async loadPluginsForSelectedMachine(): Promise<void> {
-    await this.ensureGatewayPluginsLoaded();
-    const machine = this.state.selectedMachine;
-    if (machine?.kind !== "remote") return;
-    await this.loadPluginsForMachine(machine);
-  }
-
-  private async loadPluginsForMachine(machine: Machine, attempt = 0): Promise<void> {
-    await this.ensureGatewayPluginsLoaded();
-    if (machine.kind !== "remote" || this.loadedMachinePluginIds.has(machine.id)) return;
-    const runtime = this.state.machineRuntimes[machine.id];
-    if (runtime?.ok === true && !supportsPiWebCapability(runtime, PI_WEB_CAPABILITIES.pluginLifecycle)) {
-      console.warn(`PI WEB plugins from ${machine.name} require a matching plugin lifecycle capability; update and restart PI WEB on that machine`);
-      return;
-    }
-    const existing = this.machinePluginLoadPromises.get(machine.id);
-    if (existing !== undefined) return existing;
-
-    const load = this.registerExternalPlugins(`PI WEB plugins from ${machine.name}`, machine.id, () => loadExternalPlugins(`api/machines/${encodeURIComponent(machine.id)}/pi-web-plugins/manifest.json`, {
-      machineId: machine.id,
-      shouldLoadPlugin: (entry) => !this.plugins.hasPlugin(machineScopedPluginId(machine.id, entry.id))
-        && this.plugins.shouldLoadRemotePlugin(entry.id, entry.machineSpecific),
-      attempt,
-    }))
-      .then((loaded) => { if (loaded) this.loadedMachinePluginIds.add(machine.id); })
-      .finally(() => { this.machinePluginLoadPromises.delete(machine.id); });
-    this.machinePluginLoadPromises.set(machine.id, load);
-    await load;
-  }
-
-  private async registerExternalPlugins(label: string, machineId: string, load: () => Promise<ExternalPluginLoadResult>): Promise<boolean> {
-    try {
-      const result = await load();
-      this.disposeUnlistedPlugins(machineId, result.listed);
-      let complete = result.failures.length === 0;
-      for (const failure of result.failures) {
-        console.warn(`Failed to load PI WEB plugin ${failure.entry.id} (${failure.entry.module})`, failure.error);
-        this.notePluginLoadFailure(machineId, failure.entry.id, failure.error);
-      }
-      for (const registration of result.registrations) {
-        if (this.plugins.hasPlugin(registration.id)) continue;
-        try {
-          this.plugins.register(registration);
-          this.externalPluginIds.set(machineId, new Set([...(this.externalPluginIds.get(machineId) ?? []), registration.id]));
-          this.setPluginLoadFailure(machineId, registration.sourcePluginId ?? registration.id, undefined);
-        } catch (error) {
-          complete = false;
-          console.warn(`Failed to register PI WEB plugin ${registration.id}`, error);
-          this.notePluginLoadFailure(machineId, registration.sourcePluginId ?? registration.id, error);
-        }
-      }
-      this.followPluginSettings(result.settings);
-      this.applyPreferredTheme(false);
-      this.requestUpdate();
-      if (!complete) this.pluginRetry.failed();
-      return complete;
-    } catch (error) {
-      console.warn(`Failed to load ${label}`, error);
-      this.pluginRetry.failed();
-      return false;
-    }
-  }
-
-  private notePluginLoadFailure(machineId: string, pluginId: string, error: unknown): void {
-    this.setPluginLoadFailure(machineId, pluginId, describeError(error));
-  }
-
-  /** Record or clear one plugin's load failure; each change is a new map, so the open Settings sees it. */
-  private setPluginLoadFailure(machineId: string, pluginId: string, failure: string | undefined): void {
-    if (failure === undefined && this.pluginLoadFailures.get(machineId)?.has(pluginId) !== true) return;
-    const failures = new Map(this.pluginLoadFailures.get(machineId));
-    if (failure === undefined) failures.delete(pluginId);
-    else failures.set(pluginId, failure);
-    const next = new Map(this.pluginLoadFailures);
-    next.set(machineId, failures);
-    this.pluginLoadFailures = next;
-    this.requestUpdate();
   }
 
   private createPromptEditor(): PluginPromptEditor {
@@ -6548,11 +6362,6 @@ export class PiWebApp extends LitElement {
     if (note !== undefined) this.setState(noticePatch(noticeForReader(note)));
   }
 
-  /** Whether the page shows this session with its transcript loaded, the only transcript a run's asker is read from. */
-  private showsLoadedTranscript(machineId: string, sessionId: string): boolean {
-    return selectedMachineId(this.state) === machineId && this.state.selectedSession?.id === sessionId && !this.state.isOpeningSession;
-  }
-
   /** Whether the page shows this session now, under the id it has after any await (renameComposerScope). */
   private showsReturnScope(returnScope: { machineId: string; sessionId: string }): boolean {
     const scope = renamedReturnScope(returnScope);
@@ -6680,7 +6489,7 @@ export class PiWebApp extends LitElement {
         .onDialogKey=${handle.key}
         .onDialogLine=${handle.line}
         .onDialogWidth=${handle.resize}
-        .pendingDialogs=${view.pendingDialogs} .commandLedger=${commandsForSession(state.commandLedger, machineSessionKey(selectedMachineId(state), session.id))} .onAnswerDialog=${handle.answer} .onCancelDialog=${handle.cancel} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${handle.delivery.clearQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${(id: string, queued: QueuedSessionMessage | undefined) => this.takeBack(handle.delivery, id, queued)} .onLoadMore=${() => this.withChatPrependTransition(() => handle.earlier())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${(text: string) => this.sendFromRenderer(handle.delivery, text)} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string, renderer: object) => this.conversations.current() === handle ? this.rendererSession(pluginId, renderer) : undefined} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
+        .pendingDialogs=${view.pendingDialogs} .commandLedger=${commandsForSession(state.commandLedger, machineSessionKey(selectedMachineId(state), session.id))} .onAnswerDialog=${handle.answer} .onCancelDialog=${handle.cancel} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${handle.delivery.clearQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${(id: string, queued: QueuedSessionMessage | undefined) => this.takeBack(handle.delivery, id, queued)} .onLoadMore=${() => this.withChatPrependTransition(() => handle.earlier())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${(text: string) => this.sendFromRenderer(handle.delivery, text)} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginHost.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string, renderer: object) => this.conversations.current() === handle ? this.rendererSession(pluginId, renderer) : undefined} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
     `;
   }
 
@@ -7176,7 +6985,7 @@ export class PiWebApp extends LitElement {
         ${this.renderSessionTreeNavigator(state)}
         ${this.sessionCleanupDialog !== undefined ? html`<session-cleanup-dialog .preview=${this.sessionCleanupDialog.preview} .previewRequest=${this.sessionCleanupDialog.previewRequest} .result=${this.sessionCleanupDialog.result} .loading=${this.sessionCleanupDialog.loading === true} .running=${this.sessionCleanupRunning()} .error=${this.sessionCleanupDialog.error ?? ""} .onPreview=${(request: SessionCleanupRequest) => { void this.previewSessionCleanup(request); }} .onRun=${(request: SessionCleanupRequest) => { this.runSessionCleanup(request); }} .onClose=${() => { this.closeSessionCleanupDialog(); }}></session-cleanup-dialog>` : null}
         ${state.themeDialog !== undefined ? html`<command-picker ?abovedialog=${this.settingsOpen} title=${state.themeDialog.title} .options=${state.themeDialog.options} .selectedValue=${state.themeDialog.selectedValue} .onPick=${(value: string) => { this.pickTheme(value); }} .onCancel=${() => { this.setState({ themeDialog: undefined }); }}></command-picker>` : null}
-        ${this.settingsOpen ? html`<settings-dialog .accessGate=${supportsPiWebCapability(state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)} .section=${this.settingsSection} .reveal=${this.settingsReveal} .onRevealed=${() => { this.settingsReveal = undefined; }} .machine=${state.selectedMachine} .machineRuntime=${this.selectedMachineRuntime()} .actions=${this.getDefaultActions()} .onNavigate=${(section: SettingsSection) => { this.navigateSettings(section); }} .onBackToList=${() => { this.backToSettingsList(); }} .pluginSections=${this.plugins.getSettingsSections(selectedMachineId(state))} .pluginRuntimeContext=${this.createPluginRuntimeContext()} .onClose=${() => { this.closeSettings(); }} .onConfigSaved=${(config: PiWebConfigValues) => { this.applyClientConfig(config); }} ?reloadOnClose=${this.reloadAfterSettings} .onPluginsChanged=${() => { if (!this.settingsMachineFollowsToggles()) this.reloadAfterSettings = true; }} .onRefreshMachineRuntime=${async (machineId: string) => { await this.machines.refreshMachineRuntime(machineId, { requireSelected: false }); }} .machines=${this.shownMachines()} .machineAvailability=${Object.fromEntries(state.machines.map((machine) => [machine.id, this.machineProbes.view(machine)]))} .machinesForeground=${this.foregroundMachineList() === "settings"} .onMachinesVisibilityChange=${(owner: HTMLElement, visible: boolean) => { this.machineProbes.setVisible(owner, visible); }} .onAddMachine=${() => { this.openMachineDialog(); }} .pluginLoadFailures=${this.pluginLoadFailures} .providerChoices=${(machineId: string) => this.plugins.providerChoices(machineId)} .onProviderChange=${() => { this.requestUpdate(); }} .onRenameMachine=${async (machine: Machine, name: string) => { await this.renameMachine(machine, name); }} .onRemoveMachine=${(machine: Machine) => { this.removeMachine(machine); }} .fleetReport=${this.shownFleetReport()} .fleetStatuses=${this.fleetStatuses} .instantActions=${this.instantActions.list()} .onRemovePiPackage=${(target: SettingsMachineTarget, source: string, scope: PiPackageScope) => { this.removePiPackage(target, source, scope); }} .onForgetPageAccess=${(entry: ApprovedMachineOrigin) => { this.forgetPageAccess(entry); }} ?fleetLoading=${this.fleetLoading} .fleetError=${this.fleetError} .onRefreshFleet=${() => this.refreshFleet()} .onRunFleet=${(operation: "restart" | "update", machineIds?: readonly string[]) => this.runFleetOperation(operation, machineIds)} .themes=${selectableThemeContributions(this.plugins.getThemes())} .selectedThemeId=${this.selectedThemePreferenceId()} .activeThemeId=${this.activeThemeId} ?followSystemTheme=${this.themePreference.auto} .onSelectTheme=${(themeId: QualifiedContributionId) => { this.selectTheme(themeId); }} .onToggleFollowSystem=${(follow: boolean) => { this.setFollowSystemTheme(follow); }} .sharedTheme=${this.sharedTheme} .sharedThemeError=${this.sharedThemeError} .onToggleSharedTheme=${(share: boolean) => { this.setSharedTheme(share); }}></settings-dialog>` : null}
+        ${this.settingsOpen ? html`<settings-dialog .accessGate=${supportsPiWebCapability(state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)} .section=${this.settingsSection} .reveal=${this.settingsReveal} .onRevealed=${() => { this.settingsReveal = undefined; }} .machine=${state.selectedMachine} .machineRuntime=${this.selectedMachineRuntime()} .actions=${this.getDefaultActions()} .onNavigate=${(section: SettingsSection) => { this.navigateSettings(section); }} .onBackToList=${() => { this.backToSettingsList(); }} .pluginSections=${this.plugins.getSettingsSections(selectedMachineId(state))} .pluginRuntimeContext=${this.createPluginRuntimeContext()} .onClose=${() => { this.closeSettings(); }} .onConfigSaved=${(config: PiWebConfigValues) => { this.applyClientConfig(config); }} ?reloadOnClose=${this.reloadAfterSettings} .onPluginsChanged=${() => { if (!this.settingsMachineFollowsToggles()) this.reloadAfterSettings = true; }} .onRefreshMachineRuntime=${async (machineId: string) => { await this.machines.refreshMachineRuntime(machineId, { requireSelected: false }); }} .machines=${this.shownMachines()} .machineAvailability=${Object.fromEntries(state.machines.map((machine) => [machine.id, this.machineProbes.view(machine)]))} .machinesForeground=${this.foregroundMachineList() === "settings"} .onMachinesVisibilityChange=${(owner: HTMLElement, visible: boolean) => { this.machineProbes.setVisible(owner, visible); }} .onAddMachine=${() => { this.openMachineDialog(); }} .pluginLoadFailures=${this.pluginHost.loadFailures} .providerChoices=${(machineId: string) => this.plugins.providerChoices(machineId)} .onProviderChange=${() => { this.requestUpdate(); }} .onRenameMachine=${async (machine: Machine, name: string) => { await this.renameMachine(machine, name); }} .onRemoveMachine=${(machine: Machine) => { this.removeMachine(machine); }} .fleetReport=${this.shownFleetReport()} .fleetStatuses=${this.fleetStatuses} .instantActions=${this.instantActions.list()} .onRemovePiPackage=${(target: SettingsMachineTarget, source: string, scope: PiPackageScope) => { this.removePiPackage(target, source, scope); }} .onForgetPageAccess=${(entry: ApprovedMachineOrigin) => { this.forgetPageAccess(entry); }} ?fleetLoading=${this.fleetLoading} .fleetError=${this.fleetError} .onRefreshFleet=${() => this.refreshFleet()} .onRunFleet=${(operation: "restart" | "update", machineIds?: readonly string[]) => this.runFleetOperation(operation, machineIds)} .themes=${selectableThemeContributions(this.plugins.getThemes())} .selectedThemeId=${this.selectedThemePreferenceId()} .activeThemeId=${this.activeThemeId} ?followSystemTheme=${this.themePreference.auto} .onSelectTheme=${(themeId: QualifiedContributionId) => { this.selectTheme(themeId); }} .onToggleFollowSystem=${(follow: boolean) => { this.setFollowSystemTheme(follow); }} .sharedTheme=${this.sharedTheme} .sharedThemeError=${this.sharedThemeError} .onToggleSharedTheme=${(share: boolean) => { this.setSharedTheme(share); }}></settings-dialog>` : null}
         ${this.pluginDialogs.map((entry) => html`<div class=${PLUGIN_DIALOG_CLASS[entry.dialog.presentation ?? "overlay"]}><modal-surface .label=${entry.dialog.label} .onClose=${entry.close}>${entry.dialog.content}</modal-surface></div>`)}
       </div>
       ${this.renderNewSessionSheet()}
@@ -7241,28 +7050,6 @@ const PLUGIN_DIALOG_CLASS: Record<NonNullable<PluginDialog["presentation"]>, str
   fullscreen: "plugin-dialog plugin-dialog-fullscreen",
   alert: "plugin-dialog plugin-dialog-alert",
 };
-
-function createPluginRegistry(dialogHost: PluginDialogHost, readPiWebStatus: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>, openPage: (pageId: QualifiedContributionId) => void, fleet: PluginFleetSource, updateStarted: (machineId: string) => void): PluginRegistry {
-  const questions = new DialogQueue(dialogHost);
-  const registry = new PluginRegistry({
-    ui: (owner, pluginId) => createPluginHostUi({ showDialog: (dialog) => questions.open(pluginId, owner, dialog) }),
-    readPiWebStatus,
-    savePiWebAutoUpdate: async (machineId, enabled) => { await configApi.saveConfig({ autoUpdate: enabled }, machineId); },
-    savePiWebUpdateModes: async (machineId, modes) => { await configApi.saveConfig({ updates: modes }, machineId); },
-    applyPiWebUpdate: async (machineId) => {
-      await fleetApi.start(machineId, "update");
-      updateStarted(machineId);
-    },
-    openPage,
-    fleet,
-    fetchJson: (path, init) => request<unknown>(path, (value) => value, {
-      ...(init?.method === undefined ? {} : { method: init.method }),
-      ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-    }),
-  });
-  registry.register({ id: "core", plugin: corePlugin });
-  return registry;
-}
 
 function coreWorkspacePluginBinding(): WorkspacePluginBinding {
   return { registrationPluginId: "core", sourcePluginId: "core" };
