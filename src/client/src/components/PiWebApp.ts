@@ -73,15 +73,15 @@ import type { PluginProjectCreateInput, PluginPromptEditor, QualifiedContributio
 import { CORE_MATERIAL_LIGHT_THEME_ID, isNativeThemeId, applyNativeMaterialLightTheme, CORE_MATERIAL_DARK_THEME_ID, DEFAULT_THEME_PREFERENCE, NATIVE_THEME_CHOICES, applyNativeMaterialDarkTheme, applyPiWebTheme, findThemePairForTheme, readStoredThemePreference, resolveThemePreference, resolvedThemePreferenceId, selectableThemeContributions, serializedThemePreference, writeStoredThemePreference, type ThemePreference, type ThemePreferenceResolution } from "../theme";
 import { corePlugin } from "../plugins/core";
 import { sessionSelectionFacts } from "../plugins/sessionSelectionFacts";
-import { projectFolderAccess } from "../plugins/projectFolderAccess";
 import { pageHost, type PageHostPorts } from "../plugins/pageHost";
+import { ActionContexts, type ActionPorts } from "../plugins/actionContexts";
 import { GlobalPageContexts, type GlobalPagePorts } from "../plugins/globalPageContexts";
 import { GLOBAL_TERMINAL_SLOT, WORKSPACE_FILES_SLOT, WORKSPACE_TERMINAL_SLOT } from "../plugins/pageSlots";
 import { PluginHost, pluginClientPorts, type PluginHostPorts } from "../plugins/pluginHost";
 import { PluginSessions } from "../plugins/pluginSessions";
 import { WorkspacePageContexts, type WorkspacePagePorts } from "../plugins/workspacePageContexts";
 import { machineCommandRuns } from "../runtime/machineCommandRuns";
-import { installPluginRuntimeScope, type ShownPage } from "../plugins/registry";
+import { type ShownPage } from "../plugins/registry";
 import { ListEntryPort } from "../plugins/listEntries";
 import type { FleetOpenResult } from "../../../shared/pluginApiTypes";
 import { machineTarget, workspaceTargetKey } from "../runtime/workspaceVisits";
@@ -696,6 +696,8 @@ export class PiWebApp extends LitElement {
   private readonly workspacePages = new WorkspacePageContexts(this.client, this.pluginHost, this.pluginSessions, this.workspacePagePorts());
   /** What a global page is handed (plugins/globalPageContexts.ts). */
   private readonly globalPages = new GlobalPageContexts(this.client, this.pluginHost, this.globalPagePorts());
+  /** What an action is handed (plugins/actionContexts.ts). */
+  private readonly actionContexts = new ActionContexts(this.client, this.pluginHost, this.workspacePages, this.actionPorts());
   /** What plugins add to the Navigate lists and the session search's sections (r145, r150). */
   private readonly listEntries = new ListEntryPort({
     registry: this.plugins,
@@ -2670,9 +2672,9 @@ export class PiWebApp extends LitElement {
     this.openWorkspaceTool(WORKSPACE_TERMINAL_SLOT);
   }
 
-  /** The command runs the app itself asks about (origin `core`) and those of its action context; a page's and a task's are made with their contexts. */
-  private terminalCommandRunsForOrigin(origin: string, machineId: string, visit?: AbortSignal, owner?: AbortSignal): TerminalCommandRunsInternalRuntime {
-    return machineCommandRuns(this.client, origin, machineId, { visit, owner, open: (workspace, options) => { void this.openRuntimeTerminal(machineId, workspace, options); } });
+  /** The command runs the app itself asks about (origin `core`); a page's, a task's and an action's are made with their contexts. */
+  private terminalCommandRunsForOrigin(origin: string, machineId: string): TerminalCommandRunsInternalRuntime {
+    return machineCommandRuns(this.client, origin, machineId, { open: (workspace, options) => { void this.openRuntimeTerminal(machineId, workspace, options); } });
   }
 
   /** Opens the terminal a run asked for; a reader who moved on while it was prepared stays where they are (D8). */
@@ -3395,7 +3397,7 @@ export class PiWebApp extends LitElement {
 
   /** The projects a machine listed last: the selected machine's own list, or the one read while browsing it. */
   private projectsListedOn(machineId: string): readonly Project[] {
-    return machineId === selectedMachineId(this.state) ? this.state.projects : this.projects.listed(machineId) ?? [];
+    return this.projects.listedOn(machineId);
   }
 
   /**
@@ -5397,76 +5399,19 @@ export class PiWebApp extends LitElement {
   }
 
   private createPluginRuntimeContext(): PluginRuntimeContext {
-    const scope = this.workspaceVisits.machineVisit();
-    const createContext = (origin: string, owner?: AbortSignal): PluginRuntimeContext => installPluginRuntimeScope({
-      state: this.state,
-      prompt: this.createPromptEditor(),
-      piWebUnstable: {
-        terminalCommandRuns: this.terminalCommandRunsForOrigin(origin, scope.key, scope.bind(owner), owner),
-        openSettings: (section) => { this.openSettings(section); },
-      },
+    return this.actionContexts.context();
+  }
+
+  /** What this app answers for an action: its palette, pickers and dialogs, its navigation, and the steps it takes around a project, a session and a workspace. */
+  private actionPorts(): ActionPorts {
+    return {
+      prompt: () => this.createPromptEditor(),
+      openSettings: (section) => { this.openSettings(section); },
+      createProject: (machineId, input) => this.createProjectOn(machineId, input),
+      machineAdded: () => { this.schedulePiWebStatusRefresh(); },
       openActionPalette: () => { this.openActionPalette(); },
       focusPrompt: () => { void this.focusChatComposer(); },
       addProject: () => { this.openProjectDialog(); },
-      createProject: (input) => this.createProjectOn(selectedMachineId(this.state), input),
-      projectDirectories: (query, signal) => api.projectDirectories(query, selectedMachineId(this.state), { signal }),
-      projectTrust: async (path) => await trustApi.projectTrust(path, selectedMachineId(this.state)),
-      projectFolders: () => {
-        const machineId = selectedMachineId(this.state);
-        return projectFolderAccess({
-          machine: { id: machineId, name: this.state.selectedMachine?.name },
-          projects: projectsApi,
-          trust: trustApi,
-          create: (boundMachineId, input) => this.createProjectOn(boundMachineId, input),
-          listedProjects: () => this.projectsListedOn(machineId),
-        });
-      },
-      createMachine: async (input) => {
-        const machine = await this.machines.addMachine(input);
-        if (machine === undefined) return this.state.error !== "" ? this.state.error : "Adding the machine did not go through.";
-        this.schedulePiWebStatusRefresh();
-        return undefined;
-      },
-      removeMachine: (machineId) => {
-        const machine = this.state.machines.find((candidate) => candidate.id === machineId);
-        if (machine === undefined) {
-          this.setState(errorNoticePatch(new Error("This machine is no longer listed.")));
-          return;
-        }
-        this.removeMachine(machine);
-      },
-      refreshMachine: (machineId) => {
-        const machine = this.state.machines.find((candidate) => candidate.id === machineId);
-        if (machine === undefined) {
-          this.setState(errorNoticePatch(new Error("This machine is no longer listed.")));
-          return;
-        }
-        const intent = this.navigation.begin();
-        void (async () => {
-          this.machineProbes.refresh(machine);
-          if (!this.navigation.isCurrent(intent)) return;
-          await this.machines.selectMachine(machine);
-          if (!this.navigation.isCurrent(intent)) return;
-          await Promise.all([this.machines.refreshMachineHealth(undefined, true), this.machines.refreshMachineRuntime()]);
-        })();
-      },
-      renameMachine: (machineId) => {
-        const machine = this.state.machines.find((candidate) => candidate.id === machineId);
-        if (machine === undefined) {
-          this.setState(errorNoticePatch(new Error("This machine is no longer listed.")));
-          return;
-        }
-        this.renamingMachine = machine;
-      },
-      openMachine: (machineId) => {
-        const machine = this.state.machines.find((candidate) => candidate.id === machineId);
-        const baseUrl = machine?.kind === "remote" ? machine.baseUrl : undefined;
-        if (baseUrl === undefined) {
-          this.setState(errorNoticePatch(new Error("This machine is no longer listed.")));
-          return;
-        }
-        window.open(baseUrl, "_blank", "noopener,noreferrer");
-      },
       configureAuth: () => this.auth.openLogin(),
       logoutAuth: () => this.auth.openLogout(),
       openThemePicker: () => { this.openThemeDialog(); },
@@ -5475,19 +5420,13 @@ export class PiWebApp extends LitElement {
       selectMainView: (view) => { this.selectMainView(view); },
       selectWorkspaceTool: (tool) => { this.openWorkspaceTool(tool); },
       openTerminal: (options) => { this.openTerminal(options); },
-      refreshFiles: () => this.workspacePages.refreshFilesPage(),
-      refreshWorkspacePanels: (panelId) => this.invalidateWorkspacePanels(panelId),
       refreshAppData: () => this.refreshAppData(),
       checkForPiWebUpdates: () => this.piWebStatusController.checkForUpdates(),
       reloadPage: () => { this.hardReloadApp(); },
       deleteWorkspace: (workspace) => { this.deleteWorkspace(workspace); },
       startSession: () => this.withChatScrollTransition(() => this.startSessionAndOpenChat()),
       archiveSession: () => this.archiveOpenSession(),
-      reloadSession: () => this.sessions.reloadSession(),
-      deleteCachedNewSession: () => this.sessions.deleteCachedNewSession(),
-      stopActiveWork: () => this.conversations.current()?.delivery.stop() ?? Promise.resolve(),
-    }, createContext);
-    return createContext("core");
+    };
   }
 
   /**

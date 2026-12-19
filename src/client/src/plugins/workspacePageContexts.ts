@@ -186,7 +186,8 @@ export class WorkspacePageContexts {
     return machineCommandRuns(this.client, origin, machineId, { visit, owner, open: presents ? (workspace, options) => { this.openTerminal(machineId, workspace, options); } : undefined });
   }
 
-  private openTerminal(machineId: string, workspace: Workspace | undefined, options: TerminalChoice): void {
+  /** Show a workspace's terminals the way this frontend does, or, where it answers no `openTerminal`, by choosing the terminal and opening the page that claims the workspace terminal slot. */
+  openTerminal(machineId: string, workspace: Workspace | undefined, options: TerminalChoice): void {
     if (this.ports.openTerminal !== undefined) {
       this.ports.openTerminal(machineId, workspace, options);
       return;

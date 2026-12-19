@@ -126,6 +126,12 @@ export class ProjectController {
     return this.listings.entry(machineId).data;
   }
 
+  /** The projects a machine listed last: the selected machine's own list, or the one read while browsing it. */
+  listedOn(machineId: string): readonly Project[] {
+    const state = this.getState();
+    return machineId === selectedMachineId(state) ? state.projects : this.listed(machineId) ?? [];
+  }
+
   /** A sign of life: retry a lost projects read now instead of waiting out the backoff. */
   wake(): void {
     this.listings.wake();

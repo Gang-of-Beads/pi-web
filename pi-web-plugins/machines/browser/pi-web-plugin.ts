@@ -38,7 +38,7 @@ const machinesPlugin: PiWebPlugin = {
             title: "Open selected machine PI WEB",
             description: "Open the selected remote PI WEB directly in a new tab",
             group: "Machine",
-            enabled: (runtimeContext) => runtimeContext.state.selectedMachine?.kind === "remote",
+            enabled: (runtimeContext) => runtimeContext.state.selectedMachine?.kind === "remote" && runtimeContext.openMachine !== undefined,
             run: (runtimeContext) => { void runtimeContext.openMachine?.(runtimeContext.state.selectedMachine?.id ?? "local"); },
           },
           {
@@ -46,7 +46,7 @@ const machinesPlugin: PiWebPlugin = {
             title: "Remove selected machine",
             description: "Remove the selected remote machine from this gateway",
             group: "Machine",
-            enabled: (runtimeContext) => runtimeContext.state.selectedMachine?.kind === "remote",
+            enabled: (runtimeContext) => runtimeContext.state.selectedMachine?.kind === "remote" && runtimeContext.removeMachine !== undefined,
             run: (runtimeContext) => { void runtimeContext.removeMachine?.(runtimeContext.state.selectedMachine?.id ?? "local"); },
           },
         ],

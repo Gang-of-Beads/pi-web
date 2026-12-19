@@ -55,6 +55,8 @@ export class PluginHost {
   /** What browser plugins read of the fleet, and the facts they hear (issue #57). Built before the registry, which opens one per plugin as it registers. */
   readonly fleet: PluginFleetHost;
   readonly registry: PluginRegistry;
+  /** The frontend's machine dialogs and checks, as far as it has them. */
+  readonly management: Partial<FleetMachineManagement>;
   /** Plugins this browser could not load or register, per machine id, then source plugin id; a new map on every change. */
   loadFailures: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
   private readonly loadedMachinePluginIds = new Set<string>();
@@ -67,6 +69,7 @@ export class PluginHost {
   private readonly pluginFollows = new Map<string, Promise<void>>();
 
   constructor(private readonly client: ClientRuntime, private readonly ports: PluginHostPorts = {}) {
+    this.management = ports.management ?? {};
     this.fleet = new PluginFleetHost({
       roster: client.roster,
       directory: client.directory,
@@ -78,7 +81,7 @@ export class PluginHost {
       },
       runStartTranscript: (machineId, sessionId) => (this.showsLoadedTranscript(machineId, sessionId) ? runStartTranscript(client.state.messages) : "unseen"),
       askedBy: (machineId, sessionId, atStart) => (this.showsLoadedTranscript(machineId, sessionId) ? runAskedBy(client.state.messages, storedDeviceId(), atStart) : "unknown"),
-      management: ports.management ?? {},
+      management: this.management,
       facts: { emit: (kind, fact) => { this.registry.emitFact(kind, fact); } },
     });
     const dialogs = ports.dialogs;
