@@ -10,7 +10,7 @@ import { HttpError } from "../api/http";
 import { RequestTimeoutError } from "../api/requestDeadline";
 import { sessionPinsApi, type MachinePins } from "../api/clients";
 import { workspaceTerminalSessions } from "../runtime/workspaceTerminalSessions";
-import { machineTerminalSessions, runInNewMachineTerminal, RunInNewTerminalFailure, startCommandTypist, type NewTerminalCommand, type RunInNewTerminalReport } from "../runtime/machineTerminalSessions";
+import { type RunInNewTerminalReport } from "../runtime/machineTerminalSessions";
 import { showCommandNotRun } from "../commandNotRunDialog";
 import { scopePages } from "../scopePages";
 import { chosenListTiles } from "../listTiles";
@@ -25,7 +25,7 @@ import { customElement, query, state } from "lit/decorators.js";
 import { chatIdentity, ClientRuntime, selectedChatIdentity, shouldRefreshMachineActivity, type ClientPorts } from "../runtime/clientRuntime";
 import { api, configApi, effectiveWorkspaceUploadFolder, fleetApi, piPackagesApi, piWebApi, projectsApi, sessionsApi, trustApi, workspacesApi, type CommandOption, type Machine, type PiPackageScope, type PiWebConfigValues, type PiWebShortcutConfig, type Project, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupRequest, type SessionInfo, type SessionModel,
   type PromptAttachment, type QueuedSessionMessage, type SessionTreeForkResult, type SessionTreeNavigateResult, type SessionTreeSummaryChoice, type TerminalCommandRun, type TerminalUiEvent, type Workspace } from "../api";
-import type { ExtensionUiStanding, MachineConnection, MachineRuntime, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PiWebStatusResponse, PluginSurfacePresence } from "../../../shared/apiTypes";
+import type { ExtensionUiStanding, MachineConnection, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PiWebStatusResponse, PluginSurfacePresence } from "../../../shared/apiTypes";
 import type { PiWebUpdateState } from "../../../shared/pluginApiTypes";
 import type { AppAction } from "../actions";
 import { composerCwd, type AppState, type ProjectsLoadState } from "../appState";
@@ -69,19 +69,19 @@ import { projectFolderFlag } from "../projectFolder";
 import { projectTrustActions } from "../projectTrustActions";
 import { workspaceViewTransition } from "../workspaceViewTransition";
 import { refreshOnReturn, workspaceChangeVerdict, type WorkspaceScope } from "../workspaceChange";
-import type { PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, GlobalPanelContext, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceHost, WorkspaceLabelItem, PluginDialog, PluginDialogHandle, NavSectionContext } from "../plugins/types";
+import type { PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceHost, WorkspaceLabelItem, PluginDialog, PluginDialogHandle, NavSectionContext } from "../plugins/types";
 import { CORE_MATERIAL_LIGHT_THEME_ID, isNativeThemeId, applyNativeMaterialLightTheme, CORE_MATERIAL_DARK_THEME_ID, DEFAULT_THEME_PREFERENCE, NATIVE_THEME_CHOICES, applyNativeMaterialDarkTheme, applyPiWebTheme, findThemePairForTheme, readStoredThemePreference, resolveThemePreference, resolvedThemePreferenceId, selectableThemeContributions, serializedThemePreference, writeStoredThemePreference, type ThemePreference, type ThemePreferenceResolution } from "../theme";
 import { corePlugin } from "../plugins/core";
 import { sessionSelectionFacts } from "../plugins/sessionSelectionFacts";
 import { projectFolderAccess } from "../plugins/projectFolderAccess";
 import { pageHost, type PageHostPorts } from "../plugins/pageHost";
+import { GlobalPageContexts, type GlobalPagePorts } from "../plugins/globalPageContexts";
 import { GLOBAL_TERMINAL_SLOT, WORKSPACE_FILES_SLOT, WORKSPACE_TERMINAL_SLOT } from "../plugins/pageSlots";
 import { PluginHost, pluginClientPorts, type PluginHostPorts } from "../plugins/pluginHost";
-import { pluginMachineOf } from "../plugins/pluginMachine";
 import { PluginSessions } from "../plugins/pluginSessions";
 import { WorkspacePageContexts, type WorkspacePagePorts } from "../plugins/workspacePageContexts";
 import { machineCommandRuns } from "../runtime/machineCommandRuns";
-import { installGlobalPanelScope, installPluginRuntimeScope, type ShownPage } from "../plugins/registry";
+import { installPluginRuntimeScope, type ShownPage } from "../plugins/registry";
 import { ListEntryPort } from "../plugins/listEntries";
 import type { FleetOpenResult } from "../../../shared/pluginApiTypes";
 import { machineTarget, workspaceTargetKey } from "../runtime/workspaceVisits";
@@ -694,6 +694,8 @@ export class PiWebApp extends LitElement {
   private readonly pluginSessions = new PluginSessions(this.client, this.plugins, { mountedComposer: () => this.promptEditor });
   /** What a workspace's pages, labels and tasks are handed (plugins/workspacePageContexts.ts). */
   private readonly workspacePages = new WorkspacePageContexts(this.client, this.pluginHost, this.pluginSessions, this.workspacePagePorts());
+  /** What a global page is handed (plugins/globalPageContexts.ts). */
+  private readonly globalPages = new GlobalPageContexts(this.client, this.pluginHost, this.globalPagePorts());
   /** What plugins add to the Navigate lists and the session search's sections (r145, r150). */
   private readonly listEntries = new ListEntryPort({
     registry: this.plugins,
@@ -3070,7 +3072,7 @@ export class PiWebApp extends LitElement {
         .tool=${this.shownWorkspaceToolId()}
         .panels=${this.visibleWorkspacePanels()}
         .globalPanels=${this.activeGlobalPanels()}
-        .globalContext=${this.createGlobalPanelContext()}
+        .globalContext=${this.globalPages.page()}
         ?covered=${this.columnGoTo() && this.columnGoToOpen}
         .behindPage=${this.navigateOpen || this.machineAccessRequestId !== undefined}
         .onShownPageChange=${this.handleShownPageChange}
@@ -4784,7 +4786,7 @@ export class PiWebApp extends LitElement {
 
   /** The global pages Go to offers on the machine on screen (docs/design/go-to-scopes.md). */
   private visibleGlobalPanels(): QualifiedGlobalPanelContribution[] {
-    const context = this.createGlobalPanelContext();
+    const context = this.globalPages.page();
     const surfaces = this.openSessionSurfaces();
     return this.activeGlobalPanels().filter((panel) => (panel.visible?.(context) ?? true) && frontedPageShown(panel.fronts, surfaces));
   }
@@ -4799,77 +4801,22 @@ export class PiWebApp extends LitElement {
     return this.state.selectedWorkspace !== undefined || this.isGlobalPage(this.state.workspaceTool);
   }
 
-  /**
-   * What a global page is handed: the machine, never a project. Its terminals are the machine's,
-   * in the home folder; the one on screen is kept in the tab.
-   */
-  private createGlobalPanelContext(): GlobalPanelContext {
-    const machine = pluginMachineOf(this.state);
-    const scope = this.workspaceVisits.machineVisit();
-    const createContext = (owner?: AbortSignal): GlobalPanelContext => {
-      const visit = scope.bind(owner);
-      const sessions = machineTerminalSessions(machine.id, visit);
-      const selected = this.selectedMachineTerminal;
-      return installGlobalPanelScope({
-        machine,
-        state: this.state,
-        host: this.createWorkspaceHost(visit),
-        terminal: {
-          sessions,
-          selectedId: selected?.machineId === machine.id ? selected.terminalId : undefined,
-          autoStart: true,
-          select: (terminalId) => { if (!visit.aborted) this.selectedMachineTerminal = terminalId === undefined ? undefined : { machineId: machine.id, terminalId }; },
-          open: (options) => { if (!visit.aborted) this.openGlobalTerminal(machine.id, options?.terminalId); },
-          runInNewTerminal: async (input) => { await this.runInNewMachineTerminal(machine.id, input, visit); },
-        },
-        checkForPiWebUpdates: () => this.piWebStatusController.checkForUpdates(),
-        openUpdateCommandSetting: () => {
-          this.settingsReveal = "update-command";
-          this.openSettings("general");
-        },
-      }, createContext);
+  /** What this app answers for a global page: the home-folder terminal it has on screen (kept in the tab), where it shows one, what it says of a command that did not run, and its Settings. */
+  private globalPagePorts(): GlobalPagePorts {
+    return {
+      ...this.pageHostPorts(),
+      terminalSelection: {
+        selectedId: (machineId) => (this.selectedMachineTerminal?.machineId === machineId ? this.selectedMachineTerminal.terminalId : undefined),
+        select: (machineId, terminalId) => { this.selectedMachineTerminal = terminalId === undefined ? undefined : { machineId, terminalId }; },
+      },
+      openTerminal: (machineId, terminalId) => { this.openGlobalTerminal(machineId, terminalId); },
+      commandNotRun: (machineId, report) => { this.reportRunInNewTerminal(machineId, report); },
+      checkForPiWebUpdates: () => this.piWebStatusController.checkForUpdates(),
+      openUpdateCommandSetting: () => {
+        this.settingsReveal = "update-command";
+        this.openSettings("general");
+      },
     };
-    return createContext();
-  }
-
-  /**
-   * A global page's command in a new home-folder shell: the page opens as soon as the shell exists,
-   * so the tap answers at once. The machine's session daemon types the command when it can
-   * (startCommandTypist); what became of a command that did not run as asked is said in the app row,
-   * or, for a command this page could not type, in its own dialog with the command
-   * (reportRunInNewTerminal; review triage, go-to-global-pages: Run used to stay silent). A runtime
-   * held without the capability is read again first, and kept: it may date from before the daemon
-   * was updated, or from a moment the machine did not answer (reviews b5709bee P2-2, d3c7f62a P2-4).
-   * The Terminal page opens only while the command's machine is still the one on screen: a reader
-   * who moved on stays where they are (D8), and another machine's page is never shown for it.
-   */
-  private async runInNewMachineTerminal(machineId: string, input: NewTerminalCommand, visit: AbortSignal): Promise<void> {
-    visit.throwIfAborted();
-    const intent = this.navigation.latest();
-    const runtime = await this.startCommandRuntime(machineId);
-    visit.throwIfAborted();
-    const openIfStillHere = (terminalId: string | undefined): void => {
-      if (!visit.aborted && this.navigation.isCurrent(intent)) this.openGlobalTerminal(machineId, terminalId);
-    };
-    try {
-      await runInNewMachineTerminal(machineId, input, startCommandTypist(runtime), openIfStillHere);
-    } catch (error) {
-      const report: RunInNewTerminalReport = error instanceof RunInNewTerminalFailure ? error.report : { kind: "row", text: `${input.title} did not run: ${error instanceof Error ? error.message : "the terminal failed"}` };
-      if (!visit.aborted) this.reportRunInNewTerminal(machineId, report);
-      throw error;
-    }
-  }
-
-  private async startCommandRuntime(machineId: string): Promise<MachineRuntime | undefined> {
-    const cached = this.state.machineRuntimes[machineId];
-    if (startCommandTypist(cached) === "daemon") return cached;
-    try {
-      const read = await api.runtime(machineId, true, { asker: "reader" });
-      this.setState({ machineRuntimes: { ...this.state.machineRuntimes, [read.machineId]: read } });
-      return read;
-    } catch {
-      return cached;
-    }
   }
 
   /**
@@ -5148,7 +5095,7 @@ export class PiWebApp extends LitElement {
   }
 
   private globalPageBadge(id: QualifiedContributionId): unknown {
-    return this.plugins.getGlobalPanels().find((panel) => panel.id === id)?.badge?.(this.createGlobalPanelContext());
+    return this.plugins.getGlobalPanels().find((panel) => panel.id === id)?.badge?.(this.globalPages.page());
   }
 
   private projectPageBadge(id: QualifiedContributionId): unknown {

@@ -17,7 +17,7 @@ import type { PluginPromptEditor, QualifiedContributionId, TerminalCommandRunsIn
 type TerminalChoice = { terminalId?: string | undefined } | undefined;
 
 /** Which of a workspace's terminals the frontend has on screen, where the frontend keeps that itself (its address, its memory). */
-export interface TerminalSelectionPort {
+export interface WorkspaceTerminalSelectionPort {
   selectedId(workspace: Workspace): string | undefined;
   select(workspace: Workspace, terminalId: string | undefined, options?: { replace?: boolean | undefined }): void;
 }
@@ -32,8 +32,8 @@ export interface WorkspacePagePorts extends PageHostPorts {
   prompt?(): PluginPromptEditor;
   /** Show this workspace's terminals, on `terminalId` when given, going to the workspace first if another is on screen. Without it the terminal is chosen and the page claiming the workspace terminal slot is opened through the frontend's `openPage` (`PluginHostPorts`). */
   openTerminal?(machineId: string, workspace: Workspace | undefined, options?: TerminalChoice): void;
-  /** Without it the choice is kept here, per machine, project and workspace, for as long as these contexts live. A frontend that answers `openTerminal` answers this too, or the terminal it opened is not the one a page is told. */
-  terminalSelection?: TerminalSelectionPort;
+  /** Without it the choice is kept by `WorkspacePageContexts`, per machine, project and workspace, for as long as that object lives. A frontend that answers `openTerminal` answers this too, or the terminal it opened is not the one a page is told. */
+  terminalSelection?: WorkspaceTerminalSelectionPort;
   /** Whether the Terminal page opened for this workspace starts a shell at once. */
   terminalAutoStart?(workspace: Workspace): boolean;
   /** The upload folder of a workspace whose machine resolved none for it: the frontend's configured default. Without it, the built-in default. */

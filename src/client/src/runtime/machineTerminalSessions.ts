@@ -1,8 +1,9 @@
-import { machineTerminalSocket, terminalsApi } from "../api";
+import { api, machineTerminalSocket, terminalsApi, type MachineRuntime } from "../api";
 import { HttpError } from "../api/http";
 import { PI_WEB_CAPABILITIES, supportsPiWebCapability, type PiWebCapability } from "../../../shared/capabilities";
 import { SHELL_READY_CAP_MS, SHELL_SETTLED_MS } from "../../../shared/terminalStartCommand";
 import type { MachineTerminalSessions } from "../../../plugin-api";
+import type { ClientRuntime } from "./clientRuntime";
 import { terminalAttachment, visitSocket } from "./terminalAttachment";
 
 /**
@@ -76,6 +77,23 @@ export type StartCommandTypist = "daemon" | "page";
 
 export function startCommandTypist(runtime: { capabilities?: readonly PiWebCapability[] } | undefined): StartCommandTypist {
   return supportsPiWebCapability(runtime, PI_WEB_CAPABILITIES.terminalStartCommand) ? "daemon" : "page";
+}
+
+/**
+ * The machine's runtime for choosing who types a command. One held without the capability is read
+ * again first, and kept when the read fails: it may date from before the daemon was updated, or
+ * from a moment the machine did not answer (reviews b5709bee P2-2, d3c7f62a P2-4).
+ */
+export async function startCommandRuntime(client: Pick<ClientRuntime, "state" | "setState">, machineId: string): Promise<MachineRuntime | undefined> {
+  const cached = client.state.machineRuntimes[machineId];
+  if (startCommandTypist(cached) === "daemon") return cached;
+  try {
+    const read = await api.runtime(machineId, true, { asker: "reader" });
+    client.setState({ machineRuntimes: { ...client.state.machineRuntimes, [read.machineId]: read } });
+    return read;
+  } catch {
+    return cached;
+  }
 }
 
 /**

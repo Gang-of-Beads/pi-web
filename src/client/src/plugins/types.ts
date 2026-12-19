@@ -549,8 +549,10 @@ export interface GlobalPanelContext {
   state: AppState;
   host: WorkspaceHost;
   terminal: GlobalPanelTerminal;
-  checkForPiWebUpdates: () => Promise<void>;
-  openUpdateCommandSetting: () => void;
+  /** Absent where the frontend checks for no release. */
+  checkForPiWebUpdates?: () => Promise<void>;
+  /** Absent where the frontend has no such setting to open. */
+  openUpdateCommandSetting?: () => void;
   /** The page's own plugin's fleet; the registry hands each page its plugin's, so its subscriptions go with that plugin. */
   fleet?: PluginFleet;
 }
