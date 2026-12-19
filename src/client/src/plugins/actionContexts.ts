@@ -1,6 +1,7 @@
 import { api, projectsApi, trustApi, type Machine } from "../api";
 import { selectedMachineId } from "../controllers/types";
 import { errorNoticePatch } from "../errorNotice";
+import { reloadAddress } from "../reloadMarker";
 import type { ClientRuntime } from "../runtime/clientRuntime";
 import { machineCommandRuns } from "../runtime/machineCommandRuns";
 import type { SettingsSection } from "../settingsRoute";
@@ -148,7 +149,7 @@ export class ActionContexts {
       },
       refreshAppData: () => (ports.refreshAppData === undefined ? client.workspaces.refreshSelectedProjectTopology() : ports.refreshAppData()),
       ...(check === undefined ? {} : { checkForPiWebUpdates: check }),
-      reloadPage: ports.reloadPage ?? (() => { window.location.reload(); }),
+      reloadPage: ports.reloadPage ?? (() => { window.location.replace(reloadAddress(window.location.href, Date.now())); }),
       deleteWorkspace: (workspace) => ports.deleteWorkspace?.(workspace),
       startSession: ports.startSession ?? (() => { client.sessions.startSession(); }),
       archiveSession: () => ports.archiveSession?.(),

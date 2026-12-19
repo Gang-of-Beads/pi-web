@@ -39,7 +39,7 @@ export interface PluginHostPorts {
   openPage?(pageId: QualifiedContributionId): void;
   /** How this frontend opens a session a plugin named; without it the client opens it and nothing is presented. */
   openSession?(target: { readonly machineId: string; readonly sessionId: string }, signal: AbortSignal): Promise<FleetOpenResult>;
-  /** The frontend's machine dialogs and checks; a plugin asking for a missing one is answered `unsupported`. */
+  /** The frontend's machine dialogs (add, rename, remove); a plugin asking for a missing one is answered `unsupported`. Opening a machine's own PI WEB and checking a machine again need no frontend and are done by the host unless answered here. */
   management?: Partial<FleetMachineManagement>;
   readPiWebStatus?(machineId: string, options?: { readonly fresh?: boolean }): Promise<unknown>;
   /** A plugin started this machine's update. */
@@ -58,7 +58,7 @@ export class PluginHost {
   /** What browser plugins read of the fleet, and the facts they hear (issue #57). Built before the registry, which opens one per plugin as it registers. */
   readonly fleet: PluginFleetHost;
   readonly registry: PluginRegistry;
-  /** The frontend's machine dialogs and checks, as far as it has them. */
+  /** The frontend's machine dialogs as far as it has them, with what the host does for every frontend. */
   readonly management: Partial<FleetMachineManagement>;
   /** Plugins this browser could not load or register, per machine id, then source plugin id; a new map on every change. */
   loadFailures: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
@@ -74,7 +74,14 @@ export class PluginHost {
   private announcedConnection: { readonly machineId: string; readonly connected: boolean } | undefined;
 
   constructor(private readonly client: ClientRuntime, private readonly ports: PluginHostPorts = {}) {
-    this.management = ports.management ?? {};
+    this.management = {
+      openMachine: (machine) => { if (machine.baseUrl !== undefined) window.open(machine.baseUrl, "_blank", "noopener,noreferrer"); },
+      refreshMachine: (machine) => {
+        client.machineProbes.refresh(machine);
+        void Promise.all([client.machines.refreshMachineHealth(machine.id, true), client.machines.refreshMachineRuntime(machine.id)]);
+      },
+      ...ports.management,
+    };
     this.fleet = new PluginFleetHost({
       roster: client.roster,
       directory: client.directory,

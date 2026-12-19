@@ -9,7 +9,6 @@ import { clearErrorPatch, errorNoticePatch, NOTICE_ON_ROW, noticePatch, noticeSc
 import { HttpError } from "../api/http";
 import { RequestTimeoutError } from "../api/requestDeadline";
 import { sessionPinsApi, type MachinePins } from "../api/clients";
-import { workspaceTerminalSessions } from "../runtime/workspaceTerminalSessions";
 import { type RunInNewTerminalReport } from "../runtime/machineTerminalSessions";
 import { showCommandNotRun } from "../commandNotRunDialog";
 import { scopePages } from "../scopePages";
@@ -40,7 +39,7 @@ import type { ProjectRenameResult } from "../../../shared/projectRenameProtocol"
 import { remoteReportedDownNotice } from "../controllers/machineController";
 import { dedupeById, type BoardAnswer } from "../sync/sessionBoard";
 import { dataTransferHasFiles, FileDragDepth, fileDropFrameStyle, filesFromDataTransfer } from "../fileDrop";
-import { PI_WEB_STATUS_FRESH_MS, PiWebStatusController } from "../controllers/piWebStatusController";
+import { PiWebStatusWatch } from "../runtime/piWebStatusWatch";
 import { FOLDER_GONE_CANNOT_OPEN } from "../controllers/sessionController";
 import { TrailingRefreshCoordinator } from "../controllers/trailingRefreshCoordinator";
 import { anchoredRead, graceRemaining, type AnchoredRead } from "../socketAnchoredRead";
@@ -181,16 +180,9 @@ export const appStyles = css`${unsafeCSS(uiIconStyle)}
   .navigation-progress { position: fixed; top: env(safe-area-inset-top); left: 0; right: 0; height: 2px; z-index: calc(var(--pi-layer-dialog) + 5); pointer-events: none; overflow: hidden; }
   .navigation-progress::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 40%; background: var(--pi-accent); animation: navigation-progress 1.1s ease-in-out infinite; }
   @keyframes navigation-progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
-  .plugin-dialog { position: fixed; inset: 0; z-index: var(--pi-layer-dialog); color: var(--pi-text); font: var(--pi-text-base) var(--pi-font-ui); line-height: inherit; }
-  /* The fullscreen presentation is the plugin page form: edge-to-edge, no
-     card chrome, so content authored against a large canvas survives direct
-     load instead of being squeezed into the centered overlay card. */
-  /* The surface sits below the app row's inset (ModalSurface's backdrop border), and on a phone
-     100vh is the viewport with the browser's bars hidden: either way the bottom of a tall alert,
-     its footer, was cut off where it cannot be scrolled to. */
-  .plugin-dialog-alert { --modal-surface-width: min(480px, calc(100vw - 40px)); --modal-surface-max-height: calc(100vh - 40px - var(--pi-app-row-inset, 0px)); }
-  @supports (height: 100dvh) { .plugin-dialog-alert { --modal-surface-max-height: calc(100dvh - 40px - var(--pi-app-row-inset, 0px)); } }
-  .plugin-dialog-fullscreen, .navigate-overlay { --modal-surface-width: 100%; --modal-surface-height: 100%; --modal-surface-max-height: 100%; --modal-surface-radius: 0; --modal-surface-border: 0; --modal-surface-shadow: none; }
+  ${pluginDialogStyles}
+  /* The Navigate page is drawn edge to edge too, as a plugin's fullscreen dialog is (pluginDialogStyles.ts). */
+  .navigate-overlay { --modal-surface-width: 100%; --modal-surface-height: 100%; --modal-surface-max-height: 100%; --modal-surface-radius: 0; --modal-surface-border: 0; --modal-surface-shadow: none; }
   /* Motion is decoration here: scroll shadows, hover fades, pulsing dots. A
      reader who asked the system for less motion gets none of it. */
   @media (prefers-reduced-motion: reduce) {
@@ -343,10 +335,6 @@ function forgetTabValue(key: string): void {
 }
 
 
-const PI_WEB_STATUS_REFRESH_MS = 15 * 60 * 1000;
-
-// Surface backed up: the pi-web runtime status readout (header health, self-
-// update banner). Nothing events it; the tab re-reads on this slow cadence.
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
 
 /** Why a session whose folder is gone did not continue in the project chosen for it, when no folder there was chosen. */
@@ -401,13 +389,6 @@ const PROMPT_HISTORY_PROP_LIMIT = 50;
 /** A tap is a person waiting: probe the sockets, but not on every finger down. */
 const INTERACTION_LIVENESS_THROTTLE_MS = 2_000;
 
-const PI_WEB_STATUS_DEFER_MS = 750;
-/** A failed status read is asked again this soon: the Updates page hides while the status is unknown, and the periodic refresh is 15 minutes away. */
-const PI_WEB_STATUS_RETRY_MS = 15_000;
-/** A status saying the pi package check runs is read again once the shared answer has gone stale, so the read reaches the machine. */
-const PI_WEB_STATUS_PACKAGE_CHECK_REREAD_MS = PI_WEB_STATUS_FRESH_MS + 1_000;
-/** While an update runs, how soon its status is read again, past the shared answer: its end shows within this. */
-const PI_WEB_STATUS_UPDATE_REREAD_MS = 10_000;
 /** The Go to sheet's command line: opens the action palette on touch, where its keyboard shortcut cannot reach (B39). */
 const GO_TO_ACTIONS = "actions";
 /** Go to's Settings line: on the phone it is the way to Settings from every screen (owner, 2026-10-04). */
@@ -452,6 +433,10 @@ import { fleetReportFromHere, runFleetFromHere, type FleetFanOutApi } from "../f
 import { FLEET_STATUS_READING, type FleetStatusRead } from "../fleetMachineOffer";
 import { rowedClientMessageIds } from "../messageDelivery";
 import { OfferedPages, openSessionStanding } from "../plugins/offeredPages";
+import { ActiveTerminals } from "../runtime/activeTerminals";
+import { runPluginAction } from "../plugins/runPluginAction";
+import { dropReloadMarker, reloadAddress } from "../reloadMarker";
+import { PLUGIN_DIALOG_CLASS, pluginDialogStyles } from "./pluginDialogStyles";
 
 /**
  * A visual viewport scale above this is a pinch zoom rather than rounding. `connectedCallback` reads it, and an element already
@@ -612,23 +597,14 @@ export class PiWebApp extends LitElement {
     this.mirrorSessionBoard();
     if (this.quickSwitcherOpen && this.quickOpenScope === "all") this.requestUpdate();
   });
-  private readonly piWebStatusController = new PiWebStatusController(
-    () => this.state,
-    (patch) => { this.setState(patch); },
-    {
-      onRefreshError: (machineId, error) => {
-        console.warn(`Failed to refresh PI WEB status for ${machineId}`, error);
-        this.schedulePiWebStatusRefresh(PI_WEB_STATUS_RETRY_MS);
-      },
-      onPackageCheckRunning: () => { this.schedulePiWebStatusRefresh(PI_WEB_STATUS_PACKAGE_CHECK_REREAD_MS); },
-      onUpdateRunning: () => { this.schedulePiWebStatusRefresh(PI_WEB_STATUS_UPDATE_REREAD_MS, { fresh: true }); },
-      onStatus: (machineId, status) => { this.settleWaitingDismissal(machineId, status); },
-    },
-  );
+  /** The PI WEB status of the machine on screen, kept read (runtime/piWebStatusWatch.ts). */
+  private readonly piWebStatus = new PiWebStatusWatch(this.client, (machineId, status) => { this.settleWaitingDismissal(machineId, status); });
+  private readonly piWebStatusController = this.piWebStatus.controller;
   private workspaceUploadFolderFallback = effectiveWorkspaceUploadFolder(undefined);
   private readonly keyboard = new KeyboardShortcutDispatcher();
   private readonly realtime = this.client.realtime;
-  private readonly activeTerminalIds = new Set<string>();
+  /** The count of shells running in the folder on screen (runtime/activeTerminals.ts). */
+  private readonly activeTerminals = new ActiveTerminals(this.client);
   private readonly machineNavigation = new SessionStorageMachineNavigationMemory();
   private readonly terminalSelection = new SessionStorageTerminalSelectionMemory();
   private readonly appShell = new AppShellController(this);
@@ -646,8 +622,6 @@ export class PiWebApp extends LitElement {
   @state() private listTiles: PiWebListTilesConfig | undefined;
   /** The machine terminal the global Terminal page shows, with its machine; kept in the tab, as a global page has no workspace route. */
   @state() private selectedMachineTerminal: { readonly machineId: string; readonly terminalId: string } | undefined;
-  private piWebStatusTimer: number | undefined;
-  private piWebStatusDeferredTimer: number | undefined;
   private workspaceDeletionPollTimer: number | undefined;
   private versionRecheckTimer: number | undefined;
   /** The unanswered row on screen and the machine whose row it is: its hold never carries over to another machine's row (r66). */
@@ -1089,15 +1063,7 @@ export class PiWebApp extends LitElement {
    */
   private readonly onBrowserOnline = () => {
     this.pluginHost.wake();
-    this.projects.wake();
-    this.workspaces.wake();
-    this.machines.wake();
-    this.machineProbes.wake();
-    this.sessionBoards.wake();
-    this.realtime.reconnectNow();
-    this.sessions.reconnectSocketNow();
-    this.checkSocketLiveness();
-    void this.sessions.recheckTranscript();
+    this.client.online();
   };
 
   /**
@@ -1121,15 +1087,8 @@ export class PiWebApp extends LitElement {
     else this.instantActions.pageHidden();
     this.requestUpdate();
     if (document.visibilityState === "visible") {
-      this.realtime.reconnectNow();
-      this.sessions.reconnectSocketNow();
-      this.sessions.kickOutbox();
+      this.client.shown();
       this.pluginHost.wake();
-      void this.sessions.recheckTranscript();
-      this.projects.wake();
-      this.workspaces.wake();
-      this.machines.wake();
-      this.sessionBoards.wake();
       this.refreshWorkspaceChangedWhileHidden();
       // Coming back to the tab is the moment a stale bundle bites next; a
       // server upgraded while the phone slept should be offered, not hidden.
@@ -1466,8 +1425,7 @@ export class PiWebApp extends LitElement {
    * quarter-hour refresh (owner, 2026-12-02: after Try again nothing showed it was installing).
    */
   private followStartedUpdate(machineId: string): void {
-    if (selectedMachineId(this.state) !== machineId) return;
-    void this.piWebStatusController.refresh({ fresh: true }).catch(() => undefined);
+    this.piWebStatus.updateStarted(machineId);
   }
 
   /** The Updates page of a machine, by the id the plugin registry qualified it to, and only that machine's. */
@@ -1674,8 +1632,7 @@ export class PiWebApp extends LitElement {
     this.applyPreferredTheme(false);
     this.client.start();
     this.syncSessionUnreadMachines();
-    // Surface backed up: the pi-web runtime status readout (PI_WEB_STATUS_REFRESH_MS).
-    this.piWebStatusTimer = window.setInterval(() => { this.schedulePiWebStatusRefresh(); }, PI_WEB_STATUS_REFRESH_MS);
+    this.piWebStatus.start();
     document.addEventListener("visibilitychange", this.onDocumentVisibilityChange);
     window.addEventListener("pagehide", this.onPageHide);
     // Surface backed up: the version strip, for a server updated while the page stayed open (VERSION_RECHECK_MS).
@@ -1791,9 +1748,7 @@ export class PiWebApp extends LitElement {
     window.removeEventListener("drop", this.refuseStrayFileDrop);
     this.systemLightThemeMedia?.removeEventListener("change", this.onSystemLightThemeChange);
     this.keyboard.reset();
-    if (this.piWebStatusTimer !== undefined) window.clearInterval(this.piWebStatusTimer);
-    this.piWebStatusTimer = undefined;
-    this.clearScheduledPiWebStatusRefresh();
+    this.piWebStatus.stop();
     if (this.workspaceDeletionPollTimer !== undefined) window.clearInterval(this.workspaceDeletionPollTimer);
     this.workspaceDeletionPollTimer = undefined;
     if (this.reconnectingRecheck !== undefined) globalThis.clearTimeout(this.reconnectingRecheck);
@@ -1847,11 +1802,6 @@ export class PiWebApp extends LitElement {
         },
         renameMachine: (machine) => { this.renamingMachine = machine; },
         removeMachine: (machine) => { this.removeMachine(machine); },
-        openMachine: (machine) => { if (machine.baseUrl !== undefined) window.open(machine.baseUrl, "_blank", "noopener,noreferrer"); },
-        refreshMachine: (machine) => {
-          this.machineProbes.refresh(machine);
-          void Promise.all([this.machines.refreshMachineHealth(machine.id, true), this.machines.refreshMachineRuntime(machine.id)]);
-        },
       },
     };
   }
@@ -1916,7 +1866,7 @@ export class PiWebApp extends LitElement {
         if (pendingMachineId !== selectedMachineId(this.state)) this.clearPendingRemoteRouteRestore();
       },
       machineEntered: () => {
-        this.activeTerminalIds.clear();
+        this.activeTerminals.clear();
         this.sessionCleanupDialog = undefined;
         this.setState({ piWebStatus: undefined });
         this.schedulePiWebStatusRefresh();
@@ -1986,7 +1936,7 @@ export class PiWebApp extends LitElement {
    * loop, which reports its own finish.
    */
   private async loadProjectsAndRestoreRoute(): Promise<boolean> {
-    this.dropReloadMarker();
+    dropReloadMarker();
     const intent = this.navigation.latest();
     this.restoreSettingsRoute();
     const route = readRoute();
@@ -2063,18 +2013,8 @@ export class PiWebApp extends LitElement {
     ]);
   }
 
-  private schedulePiWebStatusRefresh(delayMs = PI_WEB_STATUS_DEFER_MS, options: { readonly fresh?: boolean } = {}): void {
-    this.clearScheduledPiWebStatusRefresh();
-    this.piWebStatusDeferredTimer = window.setTimeout(() => {
-      this.piWebStatusDeferredTimer = undefined;
-      void this.piWebStatusController.refresh(options);
-    }, delayMs);
-  }
-
-  private clearScheduledPiWebStatusRefresh(): void {
-    if (this.piWebStatusDeferredTimer === undefined) return;
-    window.clearTimeout(this.piWebStatusDeferredTimer);
-    this.piWebStatusDeferredTimer = undefined;
+  private schedulePiWebStatusRefresh(delayMs?: number, options?: { readonly fresh?: boolean }): void {
+    this.piWebStatus.schedule(delayMs, options);
   }
 
   /**
@@ -2217,20 +2157,10 @@ export class PiWebApp extends LitElement {
    * and the reader got the identical page back, so the strip stayed up and offered the reload
    * again - a loop with no way out of it (owner, 2026-11-23: "reload should pull it again").
    * A fresh query string is a new navigation for every cache in between; the route itself is
-   * untouched, and the page's start-up drops the marker (`dropReloadMarker`).
+   * untouched, and the page's start-up drops the marker (`dropReloadMarker`, reloadMarker.ts).
    */
   private hardReloadApp(): void {
-    const url = new URL(window.location.href);
-    url.searchParams.set("__reload", String(Date.now()));
-    window.location.replace(url.toString());
-  }
-
-  /** The reload's own marker is spent once the page is up, so a bookmark or a shared address does not carry it. */
-  private dropReloadMarker(): void {
-    const address = new URL(window.location.href);
-    if (!address.searchParams.has("__reload")) return;
-    address.searchParams.delete("__reload");
-    window.history.replaceState(window.history.state, "", address.toString());
+    window.location.replace(reloadAddress(window.location.href, Date.now()));
   }
 
   private async restoreRoute() {
@@ -2900,7 +2830,7 @@ export class PiWebApp extends LitElement {
     if (before === undefined && after === undefined) return;
     if (sameTarget && before?.id === after?.id && before?.projectId === after?.projectId && before?.path === after?.path) return;
     this.terminalAutoStartWorkspaceId = undefined;
-    this.activeTerminalIds.clear();
+    this.activeTerminals.clear();
     const selectedTerminalId = this.routeRestoreInProgress ? this.restoringRouteTerminalId : next.selectedWorkspace === undefined ? undefined : this.terminalSelection.latestTerminalId(this.terminalWorkspaceKey(next.selectedWorkspace));
     this.setState({ activeTerminalCount: 0, selectedTerminalId });
     if (!this.routeRestoreInProgress) {
@@ -2981,37 +2911,16 @@ export class PiWebApp extends LitElement {
   }
 
   private applyTerminalEvent(event: TerminalUiEvent): void {
-    const workspace = this.state.selectedWorkspace;
-    if (workspace === undefined) return;
-    const cwd = event.type === "terminal.closed" ? event.cwd : event.terminal.cwd;
-    if (cwd !== workspace.path) return;
-    if (event.type === "terminal.created" && !event.terminal.exited) this.activeTerminalIds.add(event.terminal.id);
-    else this.activeTerminalIds.delete(event.type === "terminal.closed" ? event.terminalId : event.terminal.id);
+    if (!this.activeTerminals.note(event)) return;
     if (event.type === "terminal.closed") {
       this.terminalSelection.forgetTerminal(event.terminalId);
       if (this.state.selectedTerminalId === event.terminalId) this.selectTerminal(undefined, { replace: true });
     }
-    this.setState({ activeTerminalCount: this.activeTerminalIds.size });
+    this.activeTerminals.publish();
   }
 
-  private async refreshActiveTerminals(workspace: Workspace): Promise<void> {
-    const machineId = selectedMachineId(this.state);
-    const visit = this.workspaceVisits.capture(workspace, "panel").bind();
-    try {
-      const terminals = await workspaceTerminalSessions(workspace, machineId, visit).list();
-      if (visit.aborted) return;
-      this.activeTerminalIds.clear();
-      for (const terminal of terminals) {
-        if (!terminal.exited) this.activeTerminalIds.add(terminal.id);
-      }
-      this.setState({ activeTerminalCount: this.activeTerminalIds.size });
-    } catch (error) {
-      // A late background failure must not paint its machine's complaint
-      // onto the machine the reader has since switched to - the same rule
-      // the health, runtime and project refreshes already run.
-      if (visit.aborted) return;
-      this.setState(errorNoticePatch(error));
-    }
+  private refreshActiveTerminals(workspace: Workspace): Promise<void> {
+    return this.activeTerminals.refresh(workspace);
   }
 
   /** A session that came on screen goes to the front of this browser's recent opens. */
@@ -5634,13 +5543,7 @@ export class PiWebApp extends LitElement {
   }
 
   private runAction(action: AppAction): void {
-    void Promise.resolve()
-      .then(() => action.run())
-      .catch((error: unknown) => {
-        const message = describeError(error);
-        console.warn(`Action failed: ${action.id}`, error);
-        this.setState(noticePatch(noticeForReader(`Action failed: ${message}`)));
-      });
+    void runPluginAction(action, (words) => { this.setState(noticePatch(noticeForReader(words))); });
   }
 
   /**
@@ -6708,12 +6611,6 @@ export class PiWebApp extends LitElement {
   static override styles = [interactiveSurfaceStyles, sessionStateBadgeStyles, appStyles];
 }
 
-
-const PLUGIN_DIALOG_CLASS: Record<NonNullable<PluginDialog["presentation"]>, string> = {
-  overlay: "plugin-dialog",
-  fullscreen: "plugin-dialog plugin-dialog-fullscreen",
-  alert: "plugin-dialog plugin-dialog-alert",
-};
 
 function machineUnreadInputsChanged(previous: AppState, next: AppState): boolean {
   return previous.machines !== next.machines;

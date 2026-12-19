@@ -311,6 +311,41 @@ export class ClientRuntime {
     this.sessions.checkSocketLiveness();
   }
 
+  /**
+   * The OS says the network is back. Retry immediately rather than waiting out a backoff window
+   * measured against a network that no longer exists, and let the liveness check retire any
+   * socket that only looks alive. An owner with a plugin host wakes it beside this
+   * (`PluginHost.wake`).
+   */
+  online(): void {
+    this.projects.wake();
+    this.workspaces.wake();
+    this.machines.wake();
+    this.machineProbes.wake();
+    this.sessionBoards.wake();
+    this.realtime.reconnectNow();
+    this.sessions.reconnectSocketNow();
+    if (this.ports.visible?.() !== false) this.checkLiveness();
+    void this.sessions.recheckTranscript();
+  }
+
+  /**
+   * The page is in view again: its sockets reconnect now, what this browser still has to send is
+   * sent, the transcript on screen is checked, and listings that gave up while hidden are read.
+   * What the owner keeps beside the client (its plugin host, the PI WEB status, a folder that
+   * changed meanwhile) the owner reads again itself.
+   */
+  shown(): void {
+    this.realtime.reconnectNow();
+    this.sessions.reconnectSocketNow();
+    this.sessions.kickOutbox();
+    void this.sessions.recheckTranscript();
+    this.projects.wake();
+    this.workspaces.wake();
+    this.machines.wake();
+    this.sessionBoards.wake();
+  }
+
   /** Ends the client for good; a new mount needs a new one. Plugins are disposed by their host before this. */
   dispose(): void {
     this.stopLivenessChecks?.();
