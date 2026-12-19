@@ -3,12 +3,14 @@ import { machineScopedPluginId } from "../../../shared/machinePluginIds";
 import { canonicalJson } from "../../../shared/unknownValues";
 import type { FleetOpenResult } from "../../../shared/pluginApiTypes";
 import { configApi, fleetApi, type Machine } from "../api";
+import type { AppState } from "../appState";
 import { request } from "../api/http";
 import { selectedMachineId } from "../controllers/types";
 import { LOCAL_MACHINE_ID } from "../machineKeys";
 import { describeError } from "../notice";
 import { storedDeviceId } from "../operationLog";
 import type { ClientPorts, ClientRuntime } from "../runtime/clientRuntime";
+import { sessionWorkSettled } from "../sessionWorkSettled";
 import { DialogQueue } from "./dialogQueue";
 import { loadExternalPlugins, type ExternalPluginLoadResult } from "./external";
 import { PluginFleetHost, type FleetMachineManagement } from "./pluginFleetHost";
@@ -16,6 +18,7 @@ import { createPluginHostUi, type PluginDialogHost } from "./pluginHostUi";
 import { createPluginLoadRetry } from "./pluginLoadRetry";
 import { PluginRegistry } from "./registry";
 import { runAskedBy, runStartTranscript } from "./runAskedBy";
+import { sessionSelectionFacts } from "./sessionSelectionFacts";
 import type { PiWebPlugin, PluginSettings, QualifiedContributionId } from "./types";
 
 /**
@@ -67,6 +70,8 @@ export class PluginHost {
   /** The plugins each machine's manifest loaded into this page, so a toggle can dispose exactly those and never a core one. */
   private readonly externalPluginIds = new Map<string, Set<string>>();
   private readonly pluginFollows = new Map<string, Promise<void>>();
+  /** What `connection-changed` last told plugins, for which machine; undefined until the first open. */
+  private announcedConnection: { readonly machineId: string; readonly connected: boolean } | undefined;
 
   constructor(private readonly client: ClientRuntime, private readonly ports: PluginHostPorts = {}) {
     this.management = ports.management ?? {};
@@ -110,6 +115,38 @@ export class PluginHost {
     this.registry.dispose();
     this.fleet.dispose();
     this.pluginRetry.dispose();
+  }
+
+  /** The reader's selection changed: plugins hear the documented `session-left` and `session-selected`. */
+  selectionChanged(previous: Pick<AppState, "selectedMachine" | "selectedSession">, next: Pick<AppState, "selectedMachine" | "selectedSession">): void {
+    const facts = sessionSelectionFacts({ machineId: selectedMachineId(previous), session: previous.selectedSession }, { machineId: selectedMachineId(next), session: next.selectedSession });
+    for (const fact of facts) this.registry.emit(fact);
+  }
+
+  /**
+   * The work on screen settled (`sessionWorkSettled`): plugins hear `session-activity-settled` for the
+   * session on screen now. After a move from a working session to an idle one that is the idle one,
+   * whose own turn never ran: what a page shows may have changed either way.
+   */
+  workSettled(): void {
+    const sessionId = this.client.state.selectedSession?.id;
+    if (typeof sessionId === "string" && sessionId !== "") this.registry.emit({ kind: "session-activity-settled", sessionId, machineId: selectedMachineId(this.client.state) });
+  }
+
+  /**
+   * The documented `connection-changed` fact: the selected machine's announcements socket opened or
+   * went away, for that machine. Nothing is said before it first opens, which is not a drop. The
+   * owner calls this from its watch of the socket's phase (`client.realtime.watchPhase`). That watch
+   * holds one listener and a later call replaces it, so an owner that also draws on a phase change
+   * does both in the one callback.
+   */
+  connectionChanged(): void {
+    const machineId = selectedMachineId(this.client.state);
+    const connected = this.client.realtime.phaseFor(machineId).kind === "open";
+    const announced = this.announcedConnection;
+    if (announced === undefined ? !connected : announced.machineId === machineId && announced.connected === connected) return;
+    this.announcedConnection = { machineId, connected };
+    this.registry.emit({ kind: "connection-changed", machineId, connected });
   }
 
   /** Show a page the way this frontend shows pages; nothing where it shows none. */
@@ -301,10 +338,15 @@ export class PluginHost {
 /**
  * The client's announcements the plugins hear, for the `ClientPorts` of the client a host serves.
  * The host is built after its client, so it is read when an announcement arrives; one that
- * arrives before there is a host has no plugin to hear it.
+ * arrives before there is a host has no plugin to hear it. Spread these first: an owner that
+ * follows a selection or an activity change itself answers that port after the spread, which
+ * replaces the answer here, and tells the host from its own (`selectionChanged`, `workSettled`).
+ * Answering both would tell every fact twice.
  */
-export function pluginClientPorts(host: () => PluginHost | undefined): Pick<ClientPorts, "streamFrame" | "machineFrame" | "runStarted" | "runEnded" | "fleetMachinesChanged"> {
+export function pluginClientPorts(host: () => PluginHost | undefined): Pick<ClientPorts, "streamFrame" | "machineFrame" | "runStarted" | "runEnded" | "fleetMachinesChanged" | "selectionChanged" | "activityChanged"> {
   return {
+    selectionChanged: (previous, next) => { host()?.selectionChanged(previous, next); },
+    activityChanged: (previous, next) => { if (sessionWorkSettled(previous, next)) host()?.workSettled(); },
     streamFrame: (machineId, event) => { host()?.fleet.streamFrame(machineId, event); },
     machineFrame: (machineId, event) => { host()?.fleet.machineFrame(machineId, event); },
     runStarted: (machineId, sessionId) => { host()?.fleet.runStarted(machineId, sessionId); },

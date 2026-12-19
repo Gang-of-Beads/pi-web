@@ -25,7 +25,7 @@ import { customElement, query, state } from "lit/decorators.js";
 import { chatIdentity, ClientRuntime, selectedChatIdentity, shouldRefreshMachineActivity, type ClientPorts } from "../runtime/clientRuntime";
 import { api, configApi, effectiveWorkspaceUploadFolder, fleetApi, piPackagesApi, piWebApi, projectsApi, sessionsApi, trustApi, workspacesApi, type CommandOption, type Machine, type PiPackageScope, type PiWebConfigValues, type PiWebShortcutConfig, type Project, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupRequest, type SessionInfo, type SessionModel,
   type PromptAttachment, type QueuedSessionMessage, type SessionTreeForkResult, type SessionTreeNavigateResult, type SessionTreeSummaryChoice, type TerminalCommandRun, type TerminalUiEvent, type Workspace } from "../api";
-import type { ExtensionUiStanding, MachineConnection, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PiWebStatusResponse, PluginSurfacePresence } from "../../../shared/apiTypes";
+import type { MachineConnection, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PiWebStatusResponse } from "../../../shared/apiTypes";
 import type { PiWebUpdateState } from "../../../shared/pluginApiTypes";
 import type { AppAction } from "../actions";
 import { composerCwd, type AppState, type ProjectsLoadState } from "../appState";
@@ -72,7 +72,6 @@ import { refreshOnReturn, workspaceChangeVerdict, type WorkspaceScope } from "..
 import type { PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceHost, WorkspaceLabelItem, PluginDialog, PluginDialogHandle, NavSectionContext } from "../plugins/types";
 import { CORE_MATERIAL_LIGHT_THEME_ID, isNativeThemeId, applyNativeMaterialLightTheme, CORE_MATERIAL_DARK_THEME_ID, DEFAULT_THEME_PREFERENCE, NATIVE_THEME_CHOICES, applyNativeMaterialDarkTheme, applyPiWebTheme, findThemePairForTheme, readStoredThemePreference, resolveThemePreference, resolvedThemePreferenceId, selectableThemeContributions, serializedThemePreference, writeStoredThemePreference, type ThemePreference, type ThemePreferenceResolution } from "../theme";
 import { corePlugin } from "../plugins/core";
-import { sessionSelectionFacts } from "../plugins/sessionSelectionFacts";
 import { pageHost, type PageHostPorts } from "../plugins/pageHost";
 import { ActionContexts, type ActionPorts } from "../plugins/actionContexts";
 import { GlobalPageContexts, type GlobalPagePorts } from "../plugins/globalPageContexts";
@@ -452,8 +451,7 @@ import { renamedSessionId } from "../composerScope";
 import { fleetReportFromHere, runFleetFromHere, type FleetFanOutApi } from "../fleetFanOut";
 import { FLEET_STATUS_READING, type FleetStatusRead } from "../fleetMachineOffer";
 import { rowedClientMessageIds } from "../messageDelivery";
-import { frontedPageShown } from "../frontedPage";
-import { extensionWidgetPanels } from "./ExtensionWidgetPage";
+import { OfferedPages, openSessionStanding } from "../plugins/offeredPages";
 
 /**
  * A visual viewport scale above this is a pinch zoom rather than rounding. `connectedCallback` reads it, and an element already
@@ -630,8 +628,6 @@ export class PiWebApp extends LitElement {
   private workspaceUploadFolderFallback = effectiveWorkspaceUploadFolder(undefined);
   private readonly keyboard = new KeyboardShortcutDispatcher();
   private readonly realtime = this.client.realtime;
-  /** What `connection-changed` last told plugins, for which machine; undefined until the first open. */
-  private announcedConnection: { readonly machineId: string; readonly connected: boolean } | undefined;
   private readonly activeTerminalIds = new Set<string>();
   private readonly machineNavigation = new SessionStorageMachineNavigationMemory();
   private readonly terminalSelection = new SessionStorageTerminalSelectionMemory();
@@ -696,6 +692,8 @@ export class PiWebApp extends LitElement {
   private readonly workspacePages = new WorkspacePageContexts(this.client, this.pluginHost, this.pluginSessions, this.workspacePagePorts());
   /** What a global page is handed (plugins/globalPageContexts.ts). */
   private readonly globalPages = new GlobalPageContexts(this.client, this.pluginHost, this.globalPagePorts());
+  /** The pages plugins offer where the reader is (plugins/offeredPages.ts). */
+  private readonly offeredPages = new OfferedPages(this.client, this.pluginHost, this.workspacePages, this.globalPages);
   /** What an action is handed (plugins/actionContexts.ts). */
   private readonly actionContexts = new ActionContexts(this.client, this.pluginHost, this.workspacePages, this.actionPorts());
   /** What plugins add to the Navigate lists and the session search's sections (r145, r150). */
@@ -1266,7 +1264,7 @@ export class PiWebApp extends LitElement {
       selectedProject: state.selectedProject,
       selectedWorkspace: state.selectedWorkspace,
       selectedSession: state.selectedSession,
-      extensionTitle: this.openSessionStanding(state)?.title,
+      extensionTitle: openSessionStanding(state)?.title,
     });
     if (document.title !== title) document.title = title;
   }
@@ -1643,7 +1641,7 @@ export class PiWebApp extends LitElement {
     ackWatch.watch(() => { this.requestUpdate(); });
     this.realtime.watchPhase(() => {
       this.requestUpdate();
-      this.announceConnection();
+      this.pluginHost.connectionChanged();
     });
     this.unreadConnected = true;
     // The navigation page is mounted, not opened: the desktop rail always is,
@@ -1769,7 +1767,6 @@ export class PiWebApp extends LitElement {
     observeTransportRecovery(undefined);
     ackWatch.watch(undefined);
     this.realtime.watchPhase(undefined);
-    this.announcedConnection = undefined;
     this.pluginHost.dispose();
     if (this.transientErrorTimer !== undefined) window.clearTimeout(this.transientErrorTimer);
     if (this.bannerHoldTimer !== undefined) window.clearTimeout(this.bannerHoldTimer);
@@ -1899,7 +1896,7 @@ export class PiWebApp extends LitElement {
         this.readyChatIdentity = undefined;
       },
       selectionChanged: (previous, next) => {
-        this.announceSessionSelection(previous, next);
+        this.pluginHost.selectionChanged(previous, next);
         this.noteOpenedSession(previous, next);
       },
       activityChanged: (previous, next) => {
@@ -2965,19 +2962,6 @@ export class PiWebApp extends LitElement {
     }, delayMs));
   }
 
-  /**
-   * The documented `connection-changed` fact: the selected machine's announcements socket opened or
-   * went away, for that machine. Nothing is said before it first opens, which is not a drop.
-   */
-  private announceConnection(): void {
-    const machineId = selectedMachineId(this.state);
-    const connected = this.realtime.phaseFor(machineId).kind === "open";
-    const announced = this.announcedConnection;
-    if (announced === undefined ? !connected : announced.machineId === machineId && announced.connected === connected) return;
-    this.announcedConnection = { machineId, connected };
-    this.plugins.emit({ kind: "connection-changed", machineId, connected });
-  }
-
   private refreshWorkspaceChangedWhileHidden(): void {
     const deferred = this.workspaceChangedWhileHidden;
     this.workspaceChangedWhileHidden = undefined;
@@ -3038,20 +3022,12 @@ export class PiWebApp extends LitElement {
     this.recentOpens = noteRecentOpen(selectedMachineId(next), sessionId, Date.now());
   }
 
-  private announceSessionSelection(previous: AppState, next: AppState): void {
-    const facts = sessionSelectionFacts({ machineId: selectedMachineId(previous), session: previous.selectedSession }, { machineId: selectedMachineId(next), session: next.selectedSession });
-    for (const fact of facts) this.plugins.emit(fact);
-  }
-
   private handleActivityTransition(previous: AppState, next: AppState) {
     if (sessionWorkSettled(previous, next)) {
       this.refreshSelectedWorkspaceTool(this.state.workspaceTool);
       /** A reload that waited for the turn may go now. */
       this.reloadWhenIdle();
-      const sessionId = this.state.selectedSession?.id;
-      if (typeof sessionId === "string" && sessionId !== "") {
-        this.plugins.emit({ kind: "session-activity-settled", sessionId, machineId: selectedMachineId(this.state) });
-      }
+      this.pluginHost.workSettled();
     }
   }
 
@@ -4783,14 +4759,12 @@ export class PiWebApp extends LitElement {
 
   /** The machine on screen's global pages, visible or not: the panel renders a chosen one either way. */
   private activeGlobalPanels(): QualifiedGlobalPanelContribution[] {
-    return this.plugins.getActiveGlobalPanels(selectedMachineId(this.state));
+    return this.offeredPages.activeGlobal();
   }
 
   /** The global pages Go to offers on the machine on screen (docs/design/go-to-scopes.md). */
   private visibleGlobalPanels(): QualifiedGlobalPanelContribution[] {
-    const context = this.globalPages.page();
-    const surfaces = this.openSessionSurfaces();
-    return this.activeGlobalPanels().filter((panel) => (panel.visible?.(context) ?? true) && frontedPageShown(panel.fronts, surfaces));
+    return this.offeredPages.global();
   }
 
   /** Whether `id` is a global page of the machine on screen; another machine's page id is not. */
@@ -4880,12 +4854,7 @@ export class PiWebApp extends LitElement {
   }
 
   private visibleWorkspacePanels(): QualifiedWorkspacePanelContribution[] {
-    const context = this.workspacePages.page();
-    if (context === undefined) return [];
-    const surfaces = this.openSessionSurfaces();
-    const declared = this.plugins.getWorkspacePanels().filter((panel) => (panel.visible?.(context) ?? true) && frontedPageShown(panel.fronts, surfaces));
-    const fronted = new Set([...declared, ...this.visibleGlobalPanels()].flatMap((panel) => (panel.fronts === undefined ? [] : [panel.fronts])));
-    return [...declared, ...extensionWidgetPanels(this.openSessionStanding(this.state)?.widgets, fronted)];
+    return this.offeredPages.workspace();
   }
 
   /**
@@ -5087,23 +5056,6 @@ export class PiWebApp extends LitElement {
       .onAddProject=${() => { close(); this.openProjectDialog({ startSessionAfter: true }); }}
       .onClose=${() => { this.newSessionSheetOpen = false; }}
     ></new-session-project-sheet>`;
-  }
-
-  /** Text-safe badge for a page line; rich badges stay in list rows. */
-  private pageBadge(panel: QualifiedWorkspacePanelContribution | QualifiedGlobalPanelContribution): string | number | undefined {
-    const badge: unknown = this.isGlobalPage(panel.id) ? this.globalPageBadge(panel.id) : this.projectPageBadge(panel.id);
-    if (typeof badge === "number") return badge;
-    return typeof badge === "string" ? badge : undefined;
-  }
-
-  private globalPageBadge(id: QualifiedContributionId): unknown {
-    return this.plugins.getGlobalPanels().find((panel) => panel.id === id)?.badge?.(this.globalPages.page());
-  }
-
-  private projectPageBadge(id: QualifiedContributionId): unknown {
-    const badge = this.plugins.getWorkspacePanels().find((panel) => panel.id === id)?.badge;
-    const context = badge === undefined ? undefined : this.workspacePages.page();
-    return badge === undefined || context === undefined ? undefined : badge(context);
   }
 
   private workspaceLabelItems(workspace: Workspace): WorkspaceLabelItem[] {
@@ -6252,23 +6204,6 @@ export class PiWebApp extends LitElement {
     return prompts;
   }
 
-  /** What the session on screen reports about declared surfaces; undefined is unknown. */
-  private openSessionSurfaces(): PluginSurfacePresence | undefined {
-    const session = this.state.selectedSession;
-    if (session === undefined || this.state.status?.sessionId !== session.id) return undefined;
-    return this.state.status.pluginSurfaces;
-  }
-
-  /**
-   * What the open session's extensions left standing, only while the status in hand is that
-   * session's: a value read for one session never draws under another.
-   */
-  private openSessionStanding(state: AppState): ExtensionUiStanding | undefined {
-    const session = state.selectedSession;
-    if (session === undefined || state.status?.sessionId !== session.id) return undefined;
-    return state.status.extensionUi;
-  }
-
   private renderStatusBar(state: AppState) {
     return html`
       <status-bar
@@ -6568,7 +6503,7 @@ export class PiWebApp extends LitElement {
   /** The pages a scope offers, as Go to's lines (scopePages). */
   private shellToolTabs(scope: GoToScope): ShellToolTab[] {
     return scopePages(scope, this.visibleWorkspacePanels(), this.visibleGlobalPanels()).map((panel) => {
-      const badge = this.pageBadge(panel);
+      const badge = this.offeredPages.badge(panel.id);
       const usableBadge = badge === "" ? undefined : badge;
       return {
         id: panel.id,

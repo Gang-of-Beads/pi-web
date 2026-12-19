@@ -40,12 +40,13 @@ import { sessionActivityCategory, type SessionActivityCategory } from "../../../
 import { openingMarkStyles, renderOpeningSpinner } from "./openingMark";
 import { isSessionActive } from "../../../shared/activity";
 import type { ChatLine, ChatPart, MessageDelivery, ToolExecutionPart } from "./shared";
-import { attachmentZoomStyles, pageScrollerStyles, toolExecutionDisplayStatus, visibleViewportDialogBox } from "./shared";
+import { attachmentZoomStyles, pageScrollerStyles, visibleViewportDialogBox } from "./shared";
 import { fixedContainingBox } from "../fixedContainingBox";
 import type { PluginPanelSession } from "../../../shared/pluginApiTypes";
-import type { FollowingCustomRow, QualifiedActivityNoteContribution, QualifiedMessageActionContribution, QualifiedMessageRendererContribution, QualifiedCodeFenceRendererContribution, QualifiedToolRendererContribution } from "../plugins/types";
+import type { QualifiedActivityNoteContribution, QualifiedMessageActionContribution, QualifiedMessageRendererContribution, QualifiedCodeFenceRendererContribution, QualifiedToolRendererContribution } from "../plugins/types";
 import { messageActionRole, renderPluginMessageActions } from "./pluginMessageActions";
 import { askPlugin, askPluginOr } from "../plugins/pluginContainment";
+import { followingIndex, messageRendererView, toolRendererView, type FollowingIndex } from "../plugins/rendererViews";
 import "./ExtensionDialogCard";
 import type { ExtensionDialogAnswerCallback, ExtensionDialogCancelCallback, ExtensionDialogKeyCallback, ExtensionDialogLineCallback, ExtensionDialogWidthCallback } from "./ExtensionDialogCard";
 import { deliveryTaken, sessionWorking, takeBackTarget } from "../messageDelivery";
@@ -2208,54 +2209,21 @@ export class ChatView extends LitElement {
     return { session: { id: this.sessionId, cwd: this.sessionCwd }, machineId: this.machineId };
   }
 
-  private followingIndex: {
-    messages: ChatLine[];
-    queued: readonly unknown[] | undefined;
-    rowOfPart: Map<ChatPart, number>;
-    userTexts: { row: number; text: string }[];
-    customRows: { row: number; custom: FollowingCustomRow }[];
-  } | undefined;
+  private followingMemo: { messages: ChatLine[]; queued: readonly unknown[] | undefined; index: FollowingIndex } | undefined;
 
   /**
-   * The texts of the user messages after the one carrying this part, in the settled transcript
-   * as loaded, oldest first. The row is found by the part itself: grouping and the one-row
-   * register hand the renderer copies of the line, never the object in `messages`. The index is
-   * built once per transcript: every custom card asks on every render, and rebuilding the
-   * register for each of them cost a sort per card while a reply streamed.
+   * What follows each custom row in the settled transcript as loaded (plugins/rendererViews.ts).
+   * A row is found by the part itself: grouping and the one-row register hand the renderer
+   * copies of the line, never the object in `messages`. The index is built once per transcript:
+   * every custom card asks on every render, and rebuilding the register for each of them cost a
+   * sort per card while a reply streamed.
    */
-  private followingUserTexts(part: ChatPart): readonly string[] {
-    const index = this.followingIndexNow();
-    const at = index.rowOfPart.get(part);
-    if (at === undefined) return [];
-    return index.userTexts.filter((entry) => entry.row > at).map((entry) => entry.text);
-  }
-
-  /** The custom rows after the one carrying this part, from the same index as `followingUserTexts`. */
-  private followingRows(part: ChatPart): readonly FollowingCustomRow[] {
-    const index = this.followingIndexNow();
-    const at = index.rowOfPart.get(part);
-    if (at === undefined) return [];
-    return index.customRows.filter((entry) => entry.row > at).map((entry) => entry.custom);
-  }
-
-  private followingIndexNow(): NonNullable<ChatView["followingIndex"]> {
-    const known = this.followingIndex;
+  private following(): FollowingIndex {
+    const known = this.followingMemo;
     const queued = this.status?.queuedMessages;
-    if (known?.messages === this.messages && sameQueue(known.queued, queued)) return known;
-    const rows = this.transcriptMessages();
-    const rowOfPart = new Map<ChatPart, number>();
-    const userTexts: { row: number; text: string }[] = [];
-    const customRows: { row: number; custom: FollowingCustomRow }[] = [];
-    rows.forEach((line, row) => {
-      for (const part of line.parts) {
-        if (part.type !== "custom") continue;
-        rowOfPart.set(part, row);
-        customRows.push({ row, custom: { tag: part.tag, kind: part.kind, payload: part.payload } });
-      }
-      if (line.role === "user") userTexts.push({ row, text: line.parts.map((part) => (part.type === "text" ? part.text : "")).join("") });
-    });
-    this.followingIndex = { messages: this.messages, queued, rowOfPart, userTexts, customRows };
-    return this.followingIndex;
+    if (known?.messages === this.messages && sameQueue(known.queued, queued)) return known.index;
+    this.followingMemo = { messages: this.messages, queued, index: followingIndex(this.transcriptMessages()) };
+    return this.followingMemo.index;
   }
 
   /**
@@ -2295,14 +2263,7 @@ export class ChatView extends LitElement {
     const renderer = this.findToolRenderer?.(part.toolName);
     if (renderer === undefined) return card;
     const session = this.rendererSessionFor(renderer);
-    const drawn = askPlugin(renderer, "render", "the host's card draws the row", () => renderer.render({
-      toolName: part.toolName,
-      status: toolExecutionDisplayStatus(part.status, streaming),
-      args: part.args,
-      details: part.details,
-      resultText: part.resultText,
-      ...(session === undefined ? {} : { session }),
-    }));
+    const drawn = askPlugin(renderer, "render", "the host's card draws the row", () => renderer.render(toolRendererView(part, { streaming, session })));
     return drawn === undefined ? card : html`<div class="part tool-claimed">${drawn}</div>`;
   }
 
@@ -2311,30 +2272,18 @@ export class ChatView extends LitElement {
     return this.rendererSession?.(renderer.sourcePluginId ?? renderer.pluginId, renderer);
   }
 
-  private sessionField(renderer: { readonly pluginId: string; readonly sourcePluginId?: string | undefined }): { session?: PluginPanelSession } {
-    const session = this.rendererSessionFor(renderer);
-    return session === undefined ? {} : { session };
-  }
-
   private renderCustomBody(renderer: QualifiedMessageRendererContribution, part: Extract<ChatPart, { type: "custom" }>) {
     const readable = part.drawn !== undefined && part.drawn.length > 0 ? html`<pre>${part.drawn.join("\n")}</pre>`
       : part.text === undefined ? null : html`<formatted-text .text=${part.text}></formatted-text>`;
     const failed = () => html`<strong>This message could not be rendered</strong><small>${renderer.pluginId} failed while drawing "${part.tag}".</small>${readable}`;
-    return askPluginOr(renderer, "render", "the row says it could not be rendered", () => renderer.render({
+    return askPluginOr(renderer, "render", "the row says it could not be rendered", () => renderer.render(messageRendererView(part, {
       sessionId: this.sessionId,
-      messageId: "",
-      tag: part.tag,
-      payload: part.payload,
       streaming: this.status?.isStreaming === true,
-      createdAt: undefined,
+      following: this.following(),
+      session: this.rendererSessionFor(renderer),
       insertIntoComposer: this.onInsertIntoComposer,
       sendMessage: this.onSendMessage,
-      followingUserTexts: this.followingUserTexts(part),
-      followingRows: this.followingRows(part),
-      kind: part.kind,
-      ...(part.drawn === undefined ? {} : { drawn: part.drawn }),
-      ...this.sessionField(renderer),
-    }), failed);
+    })), failed);
   }
 
   private renderMessage(message: ChatLine, index: number, key: string) {
