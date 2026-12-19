@@ -23,11 +23,10 @@ import { dismissKeyboardIfRaised, letGoOfTouchSelection, touchPrimaryPointer } f
 import { conversationPresence, leavesConversation, type ConversationPresence } from "../conversationPresence";
 import { customElement, query, state } from "lit/decorators.js";
 import { chatIdentity, ClientRuntime, selectedChatIdentity, shouldRefreshMachineActivity, type ClientPorts } from "../runtime/clientRuntime";
-import { api, configApi, effectiveWorkspaceUploadFolder, fleetApi, piPackagesApi, piWebApi, projectsApi, sessionsApi, terminalsApi, trustApi, workspacesApi, workspaceEffectiveUploadFolder, type CommandOption, type Machine, type PiPackageScope, type PiWebConfigValues, type PiWebShortcutConfig, type Project, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupRequest, type SessionInfo, type SessionModel,
+import { api, configApi, effectiveWorkspaceUploadFolder, fleetApi, piPackagesApi, piWebApi, projectsApi, sessionsApi, trustApi, workspacesApi, type CommandOption, type Machine, type PiPackageScope, type PiWebConfigValues, type PiWebShortcutConfig, type Project, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupRequest, type SessionInfo, type SessionModel,
   type PromptAttachment, type QueuedSessionMessage, type SessionTreeForkResult, type SessionTreeNavigateResult, type SessionTreeSummaryChoice, type TerminalCommandRun, type TerminalUiEvent, type Workspace } from "../api";
 import type { ExtensionUiStanding, MachineConnection, MachineRuntime, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PiWebStatusResponse, PluginSurfacePresence } from "../../../shared/apiTypes";
-import type { PiWebUpdateState, PluginPanelComposer, PluginPanelSession } from "../../../shared/pluginApiTypes";
-import { createPanelComposer } from "../panelComposer";
+import type { PiWebUpdateState } from "../../../shared/pluginApiTypes";
 import type { AppAction } from "../actions";
 import { composerCwd, type AppState, type ProjectsLoadState } from "../appState";
 import { renderArchivedStrip } from "./archivedStrip";
@@ -70,19 +69,22 @@ import { projectFolderFlag } from "../projectFolder";
 import { projectTrustActions } from "../projectTrustActions";
 import { workspaceViewTransition } from "../workspaceViewTransition";
 import { refreshOnReturn, workspaceChangeVerdict, type WorkspaceScope } from "../workspaceChange";
-import type { PluginMachine, PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, GlobalPanelContext, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceFiles, WorkspaceHost, WorkspaceTask, WorkspaceLabelContext, WorkspaceLabelItem, WorkspacePanelContext, WorkspacePluginBinding, PluginDialog, PluginDialogHandle, NavSectionContext } from "../plugins/types";
+import type { PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, GlobalPanelContext, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceHost, WorkspaceLabelItem, PluginDialog, PluginDialogHandle, NavSectionContext } from "../plugins/types";
 import { CORE_MATERIAL_LIGHT_THEME_ID, isNativeThemeId, applyNativeMaterialLightTheme, CORE_MATERIAL_DARK_THEME_ID, DEFAULT_THEME_PREFERENCE, NATIVE_THEME_CHOICES, applyNativeMaterialDarkTheme, applyPiWebTheme, findThemePairForTheme, readStoredThemePreference, resolveThemePreference, resolvedThemePreferenceId, selectableThemeContributions, serializedThemePreference, writeStoredThemePreference, type ThemePreference, type ThemePreferenceResolution } from "../theme";
 import { corePlugin } from "../plugins/core";
 import { sessionSelectionFacts } from "../plugins/sessionSelectionFacts";
 import { projectFolderAccess } from "../plugins/projectFolderAccess";
+import { pageHost, type PageHostPorts } from "../plugins/pageHost";
+import { GLOBAL_TERMINAL_SLOT, WORKSPACE_FILES_SLOT, WORKSPACE_TERMINAL_SLOT } from "../plugins/pageSlots";
 import { PluginHost, pluginClientPorts, type PluginHostPorts } from "../plugins/pluginHost";
-import { installGlobalPanelScope, installPluginRuntimeScope, installWorkspaceLabelScope, installWorkspacePanelScope, type ShownPage } from "../plugins/registry";
-import { sessionLocationVerdict } from "../sessionLocationVerdict";
+import { pluginMachineOf } from "../plugins/pluginMachine";
+import { PluginSessions } from "../plugins/pluginSessions";
+import { WorkspacePageContexts, type WorkspacePagePorts } from "../plugins/workspacePageContexts";
+import { machineCommandRuns } from "../runtime/machineCommandRuns";
+import { installGlobalPanelScope, installPluginRuntimeScope, type ShownPage } from "../plugins/registry";
 import { ListEntryPort } from "../plugins/listEntries";
 import type { FleetOpenResult } from "../../../shared/pluginApiTypes";
-import { createPluginWorkspaceBackend } from "../runtime/workspaceBackend";
-import { createWorkspaceFiles as createPluginWorkspaceFiles } from "../runtime/workspaceFiles";
-import { machineTarget } from "../runtime/workspaceVisits";
+import { machineTarget, workspaceTargetKey } from "../runtime/workspaceVisits";
 import { queryNamespace, readNamespacedString, setNamespacedQueryKey } from "../namespacedQueryArgs";
 import { AppShellController } from "../appShell/appShellController";
 import { appRowPlace, type AppRowPlace } from "../appShell/appRowPlace";
@@ -109,7 +111,6 @@ import type { SettingsDialog } from "./SettingsDialog";
 import "./MachineAccessApproval";
 import { applyActiveShortcutPreferences } from "../shortcutPreferences";
 import { extensionShortcutActions } from "../extensionShortcutActions";
-import { createTerminalCommandRunsRuntime } from "../runtime/terminalRuntime";
 import { canDeleteWorkspace, isWorkspaceDeletionPending, isWorkspaceDeletionRunPending, latestWorkspaceDeletionRuns, pendingWorkspaceDeletionIds, targetWorkspaceIdForRun, workspaceDeletionRunFilter, workspaceRemovalConfirmation } from "../workspaceDeletion";
 import "./SessionCleanupDialog";
 import "./ChatView";
@@ -432,15 +433,11 @@ const RENAME_FOLLOW_LONGEST_MS = 60 * 60_000;
 function unansweredRename(error: unknown): boolean {
   return error instanceof RequestTimeoutError || (error instanceof HttpError && (error.status === 502 || error.status === 504));
 }
-/** The slots the Terminal pages answer to (route aliases); core never names the plugin. */
-const GLOBAL_TERMINAL_SLOT = "core:global.terminal";
-const WORKSPACE_TERMINAL_SLOT = "core:workspace.terminal";
 const GLOBAL_SHORTCUT_LISTENER_OPTIONS = { capture: true } as const;
 const THEME_AUTO_ON_VALUE = "auto:on";
 const THEME_AUTO_OFF_VALUE = "auto:off";
 const THEME_OPTION_PREFIX = "theme:";
 
-const WORKSPACE_FILES_SLOT: QualifiedContributionId = "core:workspace.files";
 const FILES_ROUTE_NAMESPACE = queryNamespace(WORKSPACE_FILES_SLOT);
 const TERMINAL_ROUTE_NAMESPACE = queryNamespace("core:workspace.terminal");
 const WORKSPACE_ROUTE_NAMESPACE = queryNamespace("core:workspace");
@@ -693,6 +690,10 @@ export class PiWebApp extends LitElement {
   /** The plugins of this page: their registry, what they read of the fleet, and their loading (plugins/pluginHost.ts). */
   private readonly pluginHost = new PluginHost(this.client, this.pluginHostPorts());
   private readonly plugins = this.pluginHost.registry;
+  /** The session on screen as plugins are handed it (plugins/pluginSessions.ts). */
+  private readonly pluginSessions = new PluginSessions(this.client, this.plugins, { mountedComposer: () => this.promptEditor });
+  /** What a workspace's pages, labels and tasks are handed (plugins/workspacePageContexts.ts). */
+  private readonly workspacePages = new WorkspacePageContexts(this.client, this.pluginHost, this.pluginSessions, this.workspacePagePorts());
   /** What plugins add to the Navigate lists and the session search's sections (r145, r150). */
   private readonly listEntries = new ListEntryPort({
     registry: this.plugins,
@@ -2667,20 +2668,9 @@ export class PiWebApp extends LitElement {
     this.openWorkspaceTool(WORKSPACE_TERMINAL_SLOT);
   }
 
-  /** `presents` is false for a task's commands: work that goes on after its view never opens a terminal page. */
-  private terminalCommandRunsForOrigin(origin: string, machineId: string, visit?: AbortSignal, owner?: AbortSignal, presents = true): TerminalCommandRunsInternalRuntime {
-    const target = machineTarget(this.state, machineId);
-    return createTerminalCommandRunsRuntime(origin, {
-      visit,
-      owner: this.workspaceVisits.taskOwner(owner),
-      api: {
-        runTerminalCommand: (runtimeOrigin, input) => terminalsApi.runTerminalCommand(runtimeOrigin, input, machineId),
-        listCommandRuns: (filter) => terminalsApi.listCommandRuns(filter, machineId),
-        getCommandRun: (runId) => target === machineTarget(this.state, machineId) ? terminalsApi.getCommandRun(runId, machineId) : Promise.resolve(undefined),
-      },
-      openTerminal: (workspace, options) => { if (presents) void this.openRuntimeTerminal(machineId, workspace, options); },
-      stillWanted: () => { const intent = this.navigation.latest(); return () => presents && this.navigation.isCurrent(intent); },
-    });
+  /** The command runs the app itself asks about (origin `core`) and those of its action context; a page's and a task's are made with their contexts. */
+  private terminalCommandRunsForOrigin(origin: string, machineId: string, visit?: AbortSignal, owner?: AbortSignal): TerminalCommandRunsInternalRuntime {
+    return machineCommandRuns(this.client, origin, machineId, { visit, owner, open: (workspace, options) => { void this.openRuntimeTerminal(machineId, workspace, options); } });
   }
 
   /** Opens the terminal a run asked for; a reader who moved on while it was prepared stays where they are (D8). */
@@ -2723,7 +2713,7 @@ export class PiWebApp extends LitElement {
   }
 
   private terminalWorkspaceKey(workspace: Workspace): string {
-    return JSON.stringify([machineTarget(this.state), workspace.projectId, workspace.id, workspace.path]);
+    return workspaceTargetKey(this.state, workspace);
   }
 
   /** The reader chose a view: it supersedes any open still loading (D8). */
@@ -3069,7 +3059,7 @@ export class PiWebApp extends LitElement {
 
   private renderWorkspacePanel() {
     const workspace = this.state.selectedWorkspace;
-    const panelContext = workspace === undefined ? undefined : this.createWorkspacePanelContext(workspace);
+    const panelContext = this.workspacePages.page();
     const emptyState = workspace === undefined ? this.workspacePanelEmptyState() : undefined;
     return html`
       <workspace-panel
@@ -4814,7 +4804,7 @@ export class PiWebApp extends LitElement {
    * in the home folder; the one on screen is kept in the tab.
    */
   private createGlobalPanelContext(): GlobalPanelContext {
-    const machine = pluginMachineFromState(this.state);
+    const machine = pluginMachineOf(this.state);
     const scope = this.workspaceVisits.machineVisit();
     const createContext = (owner?: AbortSignal): GlobalPanelContext => {
       const visit = scope.bind(owner);
@@ -4941,9 +4931,8 @@ export class PiWebApp extends LitElement {
   }
 
   private visibleWorkspacePanels(): QualifiedWorkspacePanelContribution[] {
-    const workspace = this.state.selectedWorkspace;
-    if (workspace === undefined) return [];
-    const context = this.createWorkspacePanelContext(workspace);
+    const context = this.workspacePages.page();
+    if (context === undefined) return [];
     const surfaces = this.openSessionSurfaces();
     const declared = this.plugins.getWorkspacePanels().filter((panel) => (panel.visible?.(context) ?? true) && frontedPageShown(panel.fronts, surfaces));
     const fronted = new Set([...declared, ...this.visibleGlobalPanels()].flatMap((panel) => (panel.fronts === undefined ? [] : [panel.fronts])));
@@ -5163,13 +5152,13 @@ export class PiWebApp extends LitElement {
   }
 
   private projectPageBadge(id: QualifiedContributionId): unknown {
-    const workspace = this.state.selectedWorkspace;
-    if (workspace === undefined) return undefined;
-    return this.plugins.getWorkspacePanels().find((panel) => panel.id === id)?.badge?.(this.createWorkspacePanelContext(workspace));
+    const badge = this.plugins.getWorkspacePanels().find((panel) => panel.id === id)?.badge;
+    const context = badge === undefined ? undefined : this.workspacePages.page();
+    return badge === undefined || context === undefined ? undefined : badge(context);
   }
 
   private workspaceLabelItems(workspace: Workspace): WorkspaceLabelItem[] {
-    return this.plugins.getWorkspaceLabelItems(this.createWorkspaceLabelContext(workspace));
+    return this.plugins.getWorkspaceLabelItems(this.workspacePages.label(workspace));
   }
 
   /**
@@ -5255,39 +5244,6 @@ export class PiWebApp extends LitElement {
     };
   }
 
-  private createWorkspaceLabelContext(workspace: Workspace): WorkspaceLabelContext {
-    const machine = pluginMachineFromState(this.state);
-    const row = this.workspaceVisits.capture(workspace, "label");
-    const createContext = (binding: WorkspacePluginBinding): WorkspaceLabelContext => {
-      const owner = this.plugins.lifetime(binding);
-      const visit = row.bind(owner);
-      const backend = createPluginWorkspaceBackend(binding, workspace, machine.id, undefined, visit);
-      return installWorkspaceLabelScope({
-        machine,
-        workspace,
-        state: this.state,
-        files: this.createWorkspaceFiles(workspace, machine.id, visit, owner),
-        ...(backend === undefined ? {} : { backend }),
-        host: this.createWorkspaceHost(visit),
-      }, createContext);
-    };
-    return createContext(coreWorkspacePluginBinding());
-  }
-
-  /** `shown` says whether the workspace's Files page is the one to refresh after a write: by default while the visit the files were made in lasts. */
-  private createWorkspaceFiles(workspace: Workspace, machineId: string, visit: AbortSignal, owner: AbortSignal | undefined, shown?: () => boolean): WorkspaceFiles {
-    const selected = this.workspaceVisits.capture(workspace, "panel").bind();
-    return createPluginWorkspaceFiles(
-      workspacesApi,
-      workspace,
-      machineId,
-      () => { if (shown?.() ?? !selected.aborted) void this.refreshWorkspaceFilesPage(); },
-      workspaceEffectiveUploadFolder(workspace.effectiveConfig, this.workspaceUploadFolderFallback),
-      visit,
-      owner,
-    );
-  }
-
   private setWorkspacePanelFullscreen(fullscreen: boolean): void {
     if (this.workspacePanelFullscreen === fullscreen) return;
     if (fullscreen && !workspacePanelMayHoldCanvas(this.shownWorkspaceToolId(), this.shownWorkspacePanel())) return;
@@ -5299,153 +5255,40 @@ export class PiWebApp extends LitElement {
   }
 
   private createWorkspaceHost(visit?: AbortSignal): WorkspaceHost {
-    return {
-      ...(visit === undefined ? {} : { visit }),
-      requestRender: () => { if (visit?.aborted !== true) this.requestUpdate(); },
-      workspacePanelFullscreen: () => visit?.aborted !== true && this.workspacePanelHoldsCanvas(),
-      workspacePanelFullscreenAvailable: () => visit?.aborted !== true && this.appShell.isDesktopSideBySideLayout,
-      setWorkspacePanelFullscreen: (fullscreen) => { if (visit?.aborted !== true) this.setWorkspacePanelFullscreen(fullscreen); },
-      refreshAppData: () => visit?.aborted === true ? undefined : this.refreshAppData(),
-    };
+    return pageHost(visit, this.pageHostPorts());
   }
 
-  private createWorkspacePanelContext(workspace: Workspace): WorkspacePanelContext {
-    const machine = pluginMachineFromState(this.state);
-    const machineId = machine.id;
-    const panel = this.workspaceVisits.capture(workspace, "panel");
-    const createContext = (binding: WorkspacePluginBinding): WorkspacePanelContext => {
-      const owner = this.plugins.lifetime(binding);
-      const visit = panel.bind(owner);
-      const terminalCommandRuns = this.terminalCommandRunsForOrigin(binding.registrationPluginId, machineId, visit, owner);
-      const backend = createPluginWorkspaceBackend(binding, workspace, machineId, undefined, visit);
-      const session = this.pluginPanelSession(binding, workspace, machineId, visit);
-      const composer = this.pluginPanelComposer(binding, visit);
-      return installWorkspacePanelScope({
-        machine,
-        workspace,
-        state: this.state,
-        files: this.createWorkspaceFiles(workspace, machineId, visit, owner),
-        ...(backend === undefined ? {} : { backend }),
-        ...(session === undefined ? {} : { session }),
-        ...(composer === undefined ? {} : { composer }),
-        prompt: this.createPromptEditor(),
-        terminal: {
-          open: (options) => { if (!visit.aborted) void this.openRuntimeTerminal(machineId, workspace, options); },
-          runCommand: (input) => terminalCommandRuns.runCommand({ ...input, workspace }),
-          sessions: workspaceTerminalSessions(workspace, machineId, visit),
-          activeCount: this.state.activeTerminalCount,
-          selectedId: this.state.selectedTerminalId,
-          autoStart: this.terminalAutoStartWorkspaceId === workspace.id,
-          select: (terminalId, options) => { if (!visit.aborted) this.selectTerminal(terminalId, options); },
-        },
-        host: this.createWorkspaceHost(visit),
-        task: () => this.createWorkspaceTask(binding, workspace, machineId, owner),
-        piWebUnstable: { terminalCommandRuns },
-        activeTerminalCount: this.state.activeTerminalCount,
-        selectedTerminalId: this.state.selectedTerminalId,
-        terminalAutoStart: this.terminalAutoStartWorkspaceId === workspace.id,
-        onSelectTerminal: (terminalId: string | undefined, options?: { replace?: boolean | undefined }) => { if (!visit.aborted) this.selectTerminal(terminalId, options); },
-      }, createContext);
-    };
-    return createContext(coreWorkspacePluginBinding());
-  }
-
-  /**
-   * The workspace's services for work a plugin goes on with after its page (docs/plugin-api.md,
-   * "Work that goes on after a page"): bound to this machine, project and workspace like the page's,
-   * but ended by the plugin, the app or the machine going away instead of by the reader leaving.
-   */
-  private createWorkspaceTask(binding: WorkspacePluginBinding, workspace: Workspace, machineId: string, owner: AbortSignal | undefined): WorkspaceTask {
-    const ended = this.workspaceVisits.task(machineId, owner);
-    const backend = createPluginWorkspaceBackend(binding, workspace, machineId, undefined, ended);
-    const commands = this.terminalCommandRunsForOrigin(binding.registrationPluginId, machineId, ended, ended, false);
-    /** A task outlives the visit it was made in, so its writes refresh the Files page whenever the reader is looking at that workspace. */
-    const shown = (): boolean => {
-      const selected = this.state.selectedWorkspace;
-      return selectedMachineId(this.state) === machineId && selected?.id === workspace.id && selected.projectId === workspace.projectId && selected.path === workspace.path;
-    };
+  /** What this app answers for every plugin page: its redraw, its whole-canvas mode and its reread of the catalog. */
+  private pageHostPorts(): PageHostPorts {
     return {
-      ended,
-      files: this.createWorkspaceFiles(workspace, machineId, ended, ended, shown),
-      ...(backend === undefined ? {} : { backend }),
-      terminal: {
-        runCommand: (input) => commands.runCommand({ ...input, workspace }),
-        sessions: workspaceTerminalSessions(workspace, machineId, ended),
+      requestRender: () => { this.requestUpdate(); },
+      canvas: {
+        holds: () => this.workspacePanelHoldsCanvas(),
+        available: () => this.appShell.isDesktopSideBySideLayout,
+        set: (held) => { this.setWorkspacePanelFullscreen(held); },
       },
+      refreshAppData: () => this.refreshAppData(),
     };
   }
 
-  /**
-   * The session on screen for every page of the workspace it belongs to (r151), so no page reads the
-   * host's state for it; none with no session open or for another workspace's page. `runCommand` only
-   * for a page whose plugin declared session commands.
-   */
-  private pluginPanelSession(binding: WorkspacePluginBinding, workspace: Workspace, machineId: string, lifetime: AbortSignal): PluginPanelSession | undefined {
-    const session = this.state.selectedSession;
-    if (session === undefined || sessionLocationVerdict(session.cwd, workspace.path) !== "described") return undefined;
-    if (binding.registrationPluginId === "core" || lifetime.aborted) return undefined;
-    const declared = binding.sessionCommands;
-    const visit = this.conversations.current();
-    const current = () => !lifetime.aborted && visit !== undefined && visit === this.conversations.current() && session.id === this.state.selectedSession?.id;
+  /** What this app answers for a workspace's pages: its composer's editor, its terminal routing and its upload folder. */
+  private workspacePagePorts(): WorkspacePagePorts {
     return {
-      ...this.pluginSessionOf(session, machineId, binding.sourcePluginId, lifetime),
-      ...(declared === undefined ? {} : { runCommand: (request) => this.sessions.runPluginCommand(machineId, declared, request, current) }),
-    };
-  }
-
-  /** What every plugin is told of a session: who it is, and its bus as `pluginId` holds it. */
-  private pluginSessionOf(session: SessionInfo, machineId: string, pluginId: string, lifetime: AbortSignal): PluginPanelSession {
-    return {
-      id: session.id,
-      cwd: session.cwd,
-      ...(session.path === "" ? {} : { path: session.path }),
-      bus: this.sessionBus.handle({ machineId, sessionId: session.id, cwd: session.cwd }, pluginId, lifetime),
-    };
-  }
-
-  /**
-   * The session on screen as a transcript renderer sees it: what it draws belongs to that session, so
-   * it reads that session's bus as the plugin it is (r-bus-resource). No `runCommand`: a row draws,
-   * a page acts.
-   */
-  private rendererSession(pluginId: string, renderer: object): PluginPanelSession | undefined {
-    const session = this.state.selectedSession;
-    const lifetime = this.plugins.lifetime(renderer);
-    if (session === undefined || lifetime === undefined || lifetime.aborted) return undefined;
-    return this.pluginSessionOf(session, selectedMachineId(this.state), pluginId, lifetime);
-  }
-
-  /** The draft and Send of the session on screen for any page, bound to that session; none with no session open or an archived one, which has no composer. */
-  private pluginPanelComposer(binding: WorkspacePluginBinding, lifetime: AbortSignal): PluginPanelComposer | undefined {
-    const session = this.state.selectedSession;
-    if (session === undefined || session.archived === true) return undefined;
-    const visit = this.conversations.current();
-    if (visit === undefined || binding.registrationPluginId === "core" || lifetime.aborted) return undefined;
-    return createPanelComposer({
-      bound: { machineId: selectedMachineId(this.state), sessionId: session.id },
-      via: binding.sourcePluginId,
-      shownScope: () => {
-        if (lifetime.aborted || visit !== this.conversations.current()) return undefined;
-        const shown = this.state.selectedSession;
-        return shown === undefined ? undefined : { machineId: selectedMachineId(this.state), sessionId: shown.id };
+      ...this.pageHostPorts(),
+      prompt: () => this.createPromptEditor(),
+      openTerminal: (machineId, workspace, options) => { void this.openRuntimeTerminal(machineId, workspace, options); },
+      terminalSelection: {
+        selectedId: () => this.state.selectedTerminalId,
+        select: (_workspace, terminalId, options) => { this.selectTerminal(terminalId, options); },
       },
-      mountedComposer: () => this.promptEditor,
-      sessionCwd: () => composerCwd(this.state),
-      sessionActivity: () => this.state.status,
-      onOutgoingWritten: (record) => { this.sessions.showOutgoing(record); },
-    });
+      terminalAutoStart: (workspace) => this.terminalAutoStartWorkspaceId === workspace.id,
+      uploadFolderFallback: () => this.workspaceUploadFolderFallback,
+    };
   }
 
-  /** Refresh the page that claims the workspace files slot; with no such page there is nothing to refresh. */
-  private async refreshWorkspaceFilesPage(): Promise<void> {
-    const page = this.plugins.resolveWorkspacePanelRouteId(WORKSPACE_FILES_SLOT, selectedMachineId(this.state));
-    if (page !== undefined) await this.invalidateWorkspacePanels(page);
-  }
-
+  /** The app's own asks to refresh the pages of the workspace on screen; a page's writes refresh through its context. */
   private invalidateWorkspacePanels(panelId?: QualifiedContributionId): Promise<void> {
-    const workspace = this.state.selectedWorkspace;
-    if (workspace === undefined) return Promise.resolve();
-    return this.plugins.invalidateWorkspacePanels(this.createWorkspacePanelContext(workspace), panelId);
+    return this.workspacePages.invalidate(panelId);
   }
 
   /** The key a search box names in its placeholder: none on the phone layout, where nobody presses it. */
@@ -5685,7 +5528,7 @@ export class PiWebApp extends LitElement {
       selectMainView: (view) => { this.selectMainView(view); },
       selectWorkspaceTool: (tool) => { this.openWorkspaceTool(tool); },
       openTerminal: (options) => { this.openTerminal(options); },
-      refreshFiles: () => this.refreshWorkspaceFilesPage(),
+      refreshFiles: () => this.workspacePages.refreshFilesPage(),
       refreshWorkspacePanels: (panelId) => this.invalidateWorkspacePanels(panelId),
       refreshAppData: () => this.refreshAppData(),
       checkForPiWebUpdates: () => this.piWebStatusController.checkForUpdates(),
@@ -6489,7 +6332,7 @@ export class PiWebApp extends LitElement {
         .onDialogKey=${handle.key}
         .onDialogLine=${handle.line}
         .onDialogWidth=${handle.resize}
-        .pendingDialogs=${view.pendingDialogs} .commandLedger=${commandsForSession(state.commandLedger, machineSessionKey(selectedMachineId(state), session.id))} .onAnswerDialog=${handle.answer} .onCancelDialog=${handle.cancel} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${handle.delivery.clearQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${(id: string, queued: QueuedSessionMessage | undefined) => this.takeBack(handle.delivery, id, queued)} .onLoadMore=${() => this.withChatPrependTransition(() => handle.earlier())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${(text: string) => this.sendFromRenderer(handle.delivery, text)} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginHost.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string, renderer: object) => this.conversations.current() === handle ? this.rendererSession(pluginId, renderer) : undefined} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
+        .pendingDialogs=${view.pendingDialogs} .commandLedger=${commandsForSession(state.commandLedger, machineSessionKey(selectedMachineId(state), session.id))} .onAnswerDialog=${handle.answer} .onCancelDialog=${handle.cancel} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${handle.delivery.clearQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${(id: string, queued: QueuedSessionMessage | undefined) => this.takeBack(handle.delivery, id, queued)} .onLoadMore=${() => this.withChatPrependTransition(() => handle.earlier())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${(text: string) => this.sendFromRenderer(handle.delivery, text)} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginHost.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string, renderer: object) => this.conversations.current() === handle ? this.pluginSessions.ofRenderer(pluginId, renderer) : undefined} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
     `;
   }
 
@@ -7050,16 +6893,6 @@ const PLUGIN_DIALOG_CLASS: Record<NonNullable<PluginDialog["presentation"]>, str
   fullscreen: "plugin-dialog plugin-dialog-fullscreen",
   alert: "plugin-dialog plugin-dialog-alert",
 };
-
-function coreWorkspacePluginBinding(): WorkspacePluginBinding {
-  return { registrationPluginId: "core", sourcePluginId: "core" };
-}
-
-function pluginMachineFromState(state: Pick<AppState, "selectedMachine">): PluginMachine {
-  const machine = state.selectedMachine;
-  if (machine !== undefined) return { id: machine.id, name: machine.name, kind: machine.kind };
-  return { id: "local", name: "local", kind: "local" };
-}
 
 function machineUnreadInputsChanged(previous: AppState, next: AppState): boolean {
   return previous.machines !== next.machines;

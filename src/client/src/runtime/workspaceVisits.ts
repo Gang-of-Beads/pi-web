@@ -10,6 +10,11 @@ export function machineTarget(state: Pick<Selection, "machines" | "selectedMachi
   return JSON.stringify([id, machine?.kind ?? "local", machine?.connectFrom, machine?.baseUrl]);
 }
 
+/** One workspace of one project on the selected machine as it is reached now: what a choice made for that workspace is kept under. */
+export function workspaceTargetKey(state: Pick<Selection, "machines" | "selectedMachine">, workspace: Pick<Workspace, "projectId" | "id" | "path">): string {
+  return JSON.stringify([machineTarget(state), workspace.projectId, workspace.id, workspace.path]);
+}
+
 /** A task's machine as it is reached now, or undefined once the machine is no longer listed; the local machine always is. */
 function taskTarget(state: Pick<Selection, "machines" | "selectedMachine">, machineId: string): string | undefined {
   const listed = machineId === LOCAL_MACHINE_ID || state.selectedMachine?.id === machineId || state.machines.some((machine) => machine.id === machineId);

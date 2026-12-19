@@ -92,7 +92,7 @@ export class PluginHost {
         await fleetApi.start(machineId, "update");
         ports.updateStarted?.(machineId);
       },
-      ...(ports.openPage === undefined ? {} : { openPage: (pageId: QualifiedContributionId) => { ports.openPage?.(pageId); } }),
+      ...(ports.openPage === undefined ? {} : { openPage: (pageId: QualifiedContributionId) => { this.openPage(pageId); } }),
       fleet: this.fleet,
       fetchJson: (path, init) => request<unknown>(path, (value) => value, {
         ...(init?.method === undefined ? {} : { method: init.method }),
@@ -107,6 +107,11 @@ export class PluginHost {
     this.registry.dispose();
     this.fleet.dispose();
     this.pluginRetry.dispose();
+  }
+
+  /** Show a page the way this frontend shows pages; nothing where it shows none. */
+  openPage(pageId: QualifiedContributionId): void {
+    this.ports.openPage?.(pageId);
   }
 
   /** The browser came back online or into view: try now whatever is still missing. */
