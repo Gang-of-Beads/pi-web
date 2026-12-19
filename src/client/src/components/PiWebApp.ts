@@ -83,7 +83,7 @@ import { projectTrustActions } from "../projectTrustActions";
 import { workspaceViewTransition } from "../workspaceViewTransition";
 import { RealtimeSocket, type BrowserRealtimeEvent } from "../sessionSocket";
 import { refreshOnReturn, workspaceChangeVerdict, type WorkspaceScope } from "../workspaceChange";
-import type { PluginMachine, PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, GlobalPanelContext, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceFiles, WorkspaceHost, WorkspaceLabelContext, WorkspaceLabelItem, WorkspacePanelContext, WorkspacePluginBinding, PluginDialog, PluginDialogHandle, NavSectionContext, PluginSettings } from "../plugins/types";
+import type { PluginMachine, PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, GlobalPanelContext, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceFiles, WorkspaceHost, WorkspaceTask, WorkspaceLabelContext, WorkspaceLabelItem, WorkspacePanelContext, WorkspacePluginBinding, PluginDialog, PluginDialogHandle, NavSectionContext, PluginSettings } from "../plugins/types";
 import { CORE_MATERIAL_LIGHT_THEME_ID, isNativeThemeId, applyNativeMaterialLightTheme, CORE_MATERIAL_DARK_THEME_ID, DEFAULT_THEME_PREFERENCE, NATIVE_THEME_CHOICES, applyNativeMaterialDarkTheme, applyPiWebTheme, findThemePairForTheme, readStoredThemePreference, resolveThemePreference, resolvedThemePreferenceId, selectableThemeContributions, serializedThemePreference, writeStoredThemePreference, type ThemePreference, type ThemePreferenceResolution } from "../theme";
 import { corePlugin } from "../plugins/core";
 import { loadExternalPlugins, type ExternalPluginLoadResult } from "../plugins/external";
@@ -2762,7 +2762,8 @@ export class PiWebApp extends LitElement {
     this.openWorkspaceTool(WORKSPACE_TERMINAL_SLOT);
   }
 
-  private terminalCommandRunsForOrigin(origin: string, machineId: string, visit?: AbortSignal, owner?: AbortSignal): TerminalCommandRunsInternalRuntime {
+  /** `presents` is false for a task's commands: work that goes on after its view never opens a terminal page. */
+  private terminalCommandRunsForOrigin(origin: string, machineId: string, visit?: AbortSignal, owner?: AbortSignal, presents = true): TerminalCommandRunsInternalRuntime {
     const target = machineTarget(this.state, machineId);
     return createTerminalCommandRunsRuntime(origin, {
       visit,
@@ -2772,8 +2773,8 @@ export class PiWebApp extends LitElement {
         listCommandRuns: (filter) => terminalsApi.listCommandRuns(filter, machineId),
         getCommandRun: (runId) => target === machineTarget(this.state, machineId) ? terminalsApi.getCommandRun(runId, machineId) : Promise.resolve(undefined),
       },
-      openTerminal: (workspace, options) => { void this.openRuntimeTerminal(machineId, workspace, options); },
-      stillWanted: () => { const intent = this.navigation.latest(); return () => this.navigation.isCurrent(intent); },
+      openTerminal: (workspace, options) => { if (presents) void this.openRuntimeTerminal(machineId, workspace, options); },
+      stillWanted: () => { const intent = this.navigation.latest(); return () => presents && this.navigation.isCurrent(intent); },
     });
   }
 
@@ -5550,13 +5551,14 @@ export class PiWebApp extends LitElement {
     return createContext(coreWorkspacePluginBinding());
   }
 
-  private createWorkspaceFiles(workspace: Workspace, machineId: string, visit: AbortSignal, owner: AbortSignal | undefined): WorkspaceFiles {
+  /** `shown` says whether the workspace's Files page is the one to refresh after a write: by default while the visit the files were made in lasts. */
+  private createWorkspaceFiles(workspace: Workspace, machineId: string, visit: AbortSignal, owner: AbortSignal | undefined, shown?: () => boolean): WorkspaceFiles {
     const selected = this.workspaceVisits.capture(workspace, "panel").bind();
     return createPluginWorkspaceFiles(
       workspacesApi,
       workspace,
       machineId,
-      () => { if (!selected.aborted) void this.refreshWorkspaceFilesPage(); },
+      () => { if (shown?.() ?? !selected.aborted) void this.refreshWorkspaceFilesPage(); },
       workspaceEffectiveUploadFolder(workspace.effectiveConfig, this.workspaceUploadFolderFallback),
       visit,
       owner,
@@ -5614,6 +5616,7 @@ export class PiWebApp extends LitElement {
           select: (terminalId, options) => { if (!visit.aborted) this.selectTerminal(terminalId, options); },
         },
         host: this.createWorkspaceHost(visit),
+        task: () => this.createWorkspaceTask(binding, workspace, machineId, owner),
         piWebUnstable: { terminalCommandRuns },
         activeTerminalCount: this.state.activeTerminalCount,
         selectedTerminalId: this.state.selectedTerminalId,
@@ -5622,6 +5625,31 @@ export class PiWebApp extends LitElement {
       }, createContext);
     };
     return createContext(coreWorkspacePluginBinding());
+  }
+
+  /**
+   * The workspace's services for work a plugin goes on with after its page (docs/plugin-api.md,
+   * "Work that goes on after a page"): bound to this machine, project and workspace like the page's,
+   * but ended by the plugin, the app or the machine going away instead of by the reader leaving.
+   */
+  private createWorkspaceTask(binding: WorkspacePluginBinding, workspace: Workspace, machineId: string, owner: AbortSignal | undefined): WorkspaceTask {
+    const ended = this.workspaceVisits.task(machineId, owner);
+    const backend = createPluginWorkspaceBackend(binding, workspace, machineId, undefined, ended);
+    const commands = this.terminalCommandRunsForOrigin(binding.registrationPluginId, machineId, ended, ended, false);
+    /** A task outlives the visit it was made in, so its writes refresh the Files page whenever the reader is looking at that workspace. */
+    const shown = (): boolean => {
+      const selected = this.state.selectedWorkspace;
+      return selectedMachineId(this.state) === machineId && selected?.id === workspace.id && selected.projectId === workspace.projectId && selected.path === workspace.path;
+    };
+    return {
+      ended,
+      files: this.createWorkspaceFiles(workspace, machineId, ended, ended, shown),
+      ...(backend === undefined ? {} : { backend }),
+      terminal: {
+        runCommand: (input) => commands.runCommand({ ...input, workspace }),
+        sessions: workspaceTerminalSessions(workspace, machineId, ended),
+      },
+    };
   }
 
   /**

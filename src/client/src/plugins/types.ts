@@ -6,7 +6,7 @@ import type { SettingsSection } from "../settingsRoute";
 import type { FileSuggestion, PluginFleet, PluginListModel, PluginMachineFacts, PluginReadFailure, PluginSessionFacts, StagedFileRequest, WorkspaceUploadBatchProgress, WorkspaceUploadCancelHandle } from "../../../shared/pluginApiTypes";
 import type { LocalContributionId, PluginId, QualifiedContributionId } from "./ids";
 import type { PiWebUpdateModes, PluginButton, PluginExpandableRow, PluginMessageField, PluginOutputView, PluginPanelComposer, PluginPanelSession, PluginToggle } from "../../../shared/pluginApiTypes";
-import type { MachineTerminalSessions, WorkspaceTerminalSessions, StagedFile, CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlot, ComposerStatusLine, ContributionPresentation, GlobalPanelScope, HtmlTemplateTag, ListActionContribution, ListLabelContribution, ListSectionContribution, MessageRendererViewModel, NavProjectSnapshot, NavProjectsLoad, NavSectionDisplay, NavStatusSnapshot, NavProjectTrustActions, NavWorkspaceTrustActions, PluginBreakpoints, PluginDialog, PluginDialogHandle, PluginLifecycleEventKind, PluginLifecycleListener, PluginProjectCreateInput, PluginProjectFolders, PluginProjectTrustRead, PluginSettings, SessionSectionContribution, SvgTemplateTag, ThemeColorScheme, ThemePairContribution, ThemeTokens, ToolRendererContribution, WorkspaceBackend, WorkspaceLabelItem, WorkspacePanelIcon } from "../../../plugin-api";
+import type { MachineTerminalSessions, WorkspaceTask, WorkspaceTerminalSessions, StagedFile, CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlot, ComposerStatusLine, ContributionPresentation, GlobalPanelScope, HtmlTemplateTag, ListActionContribution, ListLabelContribution, ListSectionContribution, MessageRendererViewModel, NavProjectSnapshot, NavProjectsLoad, NavSectionDisplay, NavStatusSnapshot, NavProjectTrustActions, NavWorkspaceTrustActions, PluginBreakpoints, PluginDialog, PluginDialogHandle, PluginLifecycleEventKind, PluginLifecycleListener, PluginProjectCreateInput, PluginProjectFolders, PluginProjectTrustRead, PluginSettings, SessionSectionContribution, SvgTemplateTag, ThemeColorScheme, ThemePairContribution, ThemeTokens, ToolRendererContribution, WorkspaceBackend, WorkspaceLabelItem, WorkspacePanelIcon } from "../../../plugin-api";
 
 export type { ComposerSendResult, ListContext, ListItem, ListItemAction, ListItemContext, ListKind, ListSection } from "../../../shared/pluginApiTypes";
 
@@ -526,7 +526,7 @@ export interface WorkspacePanelTerminal {
   select: (terminalId: string | undefined, options?: { replace?: boolean | undefined }) => void;
 }
 
-export type { MachineTerminalSessions, WorkspaceTerminalSessions } from "../../../plugin-api";
+export type { MachineTerminalSessions, WorkspaceTask, WorkspaceTerminalSessions } from "../../../plugin-api";
 
 /** The terminal capability a global page is handed: the machine's home folder, never a project's. */
 export interface GlobalPanelTerminal {
@@ -710,6 +710,7 @@ export interface WorkspacePanelContext extends WorkspaceContext {
   session?: PluginPanelSession;
   /** The draft and Send of the session on screen; absent with no session open or an archived one. */
   composer?: PluginPanelComposer;
+  task?: () => WorkspaceTask;
   piWebUnstable?: Pick<PiWebUnstableRuntimeContext, "terminalCommandRuns">;
   activeTerminalCount: number;
   selectedTerminalId: string | undefined;

@@ -50,7 +50,7 @@ Import types with `import type`. If you import one of the runtime values, your b
 
 Within these versions the contract grows by adding optional members. A plugin stays compatible with older hosts by feature detection:
 
-- Optional context members (`on`, `sessions`, `machines`, `fleet`, `callOperation`, `ui`, `ui.confirm`, `ui.renderList`, `ui.renderButton`, `ui.renderOutput`, `ui.renderMessageField`, `ui.renderExpandableRow`, `ui.renderToggle`, `ui.readFailure`, a workspace page's `session`, its `session.runCommand` and `composer`, a page's `host.shown`, `host.visit`, `host.workspacePanelFullscreenAvailable`, the composer context's `signal` and others marked optional) are absent on hosts older than the member. Check before calling, and degrade with a sentence the reader can act on ("This page needs a newer PI WEB").
+- Optional context members (`on`, `sessions`, `machines`, `fleet`, `callOperation`, `ui`, `ui.confirm`, `ui.renderList`, `ui.renderButton`, `ui.renderOutput`, `ui.renderMessageField`, `ui.renderExpandableRow`, `ui.renderToggle`, `ui.readFailure`, a workspace page's `session`, its `session.runCommand` and `composer`, a page's `host.shown`, `host.visit`, `host.workspacePanelFullscreenAvailable`, a workspace page's `task`, the composer context's `signal` and others marked optional) are absent on hosts older than the member. Check before calling, and degrade with a sentence the reader can act on ("This page needs a newer PI WEB").
 - A browser contribution kind the host does not know is ignored.
 - A server activation field the host does not know is ignored and logged: "server plugin activation carries an unknown field; the running host does not implement it".
 - A `piWeb.plugins[]` field the host does not know is ignored.
@@ -764,7 +764,7 @@ Use `label` for presentation. `provider.pluginId` is the owning plugin's stable 
 
 ### Workspace page and label contexts
 
-Workspace panels receive a `WorkspacePanelContext`; workspace labels receive a `WorkspaceLabelContext`, which has the same members except `prompt` and `terminal`.
+Workspace panels receive a `WorkspacePanelContext`; workspace labels receive a `WorkspaceLabelContext`, which has the same members except those marked panels only.
 
 | Member | Description |
 |---|---|
@@ -778,6 +778,7 @@ Workspace panels receive a `WorkspacePanelContext`; workspace labels receive a `
 | `host.refreshAppData?()` | Ask the host to read the project and workspaces again after the page changed them on disk (a worktree added). |
 | `host.visit?` | An `AbortSignal` for a workspace visit. It ends when the reader leaves the workspace or disables the plugin, not when a panel is hidden. Check it before applying late results. |
 | `host.shown?()` | Whether this page is on screen now. Pages only. See [Whether the page is shown](#whether-the-page-is-shown). |
+| `task?()` | The same workspace's `files`, `backend` and terminal commands for work that goes on after the reader leaves the page. Panels only. See [Work that goes on after a page](#work-that-goes-on-after-a-page). |
 | `prompt` | The [prompt editor](#prompt-editor). Panels only. |
 | `terminal` | [Workspace terminals](#terminals). Panels only. |
 | `session?` | The session on screen, for every page of the workspace it belongs to: `{ id, cwd, path?, runCommand? }`. `cwd` is the session's working directory and `path` its session file, when PI WEB knows it. `runCommand(request)` is present only when the package declares `sessionCommands`; feature-detect it. Absent with no session open, while the session on screen is another workspace's, while its folder is not known yet, and on older hosts. Unlike `state.selectedSession`, which is the open session wherever it lives, `session` belongs to this page's workspace. Panels only. See [Running a session command](#running-a-session-command). |
@@ -800,6 +801,31 @@ context.on?.("page-hidden", ({ pageId }) => { if (pageId === myPageId) stopPolli
 - Start reads or timers on `page-shown` and stop them on `page-hidden`. When the page's element connects, read `host.shown()` for where it starts; a page opened while hidden hears `page-shown` later.
 - While the page stays drawn, PI WEB also calls its `render` again after each change, so a page that reads `host.shown()` while it draws, and hands the answer to its element, sees every change without subscribing. A page replaced by another is removed instead: stop reads when its element disconnects, too.
 - Hosts older than these lack `host.shown` and the events: keep your own fallback there, or count the page as shown.
+
+### Work that goes on after a page
+
+PI WEB has no background policy of its own. Where a piece of work runs decides how long it lives, and the plugin chooses:
+
+| Where it runs | Lives until | Use it for |
+|---|---|---|
+| A page's context (`files`, `backend`, `terminal`, `session`, `composer`) | The reader leaves the workspace (`host.visit`); `session` and `composer` end with their session | What the reader does on the page. An upload or a terminal command it already started still finishes. |
+| `context.task?.()` on a workspace page | The plugin is turned off, the tab closes, or the machine is removed or reached another way (`task.ended`, one signal for all the plugin's tasks on that machine) | Follow-up steps the page started: a build that then runs the tests. |
+| The browser half's activation ([`on`](#lifecycle-events), [`sessions` and `machines`](#session-and-machine-facts), [`fleet`](#fleet), `callOperation`, module state) | The plugin is turned off or the tab closes (`dispose`) | Work across machines or sessions that needs no page. |
+| The [server half](#server-entry) (`start`, `stop`, [facts](#server-facts), [storage](#storage), [operations](#operations)) | The plugin is turned off or the session daemon stops | Work that must go on with no browser open. |
+| A Pi extension | Its session's runtime closes | Work that belongs to one session. It talks to the page over the [extension bus](#reading-the-sessions-extensions). |
+
+`task()` returns the same workspace's `files`, optional `backend`, and `terminal.runCommand` and `terminal.sessions`, bound once to that machine, project and workspace:
+
+```ts
+const task = context.task?.();
+const build = await context.terminal.runCommand({ title: "Build", command: "pnpm build" });
+void build.completed.then(async (run) => {
+  if (run.status !== "succeeded" || task === undefined) return;
+  await task.terminal.runCommand({ title: "Test", command: "pnpm test" });
+}).catch(() => undefined);
+```
+
+A task never opens, selects or focuses anything, so `open: true` on its commands is ignored and the reader stays where they went. Each `runCommand` starts its own shell: a later step inherits no directory or environment from an earlier one, so chain what must share them in one command, or keep one shell with `task.terminal.sessions`. `completed` rejects when the run can no longer be followed, so handle that as "outcome unknown". Keep the outcome in your plugin's own state and call `host.requestRender()` on the latest context it was drawn with; while none of its surfaces is on screen, the outcome shows the next time one is drawn. Nothing in the browser survives the tab. Work that must belongs in the server half, with its progress in `storage`. Hosts older than `task` lack it: finish there with what the page's own context still allows.
 
 ### Running a session command
 

@@ -1228,9 +1228,29 @@ export interface WorkspacePanelTerminal {
   select: (terminalId: string | undefined, options?: { replace?: boolean | undefined }) => void;
 }
 
+/**
+ * A workspace's services for work the plugin goes on with after the reader leaves its page: a build
+ * that then tests, an import that then tags. A page's own `files`, `backend` and `terminal` take no
+ * new work once the reader leaves (`host.visit`); these keep working for the same machine, project
+ * and workspace until `ended` aborts, which is when the plugin is turned off, the app goes away, or
+ * the machine is removed or reached another way; the plugin's tasks on one machine share that
+ * signal. They never open, select or focus anything, so
+ * `open: true` on a command is ignored. A tab can close at any moment: work that must outlive it
+ * belongs in the plugin's server half.
+ */
+export interface WorkspaceTask {
+  readonly ended: AbortSignal;
+  readonly files: WorkspaceFiles;
+  /** Present only when this browser entry has a paired active server backend. */
+  readonly backend?: WorkspaceBackend;
+  readonly terminal: Pick<WorkspacePanelTerminal, "runCommand" | "sessions">;
+}
+
 export interface WorkspacePanelContext extends WorkspaceContext {
   prompt: PluginPromptEditor;
   terminal: WorkspacePanelTerminal;
+  /** This workspace's services for work that goes on after the reader leaves the page; see `WorkspaceTask`. Absent on hosts older than this method. */
+  task?: () => WorkspaceTask;
   /** The session on screen, while it is this workspace's; `runCommand` only for a plugin that declared `sessionCommands`. Absent on older hosts, with no session open, while the session is another workspace's, and while its folder is not known yet. */
   session?: PluginPanelSession;
   /** The draft and Send of the session on screen. Absent on older hosts and with no session open; archived sessions have none. */

@@ -1,6 +1,6 @@
 # A frontend hosts views, not the agent
 
-**Migration design.** Installation implies trust; the plugin owns its application policy. The gates below describe the target, not a promise of shipped behavior. This expands gates 4 and 5 in [A client runtime shared by frontends](frontend-runtime.md).
+**Migration design.** Installation implies trust; the plugin owns its application policy. Gates 4a to 4d below are shipped; gate 5 describes the target, not shipped behavior. This expands gates 4 and 5 in [A client runtime shared by frontends](frontend-runtime.md).
 
 A frontend should be able to draw a single chat, a dashboard or its own routes without constructing `PiWebApp`. It must be able to close a panel without killing a shell, switch folders without acting through yesterday's button, and restart without becoming a second sender. A package that adds a panel should not have to implement a frontend.
 
@@ -96,34 +96,25 @@ The earlier question about all old handles having one policy is too broad. **Def
 | Fleet/list facts and machine-wide summaries | Independent of which page is visible | Stay subscribed for their declared scope. A visited workspace is not a prerequisite for an all-project list. | Release that activation's interests. |
 | Presentation operations | Require the relevant current visit and navigation intent | No late open, focus, or terminal selection. A new user click on a task receipt is a fresh navigation intent. | Ignore late view effects. |
 
-### Installation is trust; declaration describes lifetime
+### Installation is trust; where work runs decides its lifetime
 
 **Owner decision:** installing a plugin is the trust decision. No extra host trust score, first-use permission prompt, per-action approval, upgrade authorization or background allowlist. A plugin owns its settings, prompts, external accounts, approvals, scheduling and business flow. It may implement all, some or none of them. Installing a frontend makes it available, not selected. Discovering code in an untrusted project does not count as installing it. Existing machine authentication, backend matching, protocol checks and project discovery are different concerns.
 
-The declaration tells the host which lifecycle to bind. It is not a list of permitted business operations. The host must not need to know that an activity builds, tests or deploys. A view, task and service can coexist in one plugin.
+**Owner decision (2026-12-19):** running in the background is part of a plugin's own design. The plugin chooses how to implement and present it. The host supplies generic lifetimes and nothing else: no background manifest, allowlist or scheduler. The host must not need to know that an activity builds, tests or deploys. A view, a task, page-wide work and a server half can coexist in one plugin.
 
-| Owner | Trigger and lifetime | What happens on A → B |
+| Owner | Lifetime | What happens on A → B |
 | --- | --- | --- |
-| View (default) | Created for one visit; presentation work pauses when hidden | Retire the binding. No more calls through the old view, even after returning to A. |
-| Task | A plugin explicitly starts a run; ends on completion or cancellation | Subsequent steps can start under the task's original target. The old view cannot start another run. |
-| Service | An explicit long-lived registration; plugin controls its own start conditions, schedule and stop logic | Can initiate new work for its own targets without a mounted panel. It cannot steal focus or borrow the current page's selection. |
+| View (default) | One visit; presentation work pauses when hidden | Retire the binding. No more calls through the old view, even after returning to A. |
+| Task (`context.task()` on a workspace page) | From the plugin's ask until the plugin is turned off, the client goes away, or the machine is removed or reached another way | Follow-up steps go on under the task's original machine, project and workspace. The old view cannot start more work. A task cannot open, select or focus anything. |
+| Browser activation | Until the plugin is turned off or the tab closes | Fleet, machine and session facts and the plugin's own operations stay available without a mounted page. |
+| Server half | `start` to `stop` in its process | Unaffected by any browser. Restart recovery is the plugin's own: persisted progress and reconciliation. |
+| Pi extension | Its session's runtime | Unaffected by navigation. It speaks to pages over the extension bus. |
 
-Illustrative metadata in a plugin entry, **not recognized by current builds**:
-
-```json
-{
-  "background": [
-    { "id": "watch", "lifetime": "service", "scope": "workspace", "owner": "daemon" },
-    { "id": "release", "lifetime": "task", "scope": "workspace", "owner": "daemon" }
-  ]
-}
-```
-
-An activity ID names a handler registered by the plugin. Its owner must exist on the target. An absent declaration adds no host-managed background lifetime; it does not remove existing server plugin hooks. A browser owner cannot promise progress after tab close. A server owner can continue across tab closure; restart recovery requires persisted progress and reconciliation. Use one owner for a named service and distinguish retries of one task from two deliberate starts. No central workflow scheduler. Preserve the server-plugin gate's existing shutdown contract. Stopping a plugin ends new dispatch through its bindings, not every external process it previously launched.
+A browser owner cannot promise progress after the tab closes. Use one owner for a named piece of work, and distinguish a retry of one task from two deliberate starts. Preserve the server-plugin gate's existing shutdown contract. Stopping a plugin ends new dispatch through its bindings, not every external process it previously launched.
 
 A plugin that needs an answer owns the question, validation, expiry and continuation. The frontend supplies presentation and a queue, not approval policy. When no suitable view is available, wait or use the plugin's explicit noninteractive policy. Never interpret disappearance as acceptance. A question that must outlive the browser needs a server owner; do not promise durability for a browser-only modal.
 
-**Implementation evidence:** the catalog and a stubbed remote transport ignore the proposed metadata. The current remote parser also omits `sessionCommands`. Verify the full declaration path, including mixed versions and remote copies. Do not silently fall back from a requested daemon owner to a browser timer. See [Raycast command lifetimes](https://developers.raycast.com/information/lifecycle/background-refresh), [Forge triggers](https://developer.atlassian.com/platform/forge/manifest-reference/modules/scheduled-trigger/) and [retry identity](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/). This design does not adopt these systems' consent models.
+**Shipped evidence:** before gates 4b and 4c an old workspace handle kept working against its transport target, so a page could go on after the reader left without having chosen to. The visit binding closed that, and `context.task()` gives the choice back explicitly. The gateway's parser of a remote machine's plugin manifest dropped `sessionCommands`, so pages of a proxied machine could run none; it now carries them, probed against a machine reached through the gateway. See [Raycast command lifetimes](https://developers.raycast.com/information/lifecycle/background-refresh), [Forge triggers](https://developer.atlassian.com/platform/forge/manifest-reference/modules/scheduled-trigger/) and [retry identity](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/). This design does not adopt these systems' consent models or their declarations.
 
 ### Conflicting contributions
 
@@ -138,7 +129,7 @@ The frontend declares each shared position's shape, scope and fallback. Plugins 
 | Transient interaction | Questions and modals | One focused modal per frontend. Independent pending questions may remain visible. Preserve FIFO among peers, let a child dialog return to its parent, and route Escape only to the top. Background questions wait without stealing focus. |
 | Presentation isolation | CSS, custom elements and overlays | Scope styles to the component, namespace element tags and use host overlay layers. An incompatible duplicate tag fails that view, not unrelated contributions. These conventions are not a sandbox. |
 
-A conflicting contribution is a candidate, not a failed plugin. Distinguish active, waiting, shadowed, incompatible and failed. Invalid package identity or a duplicate ID within a plugin still fails registration; a duplicate semantic claim **between valid plugins** should affect only that position. Today v2 can reject a whole second registration for a duplicate renderer. Version and migrate that behavior explicitly. A failed renderer falls back to Pi's projected drawing or plain content; its service continues. Never substitute a different command for an unavailable pinned action. Prefer the current interaction until it completes; if its owner disappears, remove the view without answering for it.
+A conflicting contribution is a candidate, not a failed plugin. Distinguish active, waiting, shadowed, incompatible and failed. Invalid package identity or a duplicate ID within a plugin still fails registration; a duplicate semantic claim **between valid plugins** should affect only that position. v2 used to reject a whole second registration for a duplicate renderer; it now keeps both and decides the place (`plugins/providerChoices.ts`). A failed renderer falls back to Pi's projected drawing or plain content; its service continues. Never substitute a different command for an unavailable pinned action. Prefer the current interaction until it completes; if its owner disappears, remove the view without answering for it.
 
 Store local presentation preferences by frontend, contribution kind and key, with machine-specific overrides where relevant. Use stable source identities, not activation tokens. Removing a preferred provider leaves its preference dormant and shows the fallback. Re-enabling it restores the preference at the next safe render; a newer user choice wins. Offer the effective provider, reason, alternatives and reset in one conflict inspector. A different frontend may present these controls differently. Unsupported UI never prevents a separately registered service from running. Uncoordinated raw DOM or global keyboard handlers in trusted code are outside this guarantee.
 
@@ -146,7 +137,7 @@ Compare the [DSH slot shapes](https://github.com/deepseek-ai/deepseek-harness/bl
 
 ### Binding and teardown order
 
-1. The registry creates one activation identity on successful registration, with rollback for resources allocated while activating. Derive source ID, registration ID, activity declarations and backend revision from the host. Target machine and code origin can differ. Never use a contribution's display ID as authority.
+1. The registry creates one activation identity on successful registration, with rollback for resources allocated while activating. Derive source ID, registration ID and backend revision from the host. Target machine and code origin can differ. Never use a contribution's display ID as authority.
 2. A frontend reports selection changes synchronously to the runtime. When a relevant key changes, retire the old visit **before** publishing the new one. Resolve retained handles by generation, not just equality of IDs. Stable identity survives ordinary renders, connection loss and a matching creation receipt. `/new` is a new conversation. Session-only changes do not retire an unchanged workspace.
 3. Admission checks the caller, scope, target revision and operation. A command needing a prerequisite read checks again after the wait, before dispatch. Capture primitive IDs and any destination once. UI effects check the exact visit and intent again after every wait. Denial, absence and transport failure are different answers.
 4. A browser toggle first closes admission, drops subscriptions and retry demand, then calls plugin cleanup once and removes its contributions. Cleanup must still be able to release already-held resources. One failing disposer cannot skip a sibling. A new activation with the same ID never reopens old handles. Server `start`/`stop`, restart-required cases and Pi `session_shutdown` keep their separate contracts.
@@ -161,16 +152,16 @@ Lifecycle checks prevent accidental misrouting, not malicious code. Existing bro
 - **Git and Goals:** Git binds requests to a workspace backend and revision. Goals has both a workspace page and all-machine reads. Keep the latter independent of panel visits. An invalidation is a hint to reread the correct resource, not a grant to mutate a different workspace.
 - **Extension bus:** one retained baseline per selected scope, with epoch and revision gap repair. Scope change or disposal drops retry timers even if nobody calls another bus method. On an audience change, notify a reader losing access with unknown, not a previous private value. Do not conflate a request's result with a permission to redraw. Preserve the [resource URL exception](../plugin-api.md#files-an-extension-names).
 
-## Proposed delivery and proof
+## Delivery and proof
 
-Each row requires an independent non-UI caller, the default frontend on desktop and coarse-pointer phone where applicable, a failure case and review before the next row. No gate is claimed complete by this proposal.
+Each row requires an independent non-UI caller, the default frontend on desktop and coarse-pointer phone where applicable, a failure case and review before the next row. Rows 4a to 4d are shipped; row 5 is not.
 
 | Gate | Smallest change | Failure that must be observed |
 | --- | --- | --- |
 | 4a. Session channels | Move the bus reader and retry owner from the plugin layer into the runtime. Adapt declared channels under an activation and visit. | A → B → A, plugin off/on with the same ID, retry after disposal, unchanged value with changed audience, in-flight reply, retained resource link, pending Pi dialog on reload. |
 | 4b. Files and backend | Bind machine, project, workspace, target and backend revision once. Separate upload receipt from explorer refresh. | Same workspace ID on two projects, held write then Back, old badge callback, partial batch, explicit cancellation, refusal and revision change. |
 | 4c. Terminals | Separate PTY lifetime, browser attachment, run tracking and intent to open a view. | Switch during start, reconnect without a second shell, old socket input rejected, two readers releasing independently, command completes after leaving, no orphan poll or late focus. |
-| 4d. Registration | Complete activation cleanup and expose only declared, renderer-neutral capabilities. Keep the default v2 adapter. | Throw during activate/dispose, remote vs gateway copies, settings update, withheld backend, reconnect after missed toggle and mixed renderer support. |
+| 4d. Registration | Resolve conflicting contributions per place instead of failing a plugin, queue dialogs between plugins, give a page an explicit task lifetime, and carry a remote copy's declared session commands. Keep the default v2 adapter. | Throw during activate/dispose, remote vs gateway copies, settings update, withheld backend, reconnect after missed toggle and mixed renderer support. |
 | 5. Root | Compose a runtime without `PiWebApp`. Prove a minimal second frontend before designing a public root selector. | Boot, deep link, send, answer a dialog, reopen, back, missing optional renderer, root failure and recovery. Check one outbox sender and no hidden Lit app. |
 
 Before shipping a second root, verify compatibility and recovery independently. Do not make a new permission system a prerequisite. This draft makes no choice of UI framework or package format.

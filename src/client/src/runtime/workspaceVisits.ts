@@ -1,12 +1,19 @@
 import type { Workspace } from "../../../shared/apiTypes";
 import type { AppState } from "../appState";
 import { selectedMachineId } from "../controllers/types";
+import { LOCAL_MACHINE_ID } from "../machineKeys";
 
 type Selection = Pick<AppState, "selectedMachine" | "selectedProject" | "selectedWorkspace" | "workspaces" | "machines">;
 
 export function machineTarget(state: Pick<Selection, "machines" | "selectedMachine">, id = selectedMachineId(state)): string {
   const machine = state.machines.find((item) => item.id === id) ?? (state.selectedMachine?.id === id ? state.selectedMachine : undefined);
   return JSON.stringify([id, machine?.kind ?? "local", machine?.connectFrom, machine?.baseUrl]);
+}
+
+/** A task's machine as it is reached now, or undefined once the machine is no longer listed; the local machine always is. */
+function taskTarget(state: Pick<Selection, "machines" | "selectedMachine">, machineId: string): string | undefined {
+  const listed = machineId === LOCAL_MACHINE_ID || state.selectedMachine?.id === machineId || state.machines.some((machine) => machine.id === machineId);
+  return listed ? machineTarget(state, machineId) : undefined;
 }
 
 function address(workspace: Workspace): string {
@@ -43,9 +50,14 @@ class Visit {
   }
 }
 
-/** Panels follow the selected folder. Picker labels follow their own row, which need not be selected. */
+/**
+ * Panels follow the selected folder. Picker labels follow their own row, which need not be selected.
+ * A task follows neither: it is work a plugin chose to go on with after its view, and ends with the
+ * plugin, the client, or the machine it was started on being removed or reached another way.
+ */
 export class WorkspaceVisits {
   private readonly client = new Visit("client");
+  private readonly tasks = new Map<string, Visit>();
   private machine: Visit | undefined;
   private panel: Visit | undefined;
   private readonly labels = new Map<string, Visit>();
@@ -55,6 +67,18 @@ export class WorkspaceVisits {
 
   taskOwner(owner?: AbortSignal): AbortSignal {
     return this.client.bind(owner);
+  }
+
+  task(machineId: string, owner?: AbortSignal): AbortSignal {
+    const key = taskTarget(this.source(), machineId);
+    const previous = this.tasks.get(machineId);
+    if (key !== undefined && previous?.key === key) return previous.bind(owner);
+    previous?.retire();
+    this.tasks.delete(machineId);
+    const visit = new Visit(key ?? "gone");
+    if (this.disposed || key === undefined) visit.retire();
+    else this.tasks.set(machineId, visit);
+    return visit.bind(owner);
   }
 
   machineVisit(): Visit {
@@ -83,9 +107,14 @@ export class WorkspaceVisits {
   }
 
   changed(previous: Selection): void {
-    if (this.machine === undefined && this.panel === undefined && this.labels.size === 0) return;
+    if (this.machine === undefined && this.panel === undefined && this.labels.size === 0 && this.tasks.size === 0) return;
     const state = this.source();
     if (previous.selectedMachine !== state.selectedMachine || previous.machines !== state.machines) {
+      for (const [machineId, task] of this.tasks) {
+        if (task.key === taskTarget(state, machineId)) continue;
+        this.tasks.delete(machineId);
+        task.retire();
+      }
       if (machineTarget(previous) !== machineTarget(state)) {
         this.clearMachine();
         return;
@@ -113,6 +142,8 @@ export class WorkspaceVisits {
   dispose(): void {
     this.disposed = true;
     this.client.retire();
+    for (const task of this.tasks.values()) task.retire();
+    this.tasks.clear();
     this.clearMachine();
   }
 
