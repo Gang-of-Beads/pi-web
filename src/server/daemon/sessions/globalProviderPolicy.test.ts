@@ -137,7 +137,7 @@ function registerProjectConfigProvider(runtime: Awaited<ReturnType<typeof create
 type ProviderConfigInput = NonNullable<ReturnType<ModelRuntime["getRegisteredProviderConfig"]>>;
 
 describe("bootstrapAndFreezeGlobalExtensionProviders", () => {
-  it("captures the global baseline before making every later provider mutation a no-op", async () => {
+  it("captures the global baseline, then ignores later mutations of it and keeps a native provider under a new id", async () => {
     const agentDir = await agentDirWithExtension(`
       export default function (pi) {
         pi.registerProvider("global-config", {
@@ -183,13 +183,17 @@ describe("bootstrapAndFreezeGlobalExtensionProviders", () => {
       registerProjectConfigProvider(runtime);
       runtime.registerNativeProvider(nativeProvider("project-native", "project-native-secret-name"));
       runtime.unregisterProvider("project-only");
+      runtime.registerNativeProvider(nativeProvider(TEST_MODEL_PROVIDER, "built-in-secret-name"));
     }
 
-    expect(runtime.getRegisteredProviderIds()).toEqual(["global-config"]);
+    // A provider first registered after the bootstrap is kept: new
+    // accounts and late extension loads must not wait for a restart.
+    // A built-in is not new: every workspace already had it.
+    expect([...runtime.getRegisteredProviderIds()].sort()).toEqual(["global-config", "project-native"]);
     expect(runtime.getRegisteredProviderConfig("global-config")).toBe(baselineConfig);
     expect(runtime.getRegisteredNativeProvider("global-config")).toBeUndefined();
     expect(runtime.getRegisteredProviderConfig("project-config")).toBeUndefined();
-    expect(runtime.getRegisteredNativeProvider("project-native")).toBeUndefined();
+    expect(runtime.getRegisteredNativeProvider("project-native")).toBeDefined();
     expect(runtime.getModel(TEST_MODEL_PROVIDER, TEST_MODEL_ID)).toBe(builtInModel);
 
     const ignoredMutations = entries
@@ -200,9 +204,10 @@ describe("bootstrapAndFreezeGlobalExtensionProviders", () => {
       { context: "global-provider-bootstrap", operation: "registerNativeProvider", providerId: "global-config" },
       { context: "global-provider-bootstrap", operation: "unregisterProvider", providerId: "global-config" },
       { context: "global-provider-bootstrap", operation: "registerProvider", providerId: "project-config" },
-      { context: "global-provider-bootstrap", operation: "registerNativeProvider", providerId: "project-native" },
       { context: "global-provider-bootstrap", operation: "unregisterProvider", providerId: "project-only" },
+      { context: "global-provider-bootstrap", operation: "registerNativeProvider", providerId: TEST_MODEL_PROVIDER },
     ]);
+    expect(entries.filter((entry) => entry.message === "registered a provider first seen after global bootstrap").map((entry) => entry.details["providerId"])).toEqual(["project-native"]);
     expect(JSON.stringify(ignoredMutations)).not.toContain("secret");
   });
 
@@ -250,12 +255,12 @@ describe("bootstrapAndFreezeGlobalExtensionProviders", () => {
     await runtime.refresh();
     await runtime.refresh();
 
-    expect([...runtime.getRegisteredProviderIds()].sort()).toEqual(baselineRegisteredIds);
-    expect(runtime.getProviders().map((provider) => provider.id).sort()).toEqual(baselineProviderIds);
+    expect([...runtime.getRegisteredProviderIds()].sort()).toEqual([...baselineRegisteredIds, "project-native"].sort());
+    expect(runtime.getProviders().map((provider) => provider.id).sort()).toEqual([...baselineProviderIds, "project-native"].sort());
     expect(runtime.getRegisteredProviderConfig("global-config")).toBe(baselineConfig);
     expect(runtime.getRegisteredNativeProvider("global-native")).toBe(baselineNative);
     expect(runtime.getRegisteredProviderConfig("project-config")).toBeUndefined();
-    expect(runtime.getRegisteredNativeProvider("project-native")).toBeUndefined();
+    expect(runtime.getRegisteredNativeProvider("project-native")).toBeDefined();
     expect(runtime.getModel("global-config", "global-model")).toBeDefined();
     expect(runtime.getModel(TEST_MODEL_PROVIDER, TEST_MODEL_ID)).toBeDefined();
   });
@@ -278,7 +283,7 @@ describe("bootstrapAndFreezeGlobalExtensionProviders", () => {
     expect(() => { registerProjectConfigProvider(runtime); }).not.toThrow();
     expect(() => { runtime.registerNativeProvider(nativeProvider("project-native")); }).not.toThrow();
     expect(() => { runtime.unregisterProvider("project-only"); }).not.toThrow();
-    expect(runtime.getRegisteredProviderIds()).toEqual([]);
+    expect(runtime.getRegisteredProviderIds()).toEqual(["project-native"]);
   });
 
   it("applies a models-only refresh from a known provider and rebases the baseline", async () => {

@@ -99,16 +99,33 @@ function freezeProviderMutations(
   logger: GlobalProviderBootstrapLogger,
   configBaseline: Map<string, RegisteredProviderConfig>,
 ): void {
+  /**
+   * Every id the runtime answers for stays frozen, unless it was first added here: the ids at the
+   * freeze, and any the runtime gains on its own afterward (a provider written into `models.json`
+   * while the daemon runs). An id outside that is in no workspace's catalog, so a provider
+   * registered under it adds to what every workspace has and changes nothing a workspace had
+   * (#179). Replacing a built-in is not such an addition.
+   *
+   * `lateIds` never shrinks: an id first added here stays its extensions' to register and
+   * unregister for the daemon's life. Otherwise an account removed and added again would read as
+   * frozen whenever something else still answered for its id, such as virtual models under it.
+   */
+  const idsAtTheFreeze: ReadonlySet<string> = new Set([
+    ...runtime.getProviders().map((provider) => provider.id),
+    ...runtime.getRegisteredProviderIds(),
+    ...configBaseline.keys(),
+  ]);
+  const lateIds = new Set<string>();
+  const isFrozen = (providerId: string): boolean => {
+    if (lateIds.has(providerId)) return false;
+    return idsAtTheFreeze.has(providerId) || runtime.getProviders().some((provider) => provider.id === providerId);
+  };
   const originalMethods: ProviderMutationMethods = {
     registerNativeProvider: runtime.registerNativeProvider.bind(runtime),
     registerProvider: runtime.registerProvider.bind(runtime),
     unregisterProvider: runtime.unregisterProvider.bind(runtime),
   };
-  const loggedProviderIds: Record<ProviderMutationOperation, Set<string>> = {
-    registerNativeProvider: new Set(),
-    registerProvider: new Set(),
-    unregisterProvider: new Set(),
-  };
+  const loggedOnce = new Set<string>();
   // Logging must never turn a provider mutation into an extension failure.
   const logQuietly = (details: Record<string, unknown>, message: string): void => {
     try {
@@ -117,11 +134,15 @@ function freezeProviderMutations(
       // Intentionally ignored; the mutation decision already stands.
     }
   };
+  /** One line per decision, operation and provider for the daemon's life: an extension that repeats itself cannot flood the log. */
+  const logOnce = (operation: ProviderMutationOperation, providerId: string, message: string): void => {
+    const key = JSON.stringify([message, operation, providerId]);
+    if (loggedOnce.has(key)) return;
+    loggedOnce.add(key);
+    logQuietly({ context: LOG_CONTEXT, operation, providerId }, message);
+  };
   const logIgnoredMutation = (operation: ProviderMutationOperation, providerId: string): void => {
-    const loggedIds = loggedProviderIds[operation];
-    if (loggedIds.has(providerId)) return;
-    loggedIds.add(providerId);
-    logQuietly({ context: LOG_CONTEXT, operation, providerId }, "ignored provider mutation after global bootstrap");
+    logOnce(operation, providerId, "ignored provider mutation after global bootstrap");
   };
   const frozenMethods: ProviderMutationMethods = {
     registerProvider(providerId, config) {
@@ -147,10 +168,27 @@ function freezeProviderMutations(
       );
     },
     registerNativeProvider(provider) {
-      logIgnoredMutation("registerNativeProvider", provider.id);
+      if (isFrozen(provider.id)) {
+        logIgnoredMutation("registerNativeProvider", provider.id);
+        return;
+      }
+      /**
+       * An added provider is an extension's to replace: an account's provider is registered again
+       * whenever its credentials or models change. Tracked and logged before pi takes it, because
+       * pi can throw after it has stored a provider, and what is stored must stay replaceable and
+       * removable.
+       */
+      lateIds.add(provider.id);
+      logOnce("registerNativeProvider", provider.id, "registered a provider first seen after global bootstrap");
+      originalMethods.registerNativeProvider(provider);
     },
     unregisterProvider(providerId) {
-      logIgnoredMutation("unregisterProvider", providerId);
+      if (!lateIds.has(providerId)) {
+        logIgnoredMutation("unregisterProvider", providerId);
+        return;
+      }
+      originalMethods.unregisterProvider(providerId);
+      logOnce("unregisterProvider", providerId, "unregistered a provider added after global bootstrap");
     },
   };
 
@@ -176,12 +214,18 @@ function freezeProviderMutations(
  * deliberately shadows the three public instance mutation methods afterward;
  * every registration replay or later call is then a logged no-op.
  *
- * The one exception is a known config provider refreshing its own model
- * catalog: a `registerProvider` call whose config matches the recorded
- * baseline in every field except `models` is applied, because a catalog is a
- * property of the provider rather than of the project. Native registration
- * stays fully frozen — it passes a whole `Provider` object with no comparable
- * config — as does unregistration.
+ * Two things still change afterward. A known config provider may refresh its
+ * own model catalog: a `registerProvider` call whose config matches the
+ * recorded baseline in every field except `models` is applied, because a
+ * catalog is a property of the provider rather than of the project. And a
+ * native provider registered under an id the runtime does not answer for is
+ * added, since an account added while the daemon runs must not wait for a
+ * restart (#179); that provider may be registered again and unregistered, by
+ * any extension. It is visible to every session of the machine, whichever
+ * extension registered it, because the runtime is shared. For every other id
+ * the runtime answers for, built-ins included, native registration and
+ * unregistration stay frozen, as does a config registration for an id with no
+ * baseline.
  *
  * `extensionPaths` are the host's extra extension files (a test stack's fixtures,
  * `HostContributions.extensionPaths`): sessions load them too, so the providers
