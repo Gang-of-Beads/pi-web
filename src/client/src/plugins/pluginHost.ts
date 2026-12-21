@@ -11,6 +11,7 @@ import { describeError } from "../notice";
 import { storedDeviceId } from "../operationLog";
 import type { ClientPorts, ClientRuntime } from "../runtime/clientRuntime";
 import { sessionWorkSettled } from "../sessionWorkSettled";
+import { Appearance } from "./appearance";
 import { DialogQueue } from "./dialogQueue";
 import { loadExternalPlugins, type ExternalPluginLoadResult } from "./external";
 import { PluginFleetHost, type FleetMachineManagement } from "./pluginFleetHost";
@@ -19,7 +20,7 @@ import { createPluginLoadRetry } from "./pluginLoadRetry";
 import { PluginRegistry } from "./registry";
 import { runAskedBy, runStartTranscript } from "./runAskedBy";
 import { sessionSelectionFacts } from "./sessionSelectionFacts";
-import type { PiWebPlugin, PluginSettings, QualifiedContributionId } from "./types";
+import type { PiWebPlugin, PluginContributionKind, PluginSettings, QualifiedContributionId } from "./types";
 
 /**
  * What the plugins' host asks of the frontend it serves. Every member is optional: a frontend
@@ -28,15 +29,15 @@ import type { PiWebPlugin, PluginSettings, QualifiedContributionId } from "./typ
 export interface PluginHostPorts {
   /** A registration pass ended: plugins may have come or gone, and those running may have new settings. */
   pluginsChanged?(): void;
-  /** The plugins of the PI WEB serving this page have had their first load, complete or not. */
-  gatewayPluginsSettled?(): void;
   /** A plugin's load failure was recorded or cleared. */
   failuresChanged?(): void;
   /** Where plugin dialogs are drawn. Without it `ui.showDialog` and `ui.confirm` throw: a question nobody was shown has no answer. */
   dialogs?: PluginDialogHost;
-  /** The frontend's own actions, registered first as the plugin `core`. */
+  /** The frontend's own actions, registered first as the plugin `core`. Omitted, there is no `core` plugin: the action list holds what plugins contribute, and a reserved action runs only when a plugin brings it. */
   corePlugin?: PiWebPlugin;
   openPage?(pageId: QualifiedContributionId): void;
+  /** Whether this frontend brings contributions of a kind to the reader (`PluginActivationContext.presents`). Unanswered, none is presented: there is no frontend. */
+  presents?(kind: PluginContributionKind): boolean;
   /** How this frontend opens a session a plugin named; without it the client opens it and nothing is presented. */
   openSession?(target: { readonly machineId: string; readonly sessionId: string }, signal: AbortSignal): Promise<FleetOpenResult>;
   /** The frontend's machine dialogs (add, rename, remove); a plugin asking for a missing one is answered `unsupported`. Opening a machine's own PI WEB and checking a machine again need no frontend and are done by the host unless answered here. */
@@ -44,6 +45,8 @@ export interface PluginHostPorts {
   readPiWebStatus?(machineId: string, options?: { readonly fresh?: boolean }): Promise<unknown>;
   /** A plugin started this machine's update. */
   updateStarted?(machineId: string): void;
+  /** Read this PI WEB's config again and hand its theme to `appearance.configRead`: a write of the shared theme failed. */
+  rereadConfig?(): Promise<void>;
 }
 
 /**
@@ -58,6 +61,8 @@ export class PluginHost {
   /** What browser plugins read of the fleet, and the facts they hear (issue #57). Built before the registry, which opens one per plugin as it registers. */
   readonly fleet: PluginFleetHost;
   readonly registry: PluginRegistry;
+  /** The look of the page: the reader's choice of theme, painted under every frontend. The frontend starts it and hands it what it reads of this PI WEB's config. */
+  readonly appearance: Appearance;
   /** The frontend's machine dialogs as far as it has them, with what the host does for every frontend. */
   readonly management: Partial<FleetMachineManagement>;
   /** Plugins this browser could not load or register, per machine id, then source plugin id; a new map on every change. */
@@ -82,6 +87,12 @@ export class PluginHost {
       },
       ...ports.management,
     };
+    this.appearance = new Appearance({
+      themes: () => this.registry.getThemes(),
+      themePairs: () => this.registry.getThemePairs(),
+      painted: (themeId) => { this.registry.emit({ kind: "theme-applied", themeId }); },
+      rereadConfig: () => ports.rereadConfig?.() ?? Promise.resolve(),
+    });
     this.fleet = new PluginFleetHost({
       roster: client.roster,
       directory: client.directory,
@@ -108,6 +119,8 @@ export class PluginHost {
         ports.updateStarted?.(machineId);
       },
       ...(ports.openPage === undefined ? {} : { openPage: (pageId: QualifiedContributionId) => { this.openPage(pageId); } }),
+      presents: (kind) => ports.presents?.(kind) ?? false,
+      appearance: this.appearance.api,
       fleet: this.fleet,
       fetchJson: (path, init) => request<unknown>(path, (value) => value, {
         ...(init?.method === undefined ? {} : { method: init.method }),
@@ -117,11 +130,12 @@ export class PluginHost {
     if (ports.corePlugin !== undefined) this.registry.register({ id: "core", plugin: ports.corePlugin });
   }
 
-  /** Ends every plugin, then what they read of the fleet, then the retries of loads that failed. The client outlives this. */
+  /** Ends every plugin, then what they read of the fleet, then the retries of loads that failed, and stops following the system's light and dark. The client outlives this. */
   dispose(): void {
     this.registry.dispose();
     this.fleet.dispose();
     this.pluginRetry.dispose();
+    this.appearance.stop();
   }
 
   /** The reader's selection changed: plugins hear the documented `session-left` and `session-selected`. */
@@ -178,7 +192,7 @@ export class PluginHost {
       if (!complete && this.gatewayPluginLoadPromise === load) this.gatewayPluginLoadPromise = undefined;
       if (this.gatewayPluginsSettled) return;
       this.gatewayPluginsSettled = true;
-      this.ports.gatewayPluginsSettled?.();
+      this.appearance.pluginsSettled();
     });
     this.gatewayPluginLoadPromise = load;
     return load;
@@ -315,6 +329,7 @@ export class PluginHost {
         }
       }
       this.followPluginSettings(result.settings);
+      this.appearance.pluginsChanged();
       this.ports.pluginsChanged?.();
       if (!complete) this.pluginRetry.failed();
       return complete;

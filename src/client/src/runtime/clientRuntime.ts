@@ -82,10 +82,13 @@ export interface ClientPorts extends Pick<SessionControllerDependencies, "replac
    * nowhere, while its row still says they went back.
    */
   returnWords?: RestoreWords & NonNullable<SessionControllerDependencies["returnToComposer"]>;
+  /** The session on screen has its transcript and status: an owner that restores a scroll position or a focus does it now. */
   selectedSessionReady?(selection: SelectedSessionReady): void;
+  /** A sign-in dialog is about to open: an owner whose dialogs take a history entry pushes it. Omitted, nothing is pushed, and an owner that draws no sign-in dialog shows none. */
   noteDialogOpening?(): void;
   /** Whether choosing a workspace also opens its preferred session; a layout that shows one column at a time says no. */
   opensPreferredSession?(): boolean;
+  /** The projects of a machine were listed again. */
   projectsListingChanged?(): void;
   /** How this owner moves to a machine, shows the session it opened and records it (runtime/sessionOpener.ts). Without `move` the client selects the machine itself. */
   opening?: {

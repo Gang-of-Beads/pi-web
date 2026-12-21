@@ -68,8 +68,8 @@ import { projectFolderFlag } from "../projectFolder";
 import { projectTrustActions } from "../projectTrustActions";
 import { workspaceViewTransition } from "../workspaceViewTransition";
 import { refreshOnReturn, workspaceChangeVerdict, type WorkspaceScope } from "../workspaceChange";
-import type { PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceHost, WorkspaceLabelItem, PluginDialog, PluginDialogHandle, NavSectionContext } from "../plugins/types";
-import { CORE_MATERIAL_LIGHT_THEME_ID, isNativeThemeId, applyNativeMaterialLightTheme, CORE_MATERIAL_DARK_THEME_ID, DEFAULT_THEME_PREFERENCE, NATIVE_THEME_CHOICES, applyNativeMaterialDarkTheme, applyPiWebTheme, findThemePairForTheme, readStoredThemePreference, resolveThemePreference, resolvedThemePreferenceId, selectableThemeContributions, serializedThemePreference, writeStoredThemePreference, type ThemePreference, type ThemePreferenceResolution } from "../theme";
+import type { PluginContributionKind, PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceHost, WorkspaceLabelItem, PluginDialog, PluginDialogHandle, NavSectionContext } from "../plugins/types";
+import { NATIVE_THEME_CHOICES, selectableThemeContributions, type ThemePreferenceResolution } from "../theme";
 import { corePlugin } from "../plugins/core";
 import { pageHost, type PageHostPorts } from "../plugins/pageHost";
 import { ActionContexts, type ActionPorts } from "../plugins/actionContexts";
@@ -336,6 +336,8 @@ function forgetTabValue(key: string): void {
 
 
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
+/** Kinds the registry still accepts and no surface of this app draws any more (docs/plugin-api.md: the retired context sheet). */
+const UNDRAWN_KINDS: ReadonlySet<PluginContributionKind> = new Set<PluginContributionKind>(["navSections", "workspaceLabels"]);
 
 /** Why a session whose folder is gone did not continue in the project chosen for it, when no folder there was chosen. */
 const NO_FOLDER_TO_CONTINUE_IN: Readonly<Record<"none" | "unread", (project: string) => string>> = {
@@ -617,7 +619,6 @@ export class PiWebApp extends LitElement {
   });
   private readonly panelCollapse = new PanelCollapseController(this);
   private readonly panelResize = new PanelResizeController(this);
-  private readonly systemLightThemeMedia = typeof window !== "undefined" && "matchMedia" in window ? window.matchMedia("(prefers-color-scheme: light)") : undefined;
   private terminalAutoStartWorkspaceId: string | undefined;
   /** Tiles per row in the Navigate lists, per layout, from PI WEB's config (listTiles.ts). */
   @state() private listTiles: PiWebListTilesConfig | undefined;
@@ -678,23 +679,9 @@ export class PiWebApp extends LitElement {
     requestRender: () => { this.requestUpdate(); },
     actionFailed: (title, error) => { this.handleMessageActionFailed(title, error); },
   });
-  private themePreference: ThemePreference = readStoredThemePreference() ?? DEFAULT_THEME_PREFERENCE;
-  @state() private activeThemeId: QualifiedContributionId | undefined;
-  /** The stored spelling of the preference the applied look was painted for; see themePaint. */
-  private paintedPreference: string | undefined;
-  /**
-   * Whether the gateway's plugins have had their first load. Until then a plugin theme that is not
-   * registered yet keeps the look index.html painted from the last visit instead of falling back to
-   * Material for a moment (#76); after it, a theme that is still missing falls back to the side of
-   * Material the system prefers.
-   */
-  private themePluginsSettled = false;
-  /** Whether this PI WEB shares one theme across its browsers (config `theme`); undefined until the config is read. */
-  @state() private sharedTheme: boolean | undefined;
-  @state() private sharedThemeError = "";
-  private sharedThemeWrites: Promise<void> = Promise.resolve();
-  private sharedThemeWritesPending = 0;
-  private sharedThemeWritesStarted = 0;
+  /** The page's look: this app draws the pickers, the plugin host owns the choice and paints it. */
+  private readonly appearance = this.pluginHost.appearance;
+  private stopFollowingAppearance: () => void = () => undefined;
   @state() private isRefreshingApp = false;
   private transientErrorTimer: number | undefined;
   private bannerShownAt: number | undefined;
@@ -1097,9 +1084,6 @@ export class PiWebApp extends LitElement {
       // server upgraded while the phone slept should be offered, not hidden.
       void this.checkClientFreshness();
     }
-  };
-  private readonly onSystemLightThemeChange = () => {
-    if (this.themePreference.auto) this.applyPreferredTheme(false);
   };
   private get routeRestoreInProgress(): boolean {
     return this.routeRestoreDepth > 0;
@@ -1631,8 +1615,8 @@ export class PiWebApp extends LitElement {
     window.addEventListener("keydown", this.onUnclaimedKey);
     window.addEventListener("dragover", this.refuseStrayFileDrop);
     window.addEventListener("drop", this.refuseStrayFileDrop);
-    this.systemLightThemeMedia?.addEventListener("change", this.onSystemLightThemeChange);
-    this.applyPreferredTheme(false);
+    this.stopFollowingAppearance = this.appearance.subscribe(() => { this.requestUpdate(); });
+    this.appearance.start();
     this.client.start();
     this.syncSessionUnreadMachines();
     this.piWebStatus.start();
@@ -1750,7 +1734,7 @@ export class PiWebApp extends LitElement {
     window.removeEventListener("keydown", this.onUnclaimedKey);
     window.removeEventListener("dragover", this.refuseStrayFileDrop);
     window.removeEventListener("drop", this.refuseStrayFileDrop);
-    this.systemLightThemeMedia?.removeEventListener("change", this.onSystemLightThemeChange);
+    this.stopFollowingAppearance();
     this.keyboard.reset();
     this.piWebStatus.stop();
     if (this.workspaceDeletionPollTimer !== undefined) window.clearInterval(this.workspaceDeletionPollTimer);
@@ -1782,18 +1766,13 @@ export class PiWebApp extends LitElement {
   /** What this app answers for the plugins' host: its dialog surface, its own actions, its navigation and its machine dialogs. */
   private pluginHostPorts(): PluginHostPorts {
     return {
-      pluginsChanged: () => {
-        this.applyPreferredTheme(false);
-        this.requestUpdate();
-      },
-      gatewayPluginsSettled: () => {
-        this.themePluginsSettled = true;
-        this.applyPreferredTheme(false);
-      },
+      pluginsChanged: () => { this.requestUpdate(); },
+      rereadConfig: () => this.loadClientConfig(),
       failuresChanged: () => { this.requestUpdate(); },
       dialogs: { showDialog: (dialog) => this.openPluginDialog(dialog) },
       corePlugin,
       openPage: (pageId) => { this.goTo(pageId); },
+      presents: (kind) => !UNDRAWN_KINDS.has(kind),
       openSession: (target, signal) => this.openSessionFromQuickSwitcher(target.sessionId, target.machineId, signal),
       readPiWebStatus: (machineId, options) => this.piWebStatusController.read(machineId, options),
       updateStarted: (machineId) => { this.followStartedUpdate(machineId); },
@@ -2051,14 +2030,11 @@ export class PiWebApp extends LitElement {
    * would undo the pick it carries, so such a read does not adopt the theme.
    */
   private async loadClientConfig(): Promise<void> {
-    const writesStarted = this.sharedThemeWritesStarted;
-    const quiet = this.sharedThemeWritesPending === 0;
+    const adoptSharedTheme = this.appearance.configRead();
     try {
       const config = (await configApi.config()).effectiveConfig;
       this.applyClientConfig(config);
-      if (quiet && this.sharedThemeWritesPending === 0 && writesStarted === this.sharedThemeWritesStarted) {
-        this.adoptSharedTheme(config.theme);
-      }
+      adoptSharedTheme(config.theme);
     } catch (error) {
       console.warn("Failed to load PI WEB config", error);
     }
@@ -5648,9 +5624,9 @@ export class PiWebApp extends LitElement {
   private openThemeDialog() {
     const registeredThemes = this.plugins.getThemes();
     const themes = selectableThemeContributions(registeredThemes);
-    const resolution = this.resolveCurrentThemePreference(registeredThemes);
-    const selectedThemeId = this.selectedThemePreferenceId();
-    const autoValue = this.themePreference.auto ? THEME_AUTO_OFF_VALUE : THEME_AUTO_ON_VALUE;
+    const resolution = this.appearance.resolution(registeredThemes);
+    const selectedThemeId = this.appearance.selectedThemeId();
+    const autoValue = this.appearance.preference.auto ? THEME_AUTO_OFF_VALUE : THEME_AUTO_ON_VALUE;
     this.pushModalLayerFrame();
     this.setState({
       themeDialog: {
@@ -5659,7 +5635,7 @@ export class PiWebApp extends LitElement {
         options: [
           {
             value: autoValue,
-            label: `Auto ${this.themePreference.auto ? "✓ on" : "off"}`,
+            label: `Auto ${this.appearance.preference.auto ? "✓ on" : "off"}`,
             description: this.autoThemeDescription(resolution),
           },
           ...NATIVE_THEME_CHOICES.map((theme) => ({
@@ -5677,164 +5653,36 @@ export class PiWebApp extends LitElement {
     });
   }
 
-  /**
-   * Apply a theme chosen from the appearance panel and remember it. An
-   * explicit pick wins outright: the owner chose Clay Paper, saw "chosen,
-   * but following your system" render dark, and reported the light theme
-   * as broken - a choice that something else can override is not a choice.
-   * Auto pair-following is its own toggle, re-armed deliberately.
-   */
-  private selectTheme(themeId: QualifiedContributionId): void {
-    const resolvedId = resolvedThemePreferenceId(themeId, this.plugins.getThemes());
-    if (isNativeThemeId(resolvedId)) {
-      this.themePreference = { themeId: resolvedId, auto: false };
-      this.applyPreferredTheme(true);
-      this.shareThemePreference();
-      return;
-    }
-    const theme = this.plugins.getThemes().find((candidate) => candidate.id === resolvedId);
-    if (theme === undefined) return;
-    this.themePreference = { themeId: theme.id, auto: false };
-    this.applyPreferredTheme(true);
-    this.shareThemePreference();
-  }
-
-  /** A browser that opens this PI WEB takes its shared theme; a matching choice changes nothing. */
-  private adoptSharedTheme(theme: PiWebConfigValues["theme"]): void {
-    this.sharedTheme = theme !== undefined;
-    if (theme === undefined || (theme.themeId === this.themePreference.themeId && theme.auto === this.themePreference.auto)) return;
-    this.themePreference = { themeId: theme.themeId, auto: theme.auto };
-    this.applyPreferredTheme(true);
-  }
-
-  private shareThemePreference(): void {
-    if (this.sharedTheme === true) this.writeSharedTheme(this.themePreference);
-  }
-
-  private setSharedTheme(share: boolean): void {
-    this.sharedTheme = share;
-    this.writeSharedTheme(share ? this.themePreference : null);
-  }
-
-  /**
-   * Writes run one at a time, so the last choice made is the one the config keeps. The page already
-   * shows that choice, so only the last pending write may settle the switch; when it fails, the
-   * gateway's config is read again so the switch and theme show what it actually holds.
-   */
-  private writeSharedTheme(theme: ThemePreference | null): void {
-    const value = theme === null ? null : { themeId: theme.themeId, auto: theme.auto };
-    this.sharedThemeWritesPending += 1;
-    this.sharedThemeWritesStarted += 1;
-    this.sharedThemeWrites = this.sharedThemeWrites.then(async () => {
-      try {
-        const response = await configApi.saveSharedTheme(value);
-        this.sharedThemeError = "";
-        if (this.sharedThemeWritesPending === 1) this.sharedTheme = response.config.theme !== undefined;
-        this.sharedThemeWritesPending -= 1;
-      } catch (error) {
-        this.sharedThemeError = `${value === null ? "Sharing the theme could not be turned off" : "The shared theme was not saved"}: ${describeError(error)}`;
-        this.sharedThemeWritesPending -= 1;
-        if (this.sharedThemeWritesPending === 0) await this.loadClientConfig();
-      }
-    });
-  }
-
-  /**
-   * Follow the system's light/dark preference, using the pair the chosen theme
-   * belongs to. Without a pair there is nothing to switch between, so the
-   * switch is left off rather than silently doing nothing.
-   */
-  private setFollowSystemTheme(follow: boolean): void {
-    this.themePreference = { themeId: this.themePreference.themeId, auto: follow };
-    this.applyPreferredTheme(true);
-    this.shareThemePreference();
-  }
-
   private pickTheme(value: string) {
     this.setState({ themeDialog: undefined });
     if (value === THEME_AUTO_ON_VALUE || value === THEME_AUTO_OFF_VALUE) {
-      this.setFollowSystemTheme(value === THEME_AUTO_ON_VALUE);
+      this.appearance.setFollowSystemTheme(value === THEME_AUTO_ON_VALUE);
       return;
     }
     if (!value.startsWith(THEME_OPTION_PREFIX)) return;
     const themeId = value.slice(THEME_OPTION_PREFIX.length);
     const chosen = [...NATIVE_THEME_CHOICES, ...this.plugins.getThemes()].find((candidate) => candidate.id === themeId);
-    if (chosen !== undefined) this.selectTheme(chosen.id);
-  }
-
-  private applyPreferredTheme(persist: boolean): void {
-    const resolvedId = resolvedThemePreferenceId(this.themePreference.themeId, this.plugins.getThemes());
-    if (resolvedId !== this.themePreference.themeId) {
-      this.themePreference = { ...this.themePreference, themeId: resolvedId };
-      persist = true;
-    }
-    const resolution = this.resolveCurrentThemePreference();
-    const theme = resolution.activeTheme;
-    if (persist) writeStoredThemePreference(this.themePreference);
-    const preference = serializedThemePreference(this.themePreference);
-    if (theme === undefined) {
-      const native = isNativeThemeId(this.themePreference.themeId);
-      if (!native && !this.themePluginsSettled) return;
-      const followsSystem = this.themePreference.auto || !native;
-      const nativeId = followsSystem
-        ? (this.systemPrefersLight() ? CORE_MATERIAL_LIGHT_THEME_ID : CORE_MATERIAL_DARK_THEME_ID)
-        : (this.themePreference.themeId === CORE_MATERIAL_LIGHT_THEME_ID ? CORE_MATERIAL_LIGHT_THEME_ID : CORE_MATERIAL_DARK_THEME_ID);
-      if (this.activeThemeId === nativeId && this.paintedPreference === preference) return;
-      this.activeThemeId = nativeId;
-      this.paintedPreference = preference;
-      if (nativeId === CORE_MATERIAL_LIGHT_THEME_ID) applyNativeMaterialLightTheme({ preference, followsSystem });
-      else applyNativeMaterialDarkTheme({ preference, followsSystem });
-      this.plugins.emit({ kind: "theme-applied", themeId: nativeId });
-      return;
-    }
-    if (theme.id === this.activeThemeId && this.paintedPreference === preference) return;
-    this.activeThemeId = theme.id;
-    this.paintedPreference = preference;
-    applyPiWebTheme(theme, { preference, followsSystem: this.themePreference.auto && resolution.selectedThemePair !== undefined });
-    this.plugins.emit({ kind: "theme-applied", themeId: theme.id });
-  }
-
-  private resolveCurrentThemePreference(themes = this.plugins.getThemes()): ThemePreferenceResolution {
-    return resolveThemePreference({
-      themes,
-      themePairs: this.plugins.getThemePairs(),
-      preference: this.themePreference,
-      prefersLight: this.systemPrefersLight(),
-    });
-  }
-
-  private selectedThemePreferenceId(): QualifiedContributionId | undefined {
-    const themes = this.plugins.getThemes();
-    const id = resolvedThemePreferenceId(this.themePreference.themeId, themes);
-    return isNativeThemeId(id) || themes.some((theme) => theme.id === id) ? id : undefined;
-  }
-
-  private themePairForTheme(themeId: QualifiedContributionId): QualifiedThemePairContribution | undefined {
-    return findThemePairForTheme(this.plugins.getThemePairs(), themeId);
-  }
-
-  private systemPrefersLight(): boolean {
-    return this.systemLightThemeMedia?.matches ?? false;
+    if (chosen !== undefined) this.appearance.selectTheme(chosen.id);
   }
 
   private autoThemeDescription(resolution: ThemePreferenceResolution): string {
-    if (!this.themePreference.auto) return "Follow the system light/dark preference when the selected theme has a pair.";
+    if (!this.appearance.preference.auto) return "Follow the system light/dark preference when the selected theme has a pair.";
     if (resolution.selectedTheme === undefined) return "Follow the system light/dark preference when the selected theme has a pair.";
     if (resolution.selectedThemePair === undefined) return "On, but the selected theme has no light/dark pair, so it will stay selected.";
-    return `On · ${resolution.selectedThemePair.name} follows the system ${this.systemPrefersLight() ? "light" : "dark"} preference.`;
+    return `On · ${resolution.selectedThemePair.name} follows the system ${this.appearance.systemPrefersLight() ? "light" : "dark"} preference.`;
   }
 
   private themeOptionLabel(theme: Pick<QualifiedThemeContribution, "id" | "name">, selectedThemeId: QualifiedContributionId | undefined): string {
     const markers = [
       ...(theme.id === selectedThemeId ? ["selected"] : []),
-      ...(theme.id === this.activeThemeId && theme.id !== selectedThemeId ? ["active"] : []),
+      ...(theme.id === this.appearance.appliedThemeId && theme.id !== selectedThemeId ? ["active"] : []),
     ];
     return markers.length === 0 ? theme.name : `${theme.name} ✓ ${markers.join(" · ")}`;
   }
 
   private themeOptionDescription(theme: QualifiedThemeContribution): string {
     const parts: string[] = [theme.colorScheme];
-    if (this.themePairForTheme(theme.id) !== undefined) parts.push("auto pair");
+    if (this.appearance.pairFor(theme.id) !== undefined) parts.push("auto pair");
     if (theme.description !== undefined) parts.push(theme.description);
     return parts.join(" · ");
   }
@@ -6575,7 +6423,7 @@ export class PiWebApp extends LitElement {
         ${this.renderSessionTreeNavigator(state)}
         ${this.sessionCleanupDialog !== undefined ? html`<session-cleanup-dialog .preview=${this.sessionCleanupDialog.preview} .previewRequest=${this.sessionCleanupDialog.previewRequest} .result=${this.sessionCleanupDialog.result} .loading=${this.sessionCleanupDialog.loading === true} .running=${this.sessionCleanupRunning()} .error=${this.sessionCleanupDialog.error ?? ""} .onPreview=${(request: SessionCleanupRequest) => { void this.previewSessionCleanup(request); }} .onRun=${(request: SessionCleanupRequest) => { this.runSessionCleanup(request); }} .onClose=${() => { this.closeSessionCleanupDialog(); }}></session-cleanup-dialog>` : null}
         ${state.themeDialog !== undefined ? html`<command-picker ?abovedialog=${this.settingsOpen} title=${state.themeDialog.title} .options=${state.themeDialog.options} .selectedValue=${state.themeDialog.selectedValue} .onPick=${(value: string) => { this.pickTheme(value); }} .onCancel=${() => { this.setState({ themeDialog: undefined }); }}></command-picker>` : null}
-        ${this.settingsOpen ? html`<settings-dialog .accessGate=${supportsPiWebCapability(state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)} .section=${this.settingsSection} .reveal=${this.settingsReveal} .onRevealed=${() => { this.settingsReveal = undefined; }} .machine=${state.selectedMachine} .machineRuntime=${this.selectedMachineRuntime()} .actions=${this.getDefaultActions()} .onNavigate=${(section: SettingsSection) => { this.navigateSettings(section); }} .onBackToList=${() => { this.backToSettingsList(); }} .pluginSections=${this.plugins.getSettingsSections(selectedMachineId(state))} .pluginRuntimeContext=${this.createPluginRuntimeContext()} .onClose=${() => { this.closeSettings(); }} .onConfigSaved=${(config: PiWebConfigValues) => { this.applyClientConfig(config); }} ?reloadOnClose=${this.reloadAfterSettings} .onPluginsChanged=${() => { if (!this.settingsMachineFollowsToggles()) this.reloadAfterSettings = true; }} .onRefreshMachineRuntime=${async (machineId: string) => { await this.machines.refreshMachineRuntime(machineId, { requireSelected: false }); }} .machines=${this.shownMachines()} .machineAvailability=${Object.fromEntries(state.machines.map((machine) => [machine.id, this.machineProbes.view(machine)]))} .machinesForeground=${this.foregroundMachineList() === "settings"} .onMachinesVisibilityChange=${(owner: HTMLElement, visible: boolean) => { this.machineProbes.setVisible(owner, visible); }} .onAddMachine=${() => { this.openMachineDialog(); }} .pluginLoadFailures=${this.pluginHost.loadFailures} .providerChoices=${(machineId: string) => this.plugins.providerChoices(machineId)} .onProviderChange=${() => { this.requestUpdate(); }} .frontendChoice=${() => this.frontendChoiceView()} .onRenameMachine=${async (machine: Machine, name: string) => { await this.renameMachine(machine, name); }} .onRemoveMachine=${(machine: Machine) => { this.removeMachine(machine); }} .fleetReport=${this.shownFleetReport()} .fleetStatuses=${this.fleetStatuses} .instantActions=${this.instantActions.list()} .onRemovePiPackage=${(target: SettingsMachineTarget, source: string, scope: PiPackageScope) => { this.removePiPackage(target, source, scope); }} .onForgetPageAccess=${(entry: ApprovedMachineOrigin) => { this.forgetPageAccess(entry); }} ?fleetLoading=${this.fleetLoading} .fleetError=${this.fleetError} .onRefreshFleet=${() => this.refreshFleet()} .onRunFleet=${(operation: "restart" | "update", machineIds?: readonly string[]) => this.runFleetOperation(operation, machineIds)} .themes=${selectableThemeContributions(this.plugins.getThemes())} .selectedThemeId=${this.selectedThemePreferenceId()} .activeThemeId=${this.activeThemeId} ?followSystemTheme=${this.themePreference.auto} .onSelectTheme=${(themeId: QualifiedContributionId) => { this.selectTheme(themeId); }} .onToggleFollowSystem=${(follow: boolean) => { this.setFollowSystemTheme(follow); }} .sharedTheme=${this.sharedTheme} .sharedThemeError=${this.sharedThemeError} .onToggleSharedTheme=${(share: boolean) => { this.setSharedTheme(share); }}></settings-dialog>` : null}
+        ${this.settingsOpen ? html`<settings-dialog .accessGate=${supportsPiWebCapability(state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)} .section=${this.settingsSection} .reveal=${this.settingsReveal} .onRevealed=${() => { this.settingsReveal = undefined; }} .machine=${state.selectedMachine} .machineRuntime=${this.selectedMachineRuntime()} .actions=${this.getDefaultActions()} .onNavigate=${(section: SettingsSection) => { this.navigateSettings(section); }} .onBackToList=${() => { this.backToSettingsList(); }} .pluginSections=${this.plugins.getSettingsSections(selectedMachineId(state))} .pluginRuntimeContext=${this.createPluginRuntimeContext()} .onClose=${() => { this.closeSettings(); }} .onConfigSaved=${(config: PiWebConfigValues) => { this.applyClientConfig(config); }} ?reloadOnClose=${this.reloadAfterSettings} .onPluginsChanged=${() => { if (!this.settingsMachineFollowsToggles()) this.reloadAfterSettings = true; }} .onRefreshMachineRuntime=${async (machineId: string) => { await this.machines.refreshMachineRuntime(machineId, { requireSelected: false }); }} .machines=${this.shownMachines()} .machineAvailability=${Object.fromEntries(state.machines.map((machine) => [machine.id, this.machineProbes.view(machine)]))} .machinesForeground=${this.foregroundMachineList() === "settings"} .onMachinesVisibilityChange=${(owner: HTMLElement, visible: boolean) => { this.machineProbes.setVisible(owner, visible); }} .onAddMachine=${() => { this.openMachineDialog(); }} .pluginLoadFailures=${this.pluginHost.loadFailures} .providerChoices=${(machineId: string) => this.plugins.providerChoices(machineId)} .onProviderChange=${() => { this.requestUpdate(); }} .frontendChoice=${() => this.frontendChoiceView()} .onRenameMachine=${async (machine: Machine, name: string) => { await this.renameMachine(machine, name); }} .onRemoveMachine=${(machine: Machine) => { this.removeMachine(machine); }} .fleetReport=${this.shownFleetReport()} .fleetStatuses=${this.fleetStatuses} .instantActions=${this.instantActions.list()} .onRemovePiPackage=${(target: SettingsMachineTarget, source: string, scope: PiPackageScope) => { this.removePiPackage(target, source, scope); }} .onForgetPageAccess=${(entry: ApprovedMachineOrigin) => { this.forgetPageAccess(entry); }} ?fleetLoading=${this.fleetLoading} .fleetError=${this.fleetError} .onRefreshFleet=${() => this.refreshFleet()} .onRunFleet=${(operation: "restart" | "update", machineIds?: readonly string[]) => this.runFleetOperation(operation, machineIds)} .themes=${selectableThemeContributions(this.plugins.getThemes())} .selectedThemeId=${this.appearance.selectedThemeId()} .activeThemeId=${this.appearance.appliedThemeId} ?followSystemTheme=${this.appearance.preference.auto} .onSelectTheme=${(themeId: QualifiedContributionId) => { this.appearance.selectTheme(themeId); }} .onToggleFollowSystem=${(follow: boolean) => { this.appearance.setFollowSystemTheme(follow); }} .sharedTheme=${this.appearance.shared} .sharedThemeError=${this.appearance.sharedError} .onToggleSharedTheme=${(share: boolean) => { this.appearance.setSharedTheme(share); }}></settings-dialog>` : null}
         ${this.pluginDialogs.map((entry) => html`<div class=${PLUGIN_DIALOG_CLASS[entry.dialog.presentation ?? "overlay"]}><modal-surface .label=${entry.dialog.label} .onClose=${entry.close}>${entry.dialog.content}</modal-surface></div>`)}
       </div>
       ${this.renderNewSessionSheet()}

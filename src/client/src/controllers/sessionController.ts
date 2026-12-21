@@ -317,14 +317,16 @@ function takenMessageId(line: ChatLine): string | undefined {
 /**
  * A session got another id while staying the same session (a pending start answered, a cached new
  * session started again): its draft, held attachments and outbox move to the new id, and the rename
- * is recorded so composer writes bound to the old id follow it. The controller moves its command
- * rows with them (`SessionController.moveComposerState`).
+ * is recorded so composer writes bound to the old id follow it. The rename is recorded first: who
+ * follows the session's draft (`watchDrafts`) hears of the move while it happens, and must find the
+ * draft under the id it has now. The controller moves its command rows with them
+ * (`SessionController.moveComposerState`).
  */
 function moveSessionComposerState(machineId: string, fromSessionId: string, toSessionId: string): void {
   const fromKey = machineSessionKey(machineId, fromSessionId);
   const toKey = machineSessionKey(machineId, toSessionId);
-  moveDraft(fromKey, toKey);
   renameComposerScope(machineId, fromSessionId, toSessionId);
+  moveDraft(fromKey, toKey);
   moveHeldComposerAttachments(fromKey, toKey);
   moveOutbox(fromKey, toKey, toSessionId);
 }

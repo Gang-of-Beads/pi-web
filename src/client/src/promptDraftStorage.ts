@@ -1,10 +1,23 @@
 import { browserLocalStorage } from "./browserLocalStorage";
 import { writeEssentialBrowserRecord } from "./browserStoragePressure";
+import { notifyAll } from "./runtime/notifyAll";
 
 const draftStoragePrefix = "pi-web:prompt-draft:";
 
 function draftStorageKey(sessionId: string): string {
   return `${draftStoragePrefix}${sessionId}`;
+}
+
+const watchers = new Set<(sessionId: string) => void>();
+
+/**
+ * Hear of every draft written or cleared on this page, by the key it is stored under. The composer
+ * of PI WEB's own frontend holds the draft it shows and needs no telling; a frontend from a plugin
+ * shows the stored one, which pages and plugins write while it is on screen. Returns the unsubscribe.
+ */
+export function watchDrafts(listener: (sessionId: string) => void): () => void {
+  watchers.add(listener);
+  return () => { watchers.delete(listener); };
 }
 
 export function loadDraft(sessionId: string, storage = browserLocalStorage()): string {
@@ -18,12 +31,13 @@ export function loadDraft(sessionId: string, storage = browserLocalStorage()): s
 /** Whether the draft is stored; an empty draft removes the stored one. */
 export function saveDraft(sessionId: string, draft: string, storage = browserLocalStorage()): boolean {
   try {
-    if (draft) return writeEssentialBrowserRecord(storage, draftStorageKey(sessionId), draft);
-    storage?.removeItem(draftStorageKey(sessionId));
-    return true;
+    if (draft === "") storage?.removeItem(draftStorageKey(sessionId));
+    else if (!writeEssentialBrowserRecord(storage, draftStorageKey(sessionId), draft)) return false;
   } catch {
     return false;
   }
+  notifyAll(watchers, sessionId, "draft watcher");
+  return true;
 }
 
 export function clearDraft(sessionId: string, storage = browserLocalStorage()): void {
@@ -31,7 +45,9 @@ export function clearDraft(sessionId: string, storage = browserLocalStorage()): 
     storage?.removeItem(draftStorageKey(sessionId));
   } catch {
     // Ignore localStorage quota/privacy errors.
+    return;
   }
+  notifyAll(watchers, sessionId, "draft watcher");
 }
 
 export function moveDraft(fromSessionId: string, toSessionId: string, storage = browserLocalStorage()): void {

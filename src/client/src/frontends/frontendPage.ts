@@ -11,7 +11,7 @@ import { OfferedPages } from "../plugins/offeredPages";
 import { PluginHost, pluginClientPorts } from "../plugins/pluginHost";
 import { PluginSessions } from "../plugins/pluginSessions";
 import { runPluginAction } from "../plugins/runPluginAction";
-import type { QualifiedContributionId, QualifiedFrontendContribution } from "../plugins/types";
+import type { PluginContributionKind, PluginPromptEditor, QualifiedContributionId, QualifiedFrontendContribution } from "../plugins/types";
 import { WorkspacePageContexts } from "../plugins/workspacePageContexts";
 import { workspaceTargetKey } from "../runtime/workspaceVisits";
 import { ActiveTerminals } from "../runtime/activeTerminals";
@@ -29,6 +29,14 @@ import { PluginDialogLayer } from "./pluginDialogLayer";
 function folderOnScreen(state: AppState): string | undefined {
   return state.selectedWorkspace === undefined ? undefined : workspaceTargetKey(state, state.selectedWorkspace);
 }
+
+/**
+ * The kinds of contribution a frontend from a plugin is handed through `FrontendViews`: pages, the
+ * plugins' actions and what draws a row or a block of code. No other kind is shown or offered on
+ * such a page, which is what `PluginActivationContext.presents` tells its plugin; the theme the
+ * reader chose is painted all the same (`Appearance`), only its picker is missing.
+ */
+const HANDED_KINDS: ReadonlySet<PluginContributionKind> = new Set<PluginContributionKind>(["workspacePanels", "globalPanels", "actions", "messageRenderers", "toolRenderers", "codeFenceRenderers"]);
 
 /** What became of handing the page to a frontend: it mounted, no loaded plugin brings it, or it broke while starting. */
 export type FrontendStart =
@@ -135,6 +143,8 @@ export class FrontendPage {
       failuresChanged: () => { this.views.changed(); },
       dialogs: this.dialogs,
       openPage: (pageId) => { this.views.requestPage(pageId); },
+      presents: (kind) => HANDED_KINDS.has(kind),
+      rereadConfig: () => this.readConfig(),
       management: { addMachine: () => this.addMachine() },
       readPiWebStatus: (machineId, options) => this.status.controller.read(machineId, options),
       updateStarted: (machineId) => { this.status.updateStarted(machineId); },
@@ -144,10 +154,11 @@ export class FrontendPage {
       requestRender: () => { this.views.changed(); },
       refreshAppData: async () => { await Promise.all([this.client.workspaces.refreshSelectedProjectTopology(), this.readConfig()]); },
     };
-    this.workspacePages = new WorkspacePageContexts(this.client, this.host, this.sessions, { ...redraw, uploadFolderFallback: () => this.uploadFolder });
+    const prompt = (): PluginPromptEditor => this.conversations.prompt;
+    this.workspacePages = new WorkspacePageContexts(this.client, this.host, this.sessions, { ...redraw, prompt, uploadFolderFallback: () => this.uploadFolder });
     const checkForPiWebUpdates = (): Promise<void> => this.status.controller.checkForUpdates();
     this.globalPages = new GlobalPageContexts(this.client, this.host, { ...redraw, checkForPiWebUpdates });
-    this.actions = new ActionContexts(this.client, this.host, this.workspacePages, { checkForPiWebUpdates });
+    this.actions = new ActionContexts(this.client, this.host, this.workspacePages, { checkForPiWebUpdates, prompt });
     this.views = new FrontendViewHost({
       client: this.client,
       host: this.host,
@@ -178,6 +189,7 @@ export class FrontendPage {
     window.addEventListener("focus", this.onFocus);
     window.addEventListener("online", this.onOnline);
     window.addEventListener("pagehide", this.onPageHide);
+    this.host.appearance.start();
     this.client.start();
     this.status.start();
     void this.client.machines.loadMachines().then(() => this.client.projects.loadProjects()).finally(() => { this.status.schedule(); });
@@ -189,10 +201,13 @@ export class FrontendPage {
     return this.mount(frontend);
   }
 
-  /** What this page takes from PI WEB's configuration; a read that fails keeps what it had. */
+  /** What this page takes from PI WEB's configuration: where uploads go, and the theme its browsers share. A read that fails keeps what it had. */
   private async readConfig(): Promise<void> {
+    const adoptSharedTheme = this.host.appearance.configRead();
     try {
-      this.uploadFolder = effectiveWorkspaceUploadFolder((await configApi.config()).effectiveConfig);
+      const config = (await configApi.config()).effectiveConfig;
+      this.uploadFolder = effectiveWorkspaceUploadFolder(config);
+      adoptSharedTheme(config.theme);
     } catch (error) {
       console.warn("Failed to load PI WEB config", error);
     }

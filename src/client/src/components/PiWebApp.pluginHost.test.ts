@@ -203,7 +203,7 @@ function isPluginRuntimeContext(value: unknown): value is PluginRuntimeContext {
 }
 
 function stubPluginLoadRendering(app: PiWebApp): void {
-  if (!Reflect.set(app, "applyPreferredTheme", () => undefined)) throw new Error("Could not stub theme application");
+  if (!Reflect.set(piWebAppMemberOwner(app, "applyPreferredTheme"), "applyPreferredTheme", () => undefined)) throw new Error("Could not stub theme application");
   if (!Reflect.set(app, "requestUpdate", () => undefined)) throw new Error("Could not stub Lit update scheduling");
 }
 

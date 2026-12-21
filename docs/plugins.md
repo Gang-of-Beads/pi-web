@@ -103,7 +103,7 @@ A plugin can bring a frontend: its own drawing of the whole page in place of PI 
 
 If the chosen frontend is no longer installed, fails while starting or has not started within 20 seconds, PI WEB's own frontend takes that load and says why. The next load tries the chosen one again. To get PI WEB's own frontend at any time, add `?frontend=default` to the address; it stays for as long as the address says so. Then change the choice in Settings. Where the address cannot be edited (an installed app on a phone), turn the frontend's plugin off in Settings from another browser: the page gets PI WEB's own frontend back, at once or at its next load, and the choice can be changed there.
 
-Under any frontend PI WEB keeps the machines connected and delivers what you write. What is shown is the frontend's decision. A frontend from a plugin can show other plugins' pages, transcript rows, actions and dialogs, and the questions a session's extensions ask; their composer controls, settings sections, list entries and themes show in PI WEB's own frontend only.
+Under any frontend PI WEB keeps the machines connected and delivers what you write. What is shown is the frontend's decision. A frontend from a plugin can show other plugins' pages, transcript rows, actions and dialogs, and the questions a session's extensions ask. Their composer controls, settings sections and list entries show in PI WEB's own frontend only; a plugin can offer the same on a page of its own under another frontend. Your theme is painted under every frontend: choose it in PI WEB's own Settings, or on a page a theme plugin brings.
 
 ## Built-in plugins
 

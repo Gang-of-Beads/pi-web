@@ -74,6 +74,23 @@ export interface PluginActivationContext {
     /** Show one of the app's pages by its qualified id (a plugin's global or workspace page), as Go to does. Absent on older hosts. */
     readonly openPage?: (pageId: QualifiedContributionId) => void;
     /**
+     * Whether this page's frontend brings contributions of this kind to the reader: draws them, lists
+     * them or, for themes and frontends, offers them to choose from. PI WEB's own frontend presents
+     * every kind but the two legacy ones no surface draws any more (`navSections`,
+     * `workspaceLabels`). A frontend from a plugin is handed pages, actions and the three kinds of
+     * renderer (see FrontendViews); every other kind answers false, and what a plugin contributes of
+     * it is registered and neither shown nor offered there. One thing still takes effect: the theme
+     * the reader chose, and its partner, are painted under every frontend, so for `themes` and
+     * `themePairs` false means that the frontend offers no choice of theme; a plugin may offer one
+     * (see PluginAppearance). A plugin whose function lives in a kind that is not presented can offer
+     * it another way: on a page of its own, as an action, in a dialog. The answer is the page's, so
+     * ask when a page or an action is drawn rather than once at activation. Absent on a host from
+     * before it: there every kind the host knows is presented.
+     */
+    readonly presents?: (kind: PluginContributionKind) => boolean;
+    /** The look of the page: the themes on offer, the reader's choice and what is painted; see PluginAppearance. Absent on a host from before it. */
+    readonly appearance?: PluginAppearance;
+    /**
      * Host utilities a plugin surface needs but must not reimplement: the same
      * clipboard fallback chain, the same words for a failure, the same
      * interactive-surface styles every built-in surface carries, and the same
@@ -456,6 +473,8 @@ export interface PluginContributions {
     /** Whole-page frontends the reader can choose in place of PI WEB's own; see FrontendContribution. */
     frontends?: FrontendContribution[];
 }
+/** A kind of contribution, by its key in PluginContributions; see `PluginActivationContext.presents`. */
+export type PluginContributionKind = keyof PluginContributions;
 /**
  * Plugin-drawn content on every item of one of the Navigate page's lists, on one line under the
  * item's name and status. The host gives the line a fixed height and clips what overflows; a list
@@ -975,7 +994,35 @@ export interface ConversationVisit {
     answerDialog(dialogId: string, answer: boolean | string): Promise<void>;
     /** Close a question unanswered, as the reader's Cancel does. */
     cancelDialog(dialogId: string): Promise<void>;
+    /** The session's draft as this browser keeps it; see ConversationDraft. */
+    readonly draft: ConversationDraft;
 }
+/**
+ * The draft of a visit's session as this browser keeps it, across reloads: the words pages and
+ * plugins write for the reader (`WorkspacePanelContext.composer`, a dictation, a spoken
+ * conversation), what a page's Send sends and clears, and where the reader's own words go when
+ * they come back with nobody listening. A frontend that shows this draft in the field the reader
+ * writes in, and writes what the reader types to it, has one draft with every plugin. `send` on
+ * the visit leaves it alone: write the empty draft once the reader's words were written.
+ *
+ * The draft here is its text. Files that came back with the reader's words are held beside it for
+ * as long as this page lives and leave with a page's Send; this contract does not show them yet.
+ *
+ * While the frontend follows the draft (`onDidChange`) and nobody listens for words
+ * (`FrontendConversation.onDidReceiveWords`), text a card or an extension offers the reader is
+ * written here instead of being dropped. A browser that cannot store it loses that text and tells
+ * the reader (FrontendNotices).
+ */
+export interface ConversationDraft {
+    /** The draft now; empty when there is none, and once the visit is over. */
+    read(): string;
+    /** Replace the draft. `left`: the visit is over and nothing was written. `notStored`: this browser could not keep it. */
+    write(text: string): ConversationDraftWrite;
+    /** Called after another hand than this `write` changed the draft: a page or a plugin wrote it, it was sent, words came back. It may also be called with the draft unchanged: read it again. Returns the unsubscribe. */
+    onDidChange(listener: () => void): () => void;
+}
+/** What became of writing a draft. May gain members: treat an unknown value as not written. */
+export type ConversationDraftWrite = "written" | "left" | "notStored";
 /**
  * Words for the place the reader writes in. `returned`: the reader's own words came back (a
  * message taken back or refused, a queue Stop returned) and belong where they can be edited and
@@ -1001,8 +1048,10 @@ export interface FrontendConversation {
     close(): void;
     /**
      * Words for the place the reader writes in (ConversationWords). While nobody listens, returned
-     * words are kept in their session's saved draft, where PI WEB's own frontend shows them, offered
-     * text is dropped, and a card is not offered `insertIntoComposer`. Returned words that carry
+     * words are kept in their session's saved draft (`ConversationVisit.draft`), where PI WEB's own
+     * frontend shows them too; offered text is written there for a frontend that follows the draft of
+     * the conversation on screen, and otherwise dropped, with no card offered `insertIntoComposer`.
+     * Returned words that carry
      * attachments go to the saved draft whoever listens: this contract does not carry attachments
      * yet, and the attachments themselves are kept only for as long as this page lives.
      */
@@ -1302,6 +1351,12 @@ export type PluginProjectFolderReply = {
     readonly machineId: string;
     readonly reason: string;
 };
+/**
+ * The reader's writing place as a page or an action reaches it. Under a frontend from a plugin there
+ * is no editor of PI WEB's: inserted text goes where a card's offered text goes (see
+ * FrontendConversation.onDidReceiveWords), the text read is the session's saved draft, and no
+ * selection is reported.
+ */
 export interface PluginPromptEditor {
     /** Insert text at the current cursor position. Replaces any selection.
      *  If the editor is not focused, focuses it first.
@@ -1717,4 +1772,57 @@ export interface ThemePairContribution {
     order?: number;
     light: LocalContributionId;
     dark: LocalContributionId;
+}
+/**
+ * The look of the page, for whoever draws a way to choose it. The host paints the reader's choice
+ * under every frontend and keeps it in this browser; PI WEB's own frontend offers the choice in
+ * Settings, Appearance. Where `presents("themes")` answers false nothing on the page offers it, and
+ * a plugin may: on a page of its own, from an action, in a dialog. Everything here is about this
+ * browser's page, never about a machine.
+ */
+export interface PluginAppearance {
+    /** What is on offer, chosen and painted now; the same object until something it reports changes. */
+    read(): AppearanceSnapshot;
+    /**
+     * Choose a theme by its qualified id: it is painted and remembered, and stops following the
+     * system, as a pick in PI WEB's own Settings does. False for a theme that is not on offer, and
+     * nothing changes.
+     */
+    chooseTheme(themeId: QualifiedContributionId): boolean;
+    /** Follow the system's light and dark with the chosen theme and its partner, or stop. A theme without a partner stays as it is. */
+    followSystem(follow: boolean): void;
+    /** Called after anything `read()` reports changed. It may also be called when nothing did: read and compare. Returns the unsubscribe. */
+    onDidChange(listener: () => void): () => void;
+}
+/** May carry members not named here: do not read them. */
+export interface AppearanceSnapshot {
+    /** Every theme the reader may choose: PI WEB's own two, then the plugins' in their order. */
+    readonly themes: readonly AppearanceTheme[];
+    /** The reader's choice. It need not be among `themes`: a theme whose plugin is not loaded stays chosen. */
+    readonly chosenThemeId: QualifiedContributionId;
+    /**
+     * The theme painted now: the chosen one; its partner while the system is followed and prefers the
+     * other side; PI WEB's own look while the chosen theme is not loaded. Undefined before the first
+     * paint of a page whose chosen theme has not loaded yet.
+     */
+    readonly appliedThemeId: QualifiedContributionId | undefined;
+    /** Whether the choice follows the system's light and dark: it does until the reader picks a theme or switches it off. True also for a chosen theme without a partner, where nothing switches. */
+    readonly followsSystem: boolean;
+    /**
+     * Whether this PI WEB keeps one choice for every browser that opens it (its config, set in PI
+     * WEB's own Settings): a choice made here is then made for all of them. A choice it could not
+     * keep for them is taken back here too: the page returns to what the config holds, and
+     * `onDidChange` tells. Undefined until its config has been read.
+     */
+    readonly sharedAcrossBrowsers: boolean | undefined;
+}
+export interface AppearanceTheme {
+    readonly id: QualifiedContributionId;
+    readonly name: string;
+    readonly description?: string;
+    readonly colorScheme: ThemeColorScheme;
+    /** The theme this one changes places with while the system is followed; absent for a theme without a pair. */
+    readonly partnerThemeId?: QualifiedContributionId;
+    /** The tokens the theme declares, to draw a sample of it. Tokens it leaves out are derived from these when it is painted and are not listed. */
+    readonly tokens: Readonly<ThemeTokens>;
 }

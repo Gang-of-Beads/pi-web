@@ -6,7 +6,7 @@ import type { SettingsSection } from "../settingsRoute";
 import type { FileSuggestion, PluginFleet, PluginListModel, PluginMachineFacts, PluginReadFailure, PluginSessionFacts, StagedFileRequest, WorkspaceUploadBatchProgress, WorkspaceUploadCancelHandle } from "../../../shared/pluginApiTypes";
 import type { LocalContributionId, PluginId, QualifiedContributionId } from "./ids";
 import type { PiWebUpdateModes, PluginButton, PluginExpandableRow, PluginMessageField, PluginOutputView, PluginPanelComposer, PluginPanelSession, PluginToggle } from "../../../shared/pluginApiTypes";
-import type { MachineTerminalSessions, WorkspaceTask, WorkspaceTerminalSessions, StagedFile, FrontendContribution, CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlot, ComposerStatusLine, ContributionPresentation, GlobalPanelScope, HtmlTemplateTag, ListActionContribution, ListLabelContribution, ListSectionContribution, MessageRendererViewModel, NavProjectSnapshot, NavProjectsLoad, NavSectionDisplay, NavStatusSnapshot, NavProjectTrustActions, NavWorkspaceTrustActions, PluginBreakpoints, PluginDialog, PluginDialogHandle, PluginLifecycleEventKind, PluginLifecycleListener, PluginProjectCreateInput, PluginProjectFolders, PluginProjectTrustRead, PluginSettings, SessionSectionContribution, SvgTemplateTag, ThemeColorScheme, ThemePairContribution, ThemeTokens, ToolRendererContribution, WorkspaceBackend, WorkspaceLabelItem, WorkspacePanelIcon } from "../../../plugin-api";
+import type { MachineTerminalSessions, PluginAppearance, WorkspaceTask, WorkspaceTerminalSessions, StagedFile, FrontendContribution, CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlot, ComposerStatusLine, ContributionPresentation, GlobalPanelScope, HtmlTemplateTag, ListActionContribution, ListLabelContribution, ListSectionContribution, MessageRendererViewModel, NavProjectSnapshot, NavProjectsLoad, NavSectionDisplay, NavStatusSnapshot, NavProjectTrustActions, NavWorkspaceTrustActions, PluginBreakpoints, PluginDialog, PluginDialogHandle, PluginLifecycleEventKind, PluginLifecycleListener, PluginProjectCreateInput, PluginProjectFolders, PluginProjectTrustRead, PluginSettings, SessionSectionContribution, SvgTemplateTag, ThemeColorScheme, ThemePairContribution, ThemeTokens, ToolRendererContribution, WorkspaceBackend, WorkspaceLabelItem, WorkspacePanelIcon } from "../../../plugin-api";
 
 export type { ComposerSendResult, ListContext, ListItem, ListItemAction, ListItemContext, ListKind, ListSection } from "../../../shared/pluginApiTypes";
 
@@ -151,6 +151,10 @@ export interface PluginActivationContext {
   /** Start this machine's PI WEB update, which the machine follows to its end. */
   readonly applyPiWebUpdate?: () => Promise<void>;
   readonly openPage?: (pageId: QualifiedContributionId) => void;
+  /** Whether this page's frontend brings contributions of this kind to the reader; see the public declaration. */
+  readonly presents?: (kind: PluginContributionKind) => boolean;
+  /** The look of the page; see the public declaration. */
+  readonly appearance?: PluginAppearance;
   /**
    * Host utilities a plugin surface needs but must not reimplement: the same
    * clipboard fallback chain, the same words for a failure, the same
@@ -290,6 +294,9 @@ export interface PluginContributions {
   listSections?: ListSectionContribution[];
   frontends?: FrontendContribution[];
 }
+
+/** A kind of contribution, by its key; the public `PluginContributionKind`. */
+export type PluginContributionKind = keyof PluginContributions;
 
 /** A frontend the page's own server brings, named `<plugin id>:<its id>` for the reader's choice. */
 export interface QualifiedFrontendContribution extends FrontendContribution {

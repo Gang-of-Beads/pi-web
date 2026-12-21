@@ -52,7 +52,7 @@ Import types with `import type`. If you import one of the runtime values, your b
 
 Within these versions the contract grows by adding optional members. A plugin stays compatible with older hosts by feature detection:
 
-- Optional context members (`on`, `sessions`, `machines`, `fleet`, `callOperation`, `ui`, `ui.confirm`, `ui.renderList`, `ui.renderButton`, `ui.renderOutput`, `ui.renderMessageField`, `ui.renderExpandableRow`, `ui.renderToggle`, `ui.readFailure`, a workspace page's `session`, its `session.runCommand` and `composer`, a page's `host.shown`, `host.visit`, `host.workspacePanelFullscreenAvailable`, a workspace page's `task`, the composer context's `signal` and others marked optional) are absent on hosts older than the member. Check before calling, and degrade with a sentence the reader can act on ("This page needs a newer PI WEB").
+- Optional context members (`on`, `sessions`, `machines`, `fleet`, `callOperation`, `presents`, `appearance`, `ui`, `ui.confirm`, `ui.renderList`, `ui.renderButton`, `ui.renderOutput`, `ui.renderMessageField`, `ui.renderExpandableRow`, `ui.renderToggle`, `ui.readFailure`, a workspace page's `session`, its `session.runCommand` and `composer`, a page's `host.shown`, `host.visit`, `host.workspacePanelFullscreenAvailable`, a workspace page's `task`, the composer context's `signal` and others marked optional) are absent on hosts older than the member. Check before calling, and degrade with a sentence the reader can act on ("This page needs a newer PI WEB").
 - A browser contribution kind the host does not know is ignored.
 - A server activation field the host does not know is ignored and logged: "server plugin activation carries an unknown field; the running host does not implement it".
 - A `piWeb.plugins[]` field the host does not know is ignored.
@@ -186,6 +186,8 @@ The module's default export has `apiVersion: 2`, a non-empty `name` and `activat
 | `callOperation(name, input)` | Call one of this plugin's own [server operations](#operations) on the machine this copy belongs to; resolves with its JSON result, rejects with the server's error. Optional. |
 | `ui` | [Host UI](#host-ui) helpers. Optional. |
 | `openPage(pageId)` | Show a page by its qualified id, as Go to does (for example `${runtimePluginId}:global.example`). Optional. |
+| `presents(kind)` | Whether this page's frontend brings contributions of this kind to the reader; see [Kinds the page does not present](#kinds-the-page-does-not-present). Optional. |
+| `appearance` | [The look of the page](#the-look-of-the-page): the themes on offer, the reader's choice, and choosing one. Optional. |
 | `readPiWebStatus()` | **Host-internal, unstable.** The PI WEB status of the machine this copy belongs to. |
 | `savePiWebAutoUpdate(enabled)` | **Host-internal, unstable.** Turns the background update of the machine this copy belongs to on or off (its `autoUpdate` config, which a saved `updates.piWeb` overrides). |
 | `savePiWebUpdateModes(modes)` | **Host-internal, unstable.** Saves how new versions reach the machine this copy belongs to: `{ piWeb, extensions }`, each `"quiet"`, `"ask"` or `"auto"` (its `updates` config). Rejects when the machine could not save them, such as one older than the modes. |
@@ -297,7 +299,33 @@ Where the list contributions draw:
 | [`frontends`](#frontends) | A drawing of the whole page that the reader can choose in place of PI WEB's own. |
 | [`navSections`](#navigation-sections) | **Host-internal, legacy.** Reserved project/workspace sections; no default navigation surface. |
 
+Every kind but the two legacy ones (`workspaceLabels`, `navSections`) reaches the reader under PI WEB's own frontend. A [frontend from a plugin](#frontends) presents fewer; see [Kinds the page does not present](#kinds-the-page-does-not-present).
+
 Contributions are scoped to their machine: a remote machine's contributions appear only while that machine is selected. Besides [fleet pages](#global-pages), the Machines list of `listLabels`, `listActions` and `listSections` is an exception: only this PI WEB's own plugins draw on it, whichever machine is selected (see [List labels](#list-labels)). `drawerSections` was removed; returning it fails registration.
+
+### Kinds the page does not present
+
+The reader may have chosen a [frontend from a plugin](#frontends) to draw the page. Such a frontend is handed pages (`workspacePanels`, `globalPanels`), the plugins' `actions`, and what draws a row or a block of code (`messageRenderers`, `toolRenderers`, `codeFenceRenderers`). Contributions of every other kind are registered and neither shown nor offered on that page: it has no composer of PI WEB's, no Settings, no Navigate lists. One thing still takes effect there: the theme the reader chose, and its partner, are painted under every frontend; what such a frontend lacks is the picker, which a plugin may draw ([the look of the page](#the-look-of-the-page)).
+
+`context.presents(kind)` says which case a page is in, by the kind's key in `contributions`: `true` when the page's frontend draws or lists contributions of that kind or, for `themes` and `frontends`, offers them to choose from; `false` when it does not. PI WEB's own frontend answers `true` for every kind but the two legacy ones it no longer draws, `navSections` and `workspaceLabels`. A plugin whose function lives in a kind that is not presented can offer it another way, with the kinds every frontend is handed:
+
+```ts
+activate: (context) => ({
+  contributions: {
+    settingsSections: [{ id: "settings", title: "Example", render: renderSettings }],
+    globalPanels: [{
+      id: "settings-page",
+      title: "Example settings",
+      scope: "fleet",
+      // Offered only where no Settings dialog draws the section above.
+      visible: () => context.presents?.("settingsSections") === false,
+      render: (page) => renderSettings(page),
+    }],
+  },
+}),
+```
+
+Ask when a page or an action is drawn (`visible`, `enabled`, `render`), not once in `activate`. On a host from before `presents` the member is absent, and every kind that host knows is presented.
 
 ### Actions
 
@@ -616,7 +644,28 @@ interface ThemePairContribution {
 }
 ```
 
-Themes appear in **Settings → Appearance**. `tokens` sets every `LegacyThemeToken` (the CSS custom properties `--pi-bg`, `--pi-surface`, `--pi-text`, `--pi-accent` and the rest of the type) and may set the surface ladder (`--pi-surface-canvas`, `-panel`, `-card`, `-raised`, `-active`, derived from the legacy tokens when absent) and `--pi-on-accent`. It may also colour the conversation's messages by who wrote them: `--pi-msg-user-bg`, `-border` and `-header-bg` and the same three for `assistant` and `system`. Each one it leaves out is derived from its own tokens: user messages from `--pi-selection-bg` and `--pi-accent-border`, assistant messages from `--pi-surface` and `--pi-border`, and system messages from the purple family (`--pi-purple-surface`, `--pi-purple-border`) so they read apart from the assistant's. An assistant or system header fill it leaves out follows that message's own background, so a theme can recolour a card with one token. A theme pair names a light and a dark theme of the same plugin by local id; the reader can let the system's preference choose between them. `replacedBy` names another theme by qualified id (`core:material-dark`, `core:material-light` or `<plugin>:<theme>`): when that theme exists and declares no `replacedBy` of its own, Settings hides this entry and a saved choice of it moves to the target. Otherwise the entry stays selectable with its own tokens, so hosts that predate the field keep working. A `replacedBy` that is not a qualified id fails the plugin's registration, like an invalid theme id. Themes from a remote machine are ignored, because a theme applies to the whole app. Keep `--pi-accent` at least as contrasty against your surface ladder as `--pi-text` is, or a question card's hover edge reads weaker than its resting border.
+Themes appear in **Settings → Appearance** of PI WEB's own frontend, and in whatever a plugin draws from [the look of the page](#the-look-of-the-page). `tokens` sets every `LegacyThemeToken` (the CSS custom properties `--pi-bg`, `--pi-surface`, `--pi-text`, `--pi-accent` and the rest of the type) and may set the surface ladder (`--pi-surface-canvas`, `-panel`, `-card`, `-raised`, `-active`, derived from the legacy tokens when absent) and `--pi-on-accent`. It may also colour the conversation's messages by who wrote them: `--pi-msg-user-bg`, `-border` and `-header-bg` and the same three for `assistant` and `system`. Each one it leaves out is derived from its own tokens: user messages from `--pi-selection-bg` and `--pi-accent-border`, assistant messages from `--pi-surface` and `--pi-border`, and system messages from the purple family (`--pi-purple-surface`, `--pi-purple-border`) so they read apart from the assistant's. An assistant or system header fill it leaves out follows that message's own background, so a theme can recolour a card with one token. A theme pair names a light and a dark theme of the same plugin by local id; the reader can let the system's preference choose between them. `replacedBy` names another theme by qualified id (`core:material-dark`, `core:material-light` or `<plugin>:<theme>`): when that theme exists and declares no `replacedBy` of its own, Settings hides this entry and a saved choice of it moves to the target. Otherwise the entry stays selectable with its own tokens, so hosts that predate the field keep working. A `replacedBy` that is not a qualified id fails the plugin's registration, like an invalid theme id. Themes from a remote machine are ignored, because a theme applies to the whole app. Keep `--pi-accent` at least as contrasty against your surface ladder as `--pi-text` is, or a question card's hover edge reads weaker than its resting border.
+
+### The look of the page
+
+The host paints the reader's theme under every frontend and keeps the choice in this browser. `context.appearance` is for a plugin that draws a way to choose it: PI WEB's own frontend has one in Settings, a [frontend from a plugin](#frontends) has none unless it or another plugin draws one (`context.presents("themes")` answers `false` there).
+
+| Member | Description |
+|---|---|
+| `read()` | What is on offer, chosen and painted now. The same object until something it reports changes. |
+| `chooseTheme(themeId)` | Choose a theme by its qualified id. It is painted and remembered, and stops following the system, as a pick in Settings does. `false` for a theme that is not on offer; nothing changes then. |
+| `followSystem(follow)` | Follow the system's light and dark with the chosen theme and its partner, or stop. A theme without a partner stays as it is. |
+| `onDidChange(listener)` | Called after anything `read()` reports changed, and possibly when nothing did: read and compare. Returns the unsubscribe function. |
+
+| Snapshot member | Description |
+|---|---|
+| `themes` | Every theme the reader may choose, PI WEB's own two first: `{ id, name, description?, colorScheme, partnerThemeId?, tokens }`. `partnerThemeId` is the theme it changes places with while the system is followed. `tokens` are the ones the theme declares, enough to draw a sample; those it leaves out are derived when it is painted and are not listed. |
+| `chosenThemeId` | The reader's choice. It need not be among `themes`: a theme whose plugin is not loaded stays chosen. |
+| `appliedThemeId` | The theme painted now: the chosen one, its partner while the system is followed and prefers the other side, or PI WEB's own look while the chosen theme is not loaded. `undefined` before the first paint of a page whose chosen theme has not loaded yet. |
+| `followsSystem` | Whether the choice follows the system's light and dark: it does until the reader picks a theme or switches it off. `true` also for a chosen theme without a partner, where nothing switches. |
+| `sharedAcrossBrowsers` | Whether this PI WEB keeps one choice for every browser that opens it (**Same theme on every device** in Settings): a choice made here is then made for all of them. A choice this PI WEB could not keep for them is taken back here too: the page returns to what the config holds, and `onDidChange` tells. `undefined` until its config has been read. |
+
+The look belongs to the browser's page, not to a machine: every copy of a plugin reads the same one.
 
 ### Message actions
 
@@ -1109,6 +1158,7 @@ A visit lasts from the moment a conversation came on screen until the reader lef
 | `stop()` | Stop the running turn. Messages still queued come back as words. |
 | `earlier()`, `newer()`, `newest()` | Read the rows before the window in hand, after it, or the newest. |
 | `answerDialog(dialogId, answer)`, `cancelDialog(dialogId)` | Answer a question the frontend drew itself, or close one unanswered. [`views.drawDialog`](#other-plugins-views) draws a question and takes the reader's answer. |
+| `draft` | The session's draft as this browser keeps it; see below. |
 
 The snapshot is frozen and replaced by a new object on every change. A row that did not change is the same object as before, so a frontend may key its drawing by it. Members this page does not name may be present on the snapshot, a row or a part, and may change; do not read them.
 
@@ -1143,7 +1193,17 @@ Words reach the place the reader writes in through `onDidReceiveWords`, as `{ ma
 | `insert` | A card or an extension offers text at the cursor. |
 | `replace` | An extension sets the whole text. |
 
-`machineId` and `sessionId` name the conversation the words belong to, which need not be the one on screen any more. While nobody listens, returned words are kept in their session's saved draft, where PI WEB's own frontend shows them; offered text is dropped, and a card is not offered `insertIntoComposer`. Returned words that carry attachments go to the saved draft whoever listens: this version carries no attachments.
+`machineId` and `sessionId` name the conversation the words belong to, which need not be the one on screen any more. While nobody listens, returned words are kept in their session's draft; offered text is written there too for a frontend that follows the draft of the conversation on screen (a browser that cannot store it loses that text and says so in a [notice](#notices)), and is otherwise dropped, with no card offered `insertIntoComposer`. Returned words that carry attachments go to the saved draft whoever listens: this version carries no attachments.
+
+A visit's `draft` is the draft PI WEB keeps for the session in this browser, across reloads. Pages and plugins write the reader's words there ([a page's composer](#writing-the-draft-and-sending-from-a-page): a dictation, a draft a plugin proposes), a page's Send sends and clears it, and the reader's own words go there when they come back with nobody listening. A frontend that shows it in the field the reader writes in, and writes what the reader types to it, has one draft with every plugin.
+
+| Draft member | Description |
+|---|---|
+| `read()` | The draft now; empty when there is none, and once the visit is over. |
+| `write(text)` | Replace the draft: `"written"`, `"left"` (the visit is over and nothing was written) or `"notStored"` (this browser could not keep it). |
+| `onDidChange(listener)` | Called after another hand than this `write` changed the draft, and possibly with the draft unchanged: read it again. Returns the unsubscribe function. |
+
+`send` on the visit leaves the draft alone: write the empty draft once the reader's words were written. The draft here is its text: files that came back with the reader's words are held beside it while this page lives and leave with a page's Send, and this version does not show them.
 
 ### Other plugins' views
 
@@ -1169,7 +1229,7 @@ A page, a row and an action are handed the same contexts as on PI WEB's own fron
 - An action's context members that name a surface of PI WEB's own frontend do nothing: `openActionPalette`, `focusPrompt`, `openThemePicker`, `configureAuth`, `logoutAuth`, `archiveSession`, and `selectMainView` with `"chat"` or `"navigation"`.
 - `selectMainView(pageId)`, `selectWorkspaceTool`, `openTerminal` and a page's `terminal.open` ask the frontend for the page through `onDidRequestPage`; with nobody listening a terminal is only chosen.
 - `terminal.runInNewTerminal` rejects with what became of a command that was not typed, and tells the reader nothing itself.
-- A page's `prompt` reads empty, and its `composer` works on the session's saved draft, which a frontend from a plugin does not show.
+- A page's `composer` works on the session's saved draft: the visit's [`draft`](#conversation), which a frontend shows only if it follows it. A page's `prompt` reads that draft; text it inserts goes where a card's offered text goes (to the frontend when it listens for words, else into the draft it follows, else nowhere), and it reports no selection.
 - `fleet.renameMachine` and `fleet.removeMachine` answer `unsupported`: they are dialogs of PI WEB's own frontend. `fleet.addMachine` opens the add-machine dialog of the plugin that brings one, and `openMachine` and `refreshMachine` work as everywhere.
 - `actions()` holds what plugins contribute. PI WEB's own commands (its palette, pickers and Settings, its session and folder commands) belong to its own frontend and are not among them.
 - A folder's Terminal page does not start a shell by itself: its `terminal.autoStart` is `false`.
@@ -1186,7 +1246,7 @@ A page, a row and an action are handed the same contexts as on PI WEB's own fron
 
 ### What this version does not hand a frontend
 
-Composer controls, settings sections, list labels, actions and sections, themes, activity notes and message actions of other plugins are drawn by PI WEB's own frontend only. So are PI WEB's Settings (which plugins are on, the display choices, sign-in), attachments, the drafts its composer keeps, a session's model and thinking level, its name, archiving or deleting it, removing a folder, pins and unread marks, and the notice that a newer PI WEB is waiting. `host.useDefaultFrontend()` takes the reader to PI WEB's own frontend for any of them. The page keeps the `--pi-*` design tokens of the theme last applied in PI WEB's own frontend. A frontend that needs one of these today reads PI WEB's JSON endpoints through `fetchJson`, which is not a stable contract.
+Composer controls, settings sections, list labels, list actions and list sections, the choice of theme, activity notes and message actions of other plugins are drawn by PI WEB's own frontend only; each plugin is told so ([`presents`](#kinds-the-page-does-not-present)) and may offer its function on a page of its own. So are PI WEB's Settings (which plugins are on, the display choices, sign-in), attachments, a session's model and thinking level, its name, archiving or deleting it, removing a folder, pins and unread marks, and the notice that a newer PI WEB is waiting. `host.useDefaultFrontend()` takes the reader to PI WEB's own frontend for any of them. The host paints the `--pi-*` design tokens of the reader's theme on the page ([the look of the page](#the-look-of-the-page)), for the pages it draws and for a frontend that styles itself with them. A frontend that needs one of these today reads PI WEB's JSON endpoints through `fetchJson`, which is not a stable contract.
 
 ## Host UI
 
