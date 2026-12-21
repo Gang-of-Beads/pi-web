@@ -305,13 +305,23 @@ export class ClientRuntime {
   }
 
   /**
-   * Both sockets verify themselves; a stale one closes and reconnects, and the reconnect is what
-   * refetches whatever was missed. The session socket also asks for what was missed, without
-   * reconnecting, after its quiet window T of silence (B7).
+   * Every socket verifies itself: the selected machine's announcements, those of each other listed
+   * machine, and the session's stream. A stale one closes and reconnects, and the reconnect is what
+   * refetches whatever was missed. After its quiet window T of silence a socket also asks for what
+   * was missed, without reconnecting (B7). The other machines' sockets were left out once: one the
+   * network had dropped without a close kept looking open, and that machine's activity, unread
+   * marks and pins stopped arriving until the page was loaded again.
    */
   checkLiveness(): void {
     this.realtime.checkLiveness();
+    for (const socket of this.machineRealtimeSockets.values()) socket.checkLiveness();
     this.sessions.checkSocketLiveness();
+  }
+
+  /** Open again, now, every announcements socket that is waiting out a backoff. */
+  private reconnectAnnouncementsNow(): void {
+    this.realtime.reconnectNow();
+    for (const socket of this.machineRealtimeSockets.values()) socket.reconnectNow();
   }
 
   /**
@@ -326,7 +336,7 @@ export class ClientRuntime {
     this.machines.wake();
     this.machineProbes.wake();
     this.sessionBoards.wake();
-    this.realtime.reconnectNow();
+    this.reconnectAnnouncementsNow();
     this.sessions.reconnectSocketNow();
     if (this.ports.visible?.() !== false) this.checkLiveness();
     void this.sessions.recheckTranscript();
@@ -339,7 +349,7 @@ export class ClientRuntime {
    * changed meanwhile) the owner reads again itself.
    */
   shown(): void {
-    this.realtime.reconnectNow();
+    this.reconnectAnnouncementsNow();
     this.sessions.reconnectSocketNow();
     this.sessions.kickOutbox();
     void this.sessions.recheckTranscript();
