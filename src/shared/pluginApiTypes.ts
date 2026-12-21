@@ -902,7 +902,7 @@ export interface PluginSessionCommandRequest {
  * - `ran`: the command's handler returned; `notices` are what it told the reader while it ran, oldest first (may be empty).
  * - `waiting`: the machine has it and no answer came within 10 seconds (the session is compacting, the
  *   handler waits on a dialog, or the machine's PI WEB is older), or another tab of this browser
- *   profile sent it and heard the machine's answer. Final: read your own state for the rest.
+ *   profile took it over and this page did not hear the machine's answer. Final: read your own state for the rest.
  * - `refused`: not run, by the host's admission or the machine; `words` say why.
  * - `unknown`: the machine took it and its answer was lost. Read your own state.
  */

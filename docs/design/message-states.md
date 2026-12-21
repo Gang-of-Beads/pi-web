@@ -174,7 +174,11 @@ typed slash input (extension commands, skills, templates, paths, unknown names),
 and any slash text sent with attachments, uses the ordinary message overlay; a
 plugin's declared command draws no row. A `!` command's row reads "Sending…" from the first frame until the
 machine runs it, and "Not confirmed yet" past the grace: it never waits behind a
-reply, so "Queued" does not apply to it. The "Clear queue" action shows only while the session
+reply, so "Queued" does not apply to it. Its run reaches every page without the
+identity the row was sent under, so the row stands for its outbox record and for
+nothing else: it leaves when the machine's word on the operation is heard, in
+every page that has the session on screen and hears it, and a rebuilt
+transcript does not carry it once the record is gone. The "Clear queue" action shows only while the session
 works: an idle session's status can list a message for the moment before it is
 handed.
 
@@ -424,8 +428,63 @@ batches.
   several tabs and message consistency). The outbox of a session is its records in the order they were
   written (write time, then a per-tab counter). No locks: it holds on plain
   `http` too.
-- **Two tabs may send the same records.** Same identity and number, so the
-  machine runs it once and answers the repeat; the cost is a request.
+- **The page that wrote an operation sends it** (owner, 2026-12-21). Every page
+  of the profile holds the same outbox, and each used to send every record at
+  once: the machine ran it once and answered the repeats, but the answer was
+  settled by whichever page was first on the wire, seldom the page the reader
+  had acted in. What an answer does to a page happened there or nowhere: a `!`
+  command's row stayed "Not confirmed yet" for a command that had run, a typed
+  command's answer and a refused message's words arrived in another tab, and
+  five open pages made five requests of one message. A record now names the
+  page that wrote it and when (`outboxPage.ts`). That page sends it and settles
+  its answer, and so does the page a reload puts in its place: a tab keeps the
+  identities of its earlier loads, so what a reloaded page left unsent is its
+  successor's at once. A batch ends before a record that is still another
+  page's. A take-back is the pressing page's operation, whichever page wrote
+  the message, unless the press joins a take-back already written.
+- **Another page takes an operation over after 15 s unanswered**, the longest
+  resend wait: a message whose page was closed, or frozen by the browser, before
+  it went is sent by another open page then. A hidden page's timers may run
+  late; it looks again when it comes into view. A record with no writer (an
+  older build wrote it) or with a write time ahead of the clock is taken over
+  at once. A page that shows such a message meanwhile (it opened the session)
+  reads "Not confirmed yet" on its row past the 10 s grace, before anything has
+  sent it. A page of an older build holds nothing back: while one is open it
+  sends every record at once, as before.
+- **Two pages may still send the same operation**: after a takeover while its
+  writer is alive, or beside a page of an older build. The machine goes by the
+  identity, runs it once and answers the repeat, whatever number the repeat
+  carries.
+- **A page that does not settle an operation follows the machine's word on
+  it** for what it shows. It hears the word on the stream (`operation.applied`,
+  for the session on screen) or in its own request's answer, which finds the
+  record gone. A `!` row leaves, with a note when the machine refused the
+  command. A message on its way reads received, or is cancelled as a refusal
+  cancels it, its words and the images its row shows coming back from the row
+  (files it carried are in the page that settled it). A row being taken back
+  stops waiting, with the note; when the message was taken back, the frame that
+  withdraws it takes the row, and its words come back in the page that settled
+  the take-back. A row still on its way whose message another page turned into
+  a take-back goes with a message taken back and reads received with one the
+  agent already has, without a note: this page did not press. A command this
+  page issued is read for its answer.
+- **A command's answer is its issuer's.** It draws the receipt, and may open a
+  picker or move the page. A page that takes over a command another page
+  issued settles the record and leaves the answer: the issuer reads it when it
+  hears the word. Nobody does when the issuer was closed, or was reloaded and
+  did not settle the command itself, the receipt having gone with the page. A
+  duplicated tab counts as a reload of the tab it was made from, so it may read
+  the answer as well.
+- **What a takeover can still leave undone.** A refusal at admission (the
+  session is gone, the request invalid or too large) travels only in a
+  request's answer, so a writing page whose own request never came back does
+  not hear it: the refused message's row stays "Not confirmed yet" there, or a
+  refused take-back's row "Taking back…", until the page is loaded again, and
+  the words and the note are in the page that took over. A refusal by the
+  runtime after the machine took the message is a frame, and reaches every page
+  on the session. A `!` row leaves at the next rebuild either way. The words of
+  the take-back the engine writes for lost attachments come back where its
+  record was settled.
 - **Reading is the machine's.** A page shows what the machine sends it; another
   tab's operation appears there when the machine has it (owner: writing and reading each talk to
   the machine on their own).

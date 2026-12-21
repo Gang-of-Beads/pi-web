@@ -898,7 +898,7 @@ const outcome = await context.session?.runCommand?.({ sessionId: rowsReadFor, na
 | `kind` | Meaning |
 |---|---|
 | `ran` | The command's handler returned. `notices` are the `notify` lines it showed the reader while it ran, oldest first; an empty list means it said nothing, not that it succeeded. |
-| `waiting` | The machine took the command and no answer came within 10 seconds: the session is compacting, the handler waits on a dialog, or the machine's PI WEB is older. It also means another tab of this browser profile sent the command and heard the machine's answer. Read your own state for what happened. |
+| `waiting` | The machine took the command and no answer came within 10 seconds: the session is compacting, the handler waits on a dialog, or the machine's PI WEB is older. It also means another tab of this browser profile took the command over (yours had not been answered for 15 seconds) and this page did not hear the machine's answer. Read your own state for what happened. |
 | `refused` | Not run. `reason` names why (`not-declared`, `not-extension-command`, `commands-unknown`, `session-changed`, `no-session`, `args-not-one-line`, `not-stored`, `machine-refused`) and `words` say it to the reader. Later releases may add reasons. |
 | `unknown` | The machine took the command and its answer was lost. Read your own state. |
 

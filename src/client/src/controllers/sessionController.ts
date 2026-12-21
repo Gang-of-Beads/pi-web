@@ -20,7 +20,7 @@ import { composerCwd, resetWorkspaceScopedState, type AppState } from "../appSta
 import { forgetCachedNewSession, isCachedNewSessionInfo, markCachedNewSessionInfo, mergeCachedNewSessions, rememberCachedNewSession, stripCachedNewSessionMarker } from "../cachedNewSessions";
 import { textMessage } from "../chatMessages";
 import { readSavedScrollPosition } from "../chatScrollPosition";
-import { carryUnsettledForward, withOutboxRows } from "../transcriptReconcile";
+import { carryUnsettledForward, withoutSettledShellRows, withOutboxRows } from "../transcriptReconcile";
 import { machineSessionKey } from "../machineKeys";
 import { admissionRefusal, NOT_STORED_REFUSAL, PluginCommandWaiters, pluginCommandAdmission, pluginCommandText, type SessionOnMachine } from "../plugins/pluginSessionCommands";
 import type { PluginSessionCommandOutcome, PluginSessionCommandRequest } from "../../../shared/pluginApiTypes";
@@ -35,18 +35,20 @@ import { clearCardDraft } from "../cardDrafts";
 import { clearDialogAnswerDraft } from "../dialogAnswerDrafts";
 import { ChatTranscriptStore, type ChatTranscriptView } from "../chatTranscriptStore";
 import type { RawMessagePage } from "../chatHistoryCache";
-import { acceptedDeliveryState, findDeliveryLineIndex, applyQueueToDelivery, endTakingBack, markDelivery, newClientMessageId, optimisticUserLine, restartDelivery, sessionWorking, withdrawDeliveryLine } from "../messageDelivery";
+import { acceptedDeliveryState, deliveryWaiting, findDeliveryLineIndex, applyQueueToDelivery, endTakingBack, markDelivery, newClientMessageId, optimisticUserLine, restartDelivery, sessionWorking, withdrawDeliveryLine } from "../messageDelivery";
 import type { AttachmentShortfall } from "../returnedAttachments";
 import { lostAttachmentsFate, lostAttachmentsNotice, refusalNotice, type LostAttachmentsFate } from "../lostAttachments";
-import { appendOperation, discardOutbox, findOperation, firstLoadedAttachments, forgetPendingPrompt, type AttachmentsMiss, heldWords, loadPayload, loadPendingPrompts, payloadInHand, moveOutbox, requeueLostMessage, reserveAcceptedPrompt, retireConsumedMessage, retireMessage, savesFilesFirst, type OperationKind, type OperationScope, type PayloadLoad, type PendingPrompt } from "../pendingOutbox";
-import { OutboxEngine } from "../outboxEngine";
+import { appendOperation, discardOutbox, findOperation, firstLoadedAttachments, forgetPendingPrompt, type AttachmentsMiss, heldWords, loadPayload, loadPendingPrompts, payloadInHand, moveOutbox, requeueLostMessage, reserveAcceptedPrompt, retireConsumedMessage, retireMessage, savesFilesFirst, takenBackMessageId, type OperationKind, type OperationScope, type PayloadLoad, type PendingPrompt } from "../pendingOutbox";
+import { OutboxEngine, type OperationWord } from "../outboxEngine";
+import { recordStanding } from "../outboxPage";
+import { recoverPromptFromLine } from "../resendMessage";
 import { NOTE_SHOWN_MS, notesSeen, notesStillShowing } from "../messageNotes";
 import { NetworkError } from "../api/requestDeadline";
 import { claimAfterMiss, isClaimOf, provenRowStep, VERIFY_RETRY_MS, type VerificationStep } from "../sendVerification";
 import { classifyReadError, QUIET_WINDOW_MS, retryDelayMs, type ReadMiss, type ReadOutcome } from "../sync/readPhase";
 import { statusReadVerdict, type StatusPosition } from "../statusOrder";
 import { activitiesAfterStatuses, activityOutlivesStatus, statusActivityToAdopt } from "../activityAfterStatus";
-import type { ChatLine, MessageDeliveryState } from "../components/shared";
+import type { ChatLine, MessageDelivery, MessageDeliveryState } from "../components/shared";
 import { fileCompletionInsertText } from "../promptCompletions";
 import { effectiveWorkspaceUploadFolder, uploadWorkspaceFile } from "../api/workspaceUploads";
 import { SessionSocket, parseSessionSocketEvent, revisionedFrameType, type GlobalSessionEvent, type SessionUiEvent } from "../sessionSocket";
@@ -1326,6 +1328,7 @@ export class SessionController {
     const sessionKey = machineSessionKey(scope.machineId, scope.sessionId);
     const written = appendOperation(sessionKey, { kind: "command", extensionOnly: true, scope, text: pluginCommandText(request), clientMessageId: newClientMessageId(), at: new Date().toISOString() });
     if (written === undefined) return NOT_STORED_REFUSAL;
+    this.issuedCommands.set(written.clientMessageId, written);
     return this.pluginCommands.wait(written.clientMessageId, () => findOperation(sessionKey, written.clientMessageId) !== undefined);
   }
 
@@ -1393,6 +1396,7 @@ export class SessionController {
     prepare: (record) => this.prepareOperation(record),
     applied: (sessionKey, record, outcome) => { this.operationApplied[record.kind](sessionKey, record, outcome); },
     refused: (sessionKey, record, reason) => { this.operationRefused[record.kind](sessionKey, record, reason); },
+    overheard: (sessionKey, word) => { this.operationOverheard(sessionKey, word); },
     changed: () => { this.outboxChanged(); },
   });
 
@@ -1570,6 +1574,8 @@ export class SessionController {
     },
     command: (sessionKey, record) => {
       forgetPendingPrompt(sessionKey, record.clientMessageId);
+      this.issuedCommands.delete(record.clientMessageId);
+      if (recordStanding(record.writer) === "anothers") return;
       this.pluginCommands.taken(record.clientMessageId);
       this.readCommandResult(record, 0);
     },
@@ -1577,6 +1583,97 @@ export class SessionController {
       forgetPendingPrompt(sessionKey, record.clientMessageId);
       this.dropSendingRow(record);
     },
+  };
+
+  /**
+   * The commands this page wrote into the outbox and has not heard answered. A command's answer is
+   * read by the page that issued it: it draws the receipt, and the answer may open a picker or move
+   * the page. A page that settles the record of a command another open page issued (it took the
+   * batch over) leaves the answer to that page, which reads it when it hears the machine's word.
+   * Each is kept as it was written, so its session is read under the id it has now.
+   */
+  private readonly issuedCommands = new Map<string, PendingPrompt>();
+
+  /**
+   * The machine's word on an operation this page does not settle (outboxEngine, `overheard`).
+   * A page used to react only when it settled the record itself, and every open page of the
+   * browser raced for that: the page the reader had typed in mostly lost, kept a `!` command's row
+   * at "Not confirmed yet" although the command had run, and never showed a typed command's answer
+   * (owner, 2026-12-21). The page that wrote an operation settles it now; when another page did
+   * - it took the operation over - this page still finishes what it shows of it. Heard on the
+   * stream and in this page's own answer, so each reaction leaves nothing for the second hearing
+   * to do.
+   */
+  private operationOverheard(sessionKey: string, word: OperationWord): void {
+    const subject = this.overheardSubject(sessionKey, word.clientMessageId);
+    this.overheardReactions[subject.kind](subject, word);
+  }
+
+  /** What an overheard word is about, from what this page holds under its identity: a command it issued, or a row of the session on screen that still waits for that word. */
+  private overheardSubject(sessionKey: string, clientMessageId: string): OverheardSubject {
+    const issued = this.issuedCommands.get(clientMessageId);
+    if (issued !== undefined) {
+      const { machineId, sessionId } = issued.scope;
+      return { kind: "command", command: { ...issued, scope: { ...issued.scope, sessionId: renamedSessionId(machineId, sessionId) } } };
+    }
+    const state = this.getState();
+    const session = state.selectedSession;
+    const machineId = selectedMachineId(state);
+    if (session === undefined || machineSessionKey(machineId, session.id) !== sessionKey) return NOTHING_OVERHEARD;
+    const takenBack = takenBackMessageId(clientMessageId);
+    const line = state.messages[findDeliveryLineIndex(state.messages, takenBack ?? clientMessageId)];
+    const delivery = line?.meta?.delivery;
+    if (line === undefined || delivery === undefined) return NOTHING_OVERHEARD;
+    const kind = overheardRowKind(delivery, takenBack !== undefined);
+    return kind === "none" ? NOTHING_OVERHEARD : { kind, scope: { machineId, sessionId: session.id }, clientMessageId: delivery.clientMessageId, line };
+  }
+
+  /**
+   * What the word does to each subject, and only to what this page shows. A command is read for
+   * its answer. A `!` row leaves: its run is in the transcript, or the note says why it did not
+   * run. A message on its way is received, or cancelled as a refusal cancels it, its words
+   * coming back from the row. A row being taken back stops waiting unless the message was taken
+   * back, when the frame that withdraws the message takes the row; its words come back in the
+   * page that settled the take-back. A row still on its way whose message another page turned
+   * into a take-back - it was pressed there, or the attachments were lost - goes with a message
+   * taken back, and reads received with one the agent already has.
+   */
+  private readonly overheardReactions: Readonly<Record<OverheardSubject["kind"], (subject: OverheardSubject, word: OperationWord) => void>> = {
+    command: (subject, word) => {
+      if (subject.kind !== "command") return;
+      const id = subject.command.clientMessageId;
+      this.issuedCommands.delete(id);
+      if (word.status === "refused") {
+        this.settleLedgerRow(id, { state: "failed", resultText: word.reason });
+        this.pluginCommands.refused(id, word.reason);
+        return;
+      }
+      this.pluginCommands.taken(id);
+      this.readCommandResult(subject.command, 0);
+    },
+    shell: (subject, word) => {
+      if (subject.kind !== "shell") return;
+      this.withdrawRow(subject.clientMessageId);
+      if (word.status === "refused") this.noteUnder(subject.scope, subject.clientMessageId, notRunNote(recoverPromptFromLine(subject.line)?.text ?? "", word.reason));
+    },
+    message: (subject, word) => {
+      if (subject.kind !== "message") return;
+      if (word.status === "refused") this.finishCancelledMessage(subject.scope, subject.clientMessageId, word.reason, recoverPromptFromLine(subject.line));
+      else this.markDelivery(subject.scope.sessionId, subject.clientMessageId, acceptedDeliveryState(sessionWorking(this.getState().status)));
+    },
+    takeBack: (subject, word) => {
+      if (subject.kind !== "takeBack") return;
+      const end = takeBackOverheard(word);
+      if (!end.ends) return;
+      this.setState({ messages: endTakingBack(this.getState().messages, subject.clientMessageId) });
+      if (end.note !== undefined) this.noteUnder(subject.scope, subject.clientMessageId, end.note);
+    },
+    unsentTakeBack: (subject, word) => {
+      if (subject.kind !== "unsentTakeBack" || word.status === "refused") return;
+      if (word.outcome === "takenBack") this.withdrawRow(subject.clientMessageId);
+      else this.markDelivery(subject.scope.sessionId, subject.clientMessageId, "received");
+    },
+    none: () => undefined,
   };
 
   /** The machine took the message: its row reads received, and its words are kept aside until the agent takes it. */
@@ -1603,7 +1700,7 @@ export class SessionController {
     },
     tooLate: (_sessionKey, record, onScreen) => {
       if (onScreen) this.setState({ messages: endTakingBack(this.getState().messages, record.takeBackOf ?? "") });
-      this.noteUnder(record.scope, record.takeBackOf ?? "", "Already with the agent; it could not be taken back.");
+      this.noteUnder(record.scope, record.takeBackOf ?? "", TOO_LATE_NOTE);
     },
     accepted: (_sessionKey, record, onScreen) => {
       if (onScreen) this.setState({ messages: endTakingBack(this.getState().messages, record.takeBackOf ?? "") });
@@ -1683,17 +1780,18 @@ export class SessionController {
         return;
       }
       if (this.onScreen(record.scope)) this.setState({ messages: endTakingBack(this.getState().messages, record.takeBackOf ?? "") });
-      this.noteUnder(record.scope, record.takeBackOf ?? "", `It could not be taken back: ${reason}`);
+      this.noteUnder(record.scope, record.takeBackOf ?? "", notTakenBackNote(reason));
     },
     command: (sessionKey, record, reason) => {
       forgetPendingPrompt(sessionKey, record.clientMessageId);
+      this.issuedCommands.delete(record.clientMessageId);
       this.settleLedgerRow(record.clientMessageId, { state: "failed", resultText: reason });
       this.pluginCommands.refused(record.clientMessageId, reason);
     },
     shell: (sessionKey, record, reason) => {
       forgetPendingPrompt(sessionKey, record.clientMessageId);
       this.dropSendingRow(record);
-      this.noteUnder(record.scope, record.clientMessageId, `${record.text} was not run: ${reason}`);
+      this.noteUnder(record.scope, record.clientMessageId, notRunNote(record.text, reason));
     },
   };
 
@@ -2494,7 +2592,10 @@ export class SessionController {
   private readonly outgoingRows: Readonly<Record<OperationKind, (record: PendingPrompt) => void>> = {
     message: (record) => { this.showSendingRow(record); },
     takeBack: () => undefined,
-    command: (record) => { this.issueCommandRow(record.scope.machineId, record.scope.sessionId, record.text.trim(), record.clientMessageId); },
+    command: (record) => {
+      this.issuedCommands.set(record.clientMessageId, record);
+      this.issueCommandRow(record.scope.machineId, record.scope.sessionId, record.text.trim(), record.clientMessageId);
+    },
     shell: (record) => { this.showSendingRow(record); },
   };
 
@@ -2925,12 +3026,13 @@ export class SessionController {
    * anywhere, so it is carried forward. The window ends at the tail, so the notices held while it
    * was trimmed show, and the tail's total holds every message the count below had counted, so the
    * count starts again. The tail's total is the daemon's: one below the merged total is written onto
-   * the window.
+   * the window. A `!` command's row is carried only while this browser's outbox still holds its
+   * record (`withoutSettledShellRows`).
    */
   private landTail(key: string, tail: SessionTranscriptTail, activity: SessionActivity | undefined): void {
     const merged = this.transcripts.mergeHistory(key, tail.page);
     const history = merged.messagePageTotal > tail.page.total ? this.notedTotalView(key, tail.page.total) : merged;
-    const carried = carryUnsettledForward(this.getState().messages, history.messages);
+    const carried = withoutSettledShellRows(carryUnsettledForward(this.getState().messages, history.messages), loadPendingPrompts(key));
     const messages = this.withParkedNotices(key, this.transcripts.seedStreamingPartial(carried, tail.stream.partial));
     this.setState({ ...history, messages, newerPendingCount: 0, activity });
   }
@@ -3748,7 +3850,7 @@ export class SessionController {
     },
   };
 
-  private finishCancelledMessage(scope: ReturnScope, clientMessageId: string, reason: string, words: PendingPrompt | undefined, shortfall?: AttachmentShortfall): void {
+  private finishCancelledMessage(scope: ReturnScope, clientMessageId: string, reason: string, words: Pick<PendingPrompt, "text" | "attachments"> | undefined, shortfall?: AttachmentShortfall): void {
     if (this.isSelectedSessionIdentity(scope.sessionId, scope.machineId)) this.setState({ messages: withdrawDeliveryLine(this.getState().messages, clientMessageId) });
     const said = reason.endsWith(".") ? reason : `${reason}.`;
     this.noteUnder(scope, clientMessageId, words === undefined ? `Not sent: ${said}` : `Not sent: ${said} The words are back in the composer.`);
@@ -3842,7 +3944,7 @@ export class SessionController {
       this.retiredRecords.add(retired);
       const takeBack = loadPendingPrompts(key).find((record) => record.takeBackOf === taken);
       retireMessage(key, taken);
-      if (takeBack !== undefined && takeBack.attachmentsLost === undefined) this.noteUnder(takeBack.scope, taken, "Already with the agent; it could not be taken back.");
+      if (takeBack !== undefined && takeBack.attachmentsLost === undefined) this.noteUnder(takeBack.scope, taken, TOO_LATE_NOTE);
     }
   }
 
@@ -4638,6 +4740,60 @@ function parsedJson(raw: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+const TOO_LATE_NOTE = "Already with the agent; it could not be taken back.";
+
+function notTakenBackNote(reason: string): string {
+  return `It could not be taken back: ${reason}`;
+}
+
+function notRunNote(command: string, reason: string): string {
+  return `${command} was not run: ${reason}`;
+}
+
+/** What an overheard word is about (`SessionController.overheardSubject`). */
+type OverheardSubject =
+  | { readonly kind: "command"; readonly command: PendingPrompt }
+  | { readonly kind: OverheardRowKind; readonly scope: ReturnScope; readonly clientMessageId: string; readonly line: ChatLine }
+  | { readonly kind: "none" };
+
+const NOTHING_OVERHEARD: OverheardSubject = { kind: "none" };
+
+type OverheardRowKind = "takeBack" | "unsentTakeBack" | "shell" | "message";
+
+/** What a take-back's word is on, by the state of its message's row: one being taken back (this page pressed), or one still on its way (the take-back was written in another page). */
+const TAKE_BACK_ROW: Readonly<Record<MessageDeliveryState, OverheardRowKind | "none">> = {
+  takingBack: "takeBack",
+  sending: "unsentTakeBack",
+  received: "none",
+  queued: "none",
+  delivered: "none",
+};
+
+/**
+ * Which operation a word is on, for the row found under its identity, or none when the row does
+ * not wait for that word: a take-back's word is for its message's row (`TAKE_BACK_ROW`), a `!`
+ * command's for its row while it waits, a message's for a row still on its way. A row the
+ * machine's frames already moved on is theirs.
+ */
+function overheardRowKind(delivery: MessageDelivery, takeBack: boolean): OverheardRowKind | "none" {
+  if (takeBack) return TAKE_BACK_ROW[delivery.state];
+  if (delivery.shell === true) return deliveryWaiting(delivery.state) ? "shell" : "none";
+  return delivery.state === "sending" ? "message" : "none";
+}
+
+/** Whether a row being taken back stops waiting on an overheard word, and what is said under it. */
+type TakeBackOverheard = { readonly ends: false } | { readonly ends: true; readonly note?: string };
+
+const TAKE_BACK_APPLIED: Readonly<Record<OperationAppliedOutcome, TakeBackOverheard>> = {
+  takenBack: { ends: false },
+  tooLate: { ends: true, note: TOO_LATE_NOTE },
+  accepted: { ends: true },
+};
+
+function takeBackOverheard(word: OperationWord): TakeBackOverheard {
+  return word.status === "refused" ? { ends: true, note: notTakenBackNote(word.reason) } : TAKE_BACK_APPLIED[word.outcome];
 }
 
 /** The rows the daemon's ledger is asked about: ones the machine took (received, queued) that the transcript has not settled yet. */
