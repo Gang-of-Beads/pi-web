@@ -1,4 +1,5 @@
 import type { PromptAttachment, QueuedSessionMessage } from "../../../shared/apiTypes";
+import { pageCommandOf } from "../../../shared/builtinSlashCommands";
 import type { ConversationDraft, ConversationSnapshot, ConversationVisit, ConversationWords, FrontendConversation, PluginPromptEditor } from "../../../plugin-api";
 import type { ChatLine } from "../components/shared";
 import { renamedSessionId } from "../composerScope";
@@ -6,6 +7,7 @@ import { withDictatedText } from "../composerWrites";
 import { noticePatch } from "../errorNotice";
 import { machineSessionKey } from "../machineKeys";
 import { noticeForReader } from "../notice";
+import { sendBehavior } from "../panelComposer";
 import { loadDraft, saveDraft, watchDrafts } from "../promptDraftStorage";
 import { attachmentShortfallNote, type AttachmentShortfall } from "../returnedAttachments";
 import { returnedWordsNotice, returnWordsToSavedDraft } from "../returnedWords";
@@ -23,13 +25,15 @@ interface Scope {
 type Joining = "steer" | "followUp";
 
 /**
- * How a message joins what the session is doing, decided as PI WEB's own composer decides it:
- * while a turn streams it steers unless follow-up was asked for, while the session only compacts
- * the one mode that can wait is follow-up, and with neither there is nothing to say.
+ * How a message joins what the session is doing: the rule a page's Send follows (`sendBehavior`),
+ * with the one choice a frontend has. While a turn streams the message steers unless follow-up was
+ * asked for; while the session only compacts, follow-up is the one mode that can wait; with
+ * neither there is nothing to say.
  */
 function joining(status: { readonly isStreaming: boolean; readonly isCompacting: boolean } | undefined, asked: Joining | undefined): { readonly behavior?: Joining } {
-  if (status?.isStreaming === true) return { behavior: asked ?? "steer" };
-  return status?.isCompacting === true ? { behavior: "followUp" } : {};
+  const behavior = sendBehavior(status);
+  if (behavior === undefined) return {};
+  return { behavior: behavior === "steer" ? asked ?? behavior : behavior };
 }
 
 interface ReturnedWords {
@@ -207,7 +211,11 @@ export class FrontendConversations {
     const snapshot = (): ConversationSnapshot | undefined => handle.snapshot();
     const visit: ConversationVisit = Object.freeze({
       snapshot,
-      send: (message: { readonly text: string; readonly behavior?: Joining }) => handle.delivery.send({ text: message.text, ...joining(handle.snapshot()?.status, message.behavior) }),
+      send: async (message: { readonly text: string; readonly behavior?: Joining }) => {
+        const command = this.client.conversations.current() === handle ? pageCommandOf(message.text) : undefined;
+        if (command !== undefined) return { kind: "pageCommand" as const, command: command.name, argument: command.argument };
+        return handle.delivery.send({ text: message.text, ...joining(handle.snapshot()?.status, message.behavior) });
+      },
       takeBack: (clientMessageId: string) => handle.delivery.takeBack(clientMessageId),
       stop: () => handle.delivery.stop(),
       earlier: () => handle.earlier(),

@@ -85,7 +85,7 @@ function commandRefusal(words: string): "command" | undefined {
 }
 
 /** As the composer's Send goes: a steer while a turn runs, a follow-up while a compaction holds the session, else neither. */
-function sendBehavior(activity: ReturnType<PanelComposerHost["sessionActivity"]>): "steer" | "followUp" | undefined {
+export function sendBehavior(activity: ReturnType<PanelComposerHost["sessionActivity"]>): "steer" | "followUp" | undefined {
   if (activity?.isStreaming === true) return "steer";
   return activity?.isCompacting === true ? "followUp" : undefined;
 }

@@ -1048,10 +1048,20 @@ export interface ConversationSnapshot {
   readonly pendingDialogs: readonly ConversationDialog[];
 }
 
-/** `written`: this browser stored the message, and delivery follows by itself, across a reload too. `left`: the visit had ended. `notStored`: this browser could not store it, so nothing will be sent. */
+/**
+ * `written`: this browser stored the message, and delivery follows by itself, across a reload too.
+ * `left`: the visit had ended. `notStored`: this browser could not store it, so nothing will be
+ * sent. `pageCommand`: the words are one of pi's commands that a page answers, not the session
+ * (`/model`, `/scoped-models`, `/thinking`, `/login`, `/logout`, `/settings`, `/hotkeys`,
+ * `/resume`, `/copy`); nothing was written, and the machine would only have refused it. `command`
+ * is its name without the slash, `argument` what followed it. Answer it with the frontend's own
+ * interface, or hand the reader to PI WEB's own frontend (`FrontendHost.useDefaultFrontend`). May
+ * gain members: treat a kind you do not know as not written.
+ */
 export type ConversationSendResult =
   | { readonly kind: "written"; readonly clientMessageId: string }
-  | { readonly kind: "empty" | "left" | "notStored" };
+  | { readonly kind: "empty" | "left" | "notStored" }
+  | { readonly kind: "pageCommand"; readonly command: string; readonly argument: string };
 
 /**
  * `withdrawnHere`: the machine had not confirmed the message; its words come back at once, and the
@@ -1075,7 +1085,8 @@ export interface ConversationVisit {
    * Write a message as the reader. While a turn runs, `steer` (the default) reaches the agent
    * between its steps and `followUp` waits for the turn to end. With no turn running `behavior`
    * says nothing: the message starts a turn, or waits for a compaction that is running. A line
-   * that starts with `/` or `!` is a command, as in PI WEB's own composer.
+   * that starts with `/` or `!` is a command, as in PI WEB's own composer; one of the commands a
+   * page answers itself is not sent and answers `pageCommand`.
    */
   send(message: { readonly text: string; readonly behavior?: "steer" | "followUp" }): Promise<ConversationSendResult>;
   /** Take back a message this browser wrote that the agent has not taken yet (`meta.delivery`). */

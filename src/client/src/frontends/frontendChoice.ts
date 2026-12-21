@@ -1,4 +1,5 @@
 import { browserLocalStorage } from "../browserLocalStorage";
+import { readMachineAccessRequestId } from "../machineAccessRoute";
 import type { QualifiedContributionId } from "../plugins/types";
 
 /**
@@ -15,6 +16,11 @@ import type { QualifiedContributionId } from "../plugins/types";
  * decision, so a page that cannot write storage still cannot loop; the note carries the reason and
  * marks the load as that one-time fallback, after which the address is cleaned and the next load
  * tries the chosen frontend again. The choice itself is never changed for the reader.
+ *
+ * An address that names a page only PI WEB's own frontend has is drawn by it for that load,
+ * whatever is chosen: the page on which this machine approves another machine's access
+ * (`?machine-access=`), which a link from that machine opens and which must not depend on what a
+ * chosen frontend draws.
  */
 export const FRONTEND_PARAM = "frontend";
 export const DEFAULT_FRONTEND = "default";
@@ -26,7 +32,7 @@ const NOTE_KEY = "pi-web:frontend-fallback:v1";
 export const FRONTEND_START_TIMEOUT_MS = 20_000;
 
 export type FrontendChoice =
-  | { readonly kind: "default"; readonly why: "notChosen" | "forced" }
+  | { readonly kind: "default"; readonly why: "notChosen" | "forced" | "ownPage" }
   | { readonly kind: "plugin"; readonly id: QualifiedContributionId };
 
 /** Why a chosen frontend does not draw this load: not there, broke while starting, took too long, asked to step aside for one load, or asked to be this browser's choice no longer. */
@@ -47,6 +53,7 @@ function isFrontendId(value: string): value is QualifiedContributionId {
 
 export function frontendChoice(search: string, stored: string | undefined): FrontendChoice {
   if (new URLSearchParams(search).get(FRONTEND_PARAM) === DEFAULT_FRONTEND) return { kind: "default", why: "forced" };
+  if (readMachineAccessRequestId(search) !== undefined) return { kind: "default", why: "ownPage" };
   return stored !== undefined && isFrontendId(stored) ? { kind: "plugin", id: stored } : { kind: "default", why: "notChosen" };
 }
 

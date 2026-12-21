@@ -69,9 +69,25 @@ async function runPluginFrontend(frontendId: QualifiedContributionId): Promise<v
 }
 
 /**
+ * What the load after a fallback tells the reader, with the address cleaned so the load after it
+ * tries the chosen frontend again. A browser that refuses the address change keeps
+ * `frontend=default` in it, which Settings says how to remove: PI WEB's own frontend mounts
+ * whatever became of the note.
+ */
+function fallbackNotice(): string | undefined {
+  const note = takeFallbackNote();
+  if (note === undefined) return undefined;
+  try {
+    window.history.replaceState(window.history.state, "", frontendAddress(window.location.href, false));
+  } catch (error) {
+    console.warn("The address could not be cleaned after a frontend fallback", error);
+  }
+  return fallbackWords(note);
+}
+
+/**
  * Start the page: the frontend this browser chose, or PI WEB's own (frontendChoice.ts). A load
- * that follows a fallback shows PI WEB's own once, says why, and cleans the address so the load
- * after it tries the chosen frontend again.
+ * that follows a fallback shows PI WEB's own once and says why.
  */
 export function bootFrontend(): void {
   const choice = frontendChoice(window.location.search, storedFrontend());
@@ -80,7 +96,5 @@ export function bootFrontend(): void {
     void runPluginFrontend(frontendId).catch((error: unknown) => { fallBack({ id: frontendId, reason: "failed", detail: detailOf(error) }); });
     return;
   }
-  const note = choice.why === "forced" ? takeFallbackNote() : undefined;
-  if (note !== undefined) window.history.replaceState(window.history.state, "", frontendAddress(window.location.href, false));
-  mountDefaultFrontend(note === undefined ? undefined : fallbackWords(note));
+  mountDefaultFrontend(choice.why === "forced" ? fallbackNotice() : undefined);
 }
