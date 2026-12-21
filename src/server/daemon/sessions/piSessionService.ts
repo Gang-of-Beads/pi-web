@@ -125,6 +125,7 @@ import { newSessionSeamExtension, newSessionSeamRunsLast } from "./newSessionSea
 import { READMITTED, SETTLEABLE, createDurableAcceptanceLedger, type AcceptanceFace } from "./operationLedger.js";
 import { CommandHandlerScope, type CommandAnswer } from "./commandHandlerScope.js";
 import { SdkPromptQueue, sdkQueuedImages, sdkQueuedText, sdkQueueSnapshot, senderMarks, type SdkPromptOwner, type SdkPromptRead, type SdkQueuedPrompt, type SdkQueueLanding, type SdkQueueTicket } from "./sdkPromptQueue.js";
+import { returnToSteeringLane, watchTurnPreparation, type PreparingAgent, type TurnPreparation } from "./turnPreparation.js";
 import { messageSentAt } from "./messageSentAt.js";
 import { lastSessionActivityAt, sessionTreeLeafMatches } from "./sessionEntryActivity.js";
 import { LOCAL_HOLD_ID_PREFIX, OwnedPromptQueue, dataDirInboxLocation, entryKey, listWaitingInboxes, memoryInboxLocation, type OwnedQueueEntry, type QueuedCommand } from "./ownedPromptQueue.js";
@@ -352,7 +353,22 @@ function sdkLaneEntry(prompt: SdkQueuedPrompt): LaneEntry {
   return { kind: prompt.kind, text: sdkQueuedText(prompt.message), message: prompt.message, ...(prompt.owner === undefined ? {} : { clientMessageId: prompt.owner.key }) };
 }
 
-/** Only a proven pending object may be returned; drained objects still commit during abort. */
+function isUserMessage(message: unknown): message is object {
+  return isRecord(message) && message["role"] === "user";
+}
+
+/** What a reply states when the reader's Stop, or their `/new`, cuts it inside its loop's preparation: the words pi's own abort leaves. The daemon's mark names the Stop, not these words. */
+function stoppedEnding(): Error {
+  return new Error("This operation was aborted");
+}
+
+/** What a cut took from pi's loop: the reader's messages as lane entries, and everything else the loop held. */
+interface CutBatch {
+  readonly entries: LaneEntry[];
+  readonly others: unknown[];
+}
+
+/** Only a proven pending object may be returned; drained objects still commit during abort, unless their loop is cut (`cutLoopHeld`). */
 function partitionLanes(session: PiAgentSession, queue: SdkPromptQueue): { loopHeld: LaneEntry[]; waiting: LaneEntry[] } {
   const snapshot = sdkQueueSnapshot(session.agent);
   if (snapshot.steer === undefined || snapshot.followUp === undefined) throw new Error("Runtime queue state is unavailable");
@@ -796,7 +812,7 @@ export interface PiAgentSession {
    * calls without depending on pi-ai's deprecated `/compat` provider registry or
    * leaking the full `Agent`/`AgentSession` surface.
    */
-  agent: { streamFunction: StreamFn; steeringMode?: "all" | "one-at-a-time"; readonly state?: { readonly isStreaming: boolean } };
+  agent: { streamFunction: StreamFn; steeringMode?: "all" | "one-at-a-time"; readonly state?: { readonly isStreaming: boolean } } & PreparingAgent;
   /**
    * Debug-only capture of the exact model surface this session was constructed
    * with — the system prompt and the configured tools (name + description).
@@ -1546,11 +1562,13 @@ export class PiSessionService implements SessionRouteService {
   private readonly sequences: SequenceCursors;
   private readonly commandAnswers: CommandAnswers = createCommandAnswers();
   private readonly sdkPromptQueues = new WeakMap<PiAgentSession, SdkPromptQueue>();
+  /** Each runtime's watch on the gap between its loop taking what waits and writing it (turnPreparation.ts). */
+  private readonly turnPreparations = new WeakMap<PiAgentSession, TurnPreparation>();
   private readonly ownedQueue: OwnedPromptQueue;
   private readonly inboxDataDir: string | undefined;
   /** Original accepted payloads for proven SDK handoffs; identity and consumption belong to sdkPromptQueues. */
   private readonly queuedPromptClientIds = new Map<string, HeldSteerRecord[]>();
-  private readonly openRuns = new Map<string, { quietSince: number | undefined; lastReply?: RunLastReply | undefined; cutByReader?: boolean }>();
+  private readonly openRuns = new Map<string, { quietSince: number | undefined; lastReply?: RunLastReply | undefined; cutByReader?: boolean; stopRecorded?: boolean }>();
   private readonly directCommitWatchers = new Map<string, () => void>();
   private readonly runStartWatchers = new Map<string, () => void>();
   private readonly steerBatches = new Map<string, Promise<void>>();
@@ -3900,6 +3918,15 @@ export class PiSessionService implements SessionRouteService {
     return queue;
   }
 
+  /** The runtime's turn-preparation watch, set on its agent once: a second one would see only the first one's hook. */
+  private turnPreparation(session: PiAgentSession): TurnPreparation {
+    const existing = this.turnPreparations.get(session);
+    if (existing !== undefined) return existing;
+    const watch = watchTurnPreparation(session.agent);
+    this.turnPreparations.set(session, watch);
+    return watch;
+  }
+
   private sdkPromptOwner(session: PiAgentSession, entry: OwnedQueueEntry): SdkPromptOwner {
     return { scope: { sessionId: session.sessionId, cwd: session.sessionManager.getCwd() }, key: entryKey(entry), ...(entry.clientMessageId === undefined ? {} : { clientMessageId: entry.clientMessageId }), handedAt: new Date().toISOString(), ...senderMarks(entry) };
   }
@@ -4458,7 +4485,10 @@ export class PiSessionService implements SessionRouteService {
    * history reads after a reload (`branchMessages`); the map marks the live reply.
    */
   private recordStopByReader(session: PiAgentSession): void {
-    if (this.stoppedByReader.has(session.sessionId)) return;
+    /** Once a run: a Stop recorded at a cut can settle on the reply it cut before the rest of that Stop runs. */
+    const open = this.openRuns.get(session.sessionId);
+    if (this.stoppedByReader.has(session.sessionId) || open?.stopRecorded === true) return;
+    if (open !== undefined) open.stopRecorded = true;
     const at = new Date().toISOString();
     this.stoppedByReader.set(session.sessionId, at);
     try {
@@ -4474,7 +4504,8 @@ export class PiSessionService implements SessionRouteService {
    * or the end of the work it stopped, reached first, settles it on its own, returned here as the
    * message_end the transcript and the command watch both receive. pi schedules a retry after the
    * failed run's `agent_end`, so a Stop during that wait is ended by `auto_retry_end`; a Stop during
-   * the compaction after a finished reply, by `compaction_end`. Settled on its own, the outcome is appended for history to honour (D1, B30).
+   * the compaction after a finished reply, by `compaction_end`. A compaction inside a run is not such
+   * an end: pi's loop goes on to the request the Stop cut, and that reply carries the mark. Settled on its own, the outcome is appended for history to honour (D1, B30).
    */
   private settleStopByReader(session: PiAgentSession, event: unknown): unknown {
     const at = this.stoppedByReader.get(session.sessionId);
@@ -4486,7 +4517,9 @@ export class PiSessionService implements SessionRouteService {
       this.stoppedByReader.delete(session.sessionId);
       return undefined;
     }
-    const reachedFirst = STOP_SETTLING_EVENTS.has(eventType ?? "") || (eventType === "message_end" && getString(message, "role") === "user");
+    /** A compaction inside the loop's preparation is followed by the reply the Stop cut, and that reply settles it. */
+    const cutReplyFollows = eventType === "compaction_end" && this.turnPreparation(session).inside;
+    const reachedFirst = (STOP_SETTLING_EVENTS.has(eventType ?? "") && !cutReplyFollows) || (eventType === "message_end" && getString(message, "role") === "user");
     if (!reachedFirst) return undefined;
     this.stoppedByReader.delete(session.sessionId);
     try {
@@ -4904,7 +4937,7 @@ export class PiSessionService implements SessionRouteService {
     replacement.release = this.markClosing(sessionId);
     this.sessionsBeingReplaced.set(session, replacement);
     try {
-      replacement.returned.push(...await this.emptyQueues(session));
+      replacement.returned.push(...await this.emptyQueues(session, stoppedEnding()));
       this.stopByReader(session);
       await this.endStoppedWork(session);
       this.publishActivity(session, "starting a new session", "opening");
@@ -5541,14 +5574,14 @@ export class PiSessionService implements SessionRouteService {
    * every other device needs the frame. A returned command names its command row, as the queue
    * listing does, so the device that sent it for a plugin keeps it out of the reader's composer.
    */
-  private async emptyQueues(session: PiAgentSession): Promise<QueuedSessionMessage[]> {
+  private async emptyQueues(session: PiAgentSession, cut?: Error): Promise<QueuedSessionMessage[]> {
     const sessionId = session.sessionId;
     this.emptying.add(sessionId);
     try {
       const inbox = await this.ownedQueue.clear(sessionId);
       await this.steerBatches.get(sessionId);
       const restoredMeanwhile = await this.ownedQueue.clear(sessionId);
-      const discarded = this.takeRuntimeLanes(session);
+      const discarded = this.takeRuntimeLanes(session, cut);
       for (const entry of [...restoredMeanwhile, ...inbox]) discarded.push({ kind: entry.lane, text: entry.text, ...(entry.clientMessageId === undefined ? {} : { clientMessageId: entry.clientMessageId }), imageCount: entry.images.length, ...(entry.command?.clientMessageId === undefined ? {} : { commandClientMessageId: entry.command.clientMessageId }) });
       for (const entry of discarded) this.withdraw(session, entry.clientMessageId);
       for (const entry of [...restoredMeanwhile, ...inbox]) this.answerReturnedCommand(sessionId, entry.command);
@@ -5560,19 +5593,29 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * Empty pi's lanes and return what still waited there, with identities. Messages the agent
-   * loop has already taken are neither handed back nor withdrawn: the loop commits them even
-   * when the run is aborted, so handing them back would have them read twice. Clearing pi's
-   * copy of them is harmless, since the loop holds its own.
+   * loop has already taken and will write are neither handed back nor withdrawn: the loop commits
+   * them even when the run is aborted, so handing them back would have them read twice. Clearing
+   * pi's copy of them is harmless, since the loop holds its own.
+   *
+   * With `cut`, the caller is ending the run, and `cut` is what the cut reply states. A loop that
+   * holds messages while it prepares its next turn is cut there and never writes them, so the
+   * reader's are returned as well, in front: they were queued first (owner report, 2026-12-22;
+   * turnPreparation.ts). Whatever else the loop held goes back to the head of pi's steering lane
+   * once the lane is emptied: PI WEB's notices, which the stop then writes, and another
+   * extension's messages, which wait there as any of them does, for the next run to read first.
    */
-  private takeRuntimeLanes(session: PiAgentSession): QueuedSessionMessage[] {
+  private takeRuntimeLanes(session: PiAgentSession, cut?: Error): QueuedSessionMessage[] {
     const sessionId = session.sessionId;
     const records = this.queuedPromptClientIds.get(sessionId) ?? [];
     const queue = this.sdkPromptQueue(session);
-    const { loopHeld, waiting } = partitionLanes(session, queue);
-    this.settleLoopHeld(sessionId, loopHeld);
+    const { loopHeld, waiting: pending } = partitionLanes(session, queue);
+    const givenUp = cut === undefined ? undefined : this.cutLoopHeld(session, queue, loopHeld, cut);
+    if (givenUp === undefined) this.settleLoopHeld(sessionId, loopHeld);
+    const waiting = [...(givenUp?.entries ?? []), ...pending];
     for (const entry of waiting) this.settleHanded(sessionId, entry.clientMessageId);
     const snapshot = sdkQueueSnapshot(session.agent);
     this.notices.clearLanesKeepingNotices(session);
+    if (givenUp !== undefined) returnToSteeringLane(session.agent, givenUp.others);
     queue.clearShown(snapshot);
     this.queuedPromptClientIds.delete(sessionId);
     this.releaseUnattributed(session);
@@ -5581,6 +5624,33 @@ export class PiSessionService implements SessionRouteService {
       const id = publishedId(entry.clientMessageId);
       return { kind: entry.kind, text: original?.text ?? entry.text, ...(id === undefined ? {} : { clientMessageId: id }), ...(original === undefined ? {} : { imageCount: original.images.length }) };
     });
+  }
+
+  /**
+   * End the run inside its loop's preparation and take what the loop holds. Undefined, and
+   * nothing is cut, when the loop is not preparing a turn, holds none of the reader's messages,
+   * or holds less than this queue saw it take: then it writes what it took, as it always did, and
+   * the caller settles those as read.
+   *
+   * The reader's Stop is recorded before the cut, and the abort starts with it. The rest of the
+   * stop follows a few awaits later, and the cut reply, which the Stop settles on, can end before
+   * that: pi must already know the run was asked to stop, or it goes on with what is queued.
+   */
+  private cutLoopHeld(session: PiAgentSession, queue: SdkPromptQueue, loopHeld: readonly LaneEntry[], ending: Error): CutBatch | undefined {
+    const preparation = this.turnPreparation(session);
+    const holding = preparation.holding;
+    const users = holding.filter(isUserMessage);
+    if (users.length === 0 || !loopHeld.every((entry) => holding.includes(entry.message))) return undefined;
+    this.recordStopByReader(session);
+    const given = preparation.cut(ending);
+    if (given === undefined) return undefined;
+    void session.abort().catch(() => undefined);
+    const entries = users.map((message): LaneEntry => {
+      const known = queue.held(message);
+      return known === undefined ? { kind: "steer", text: sdkQueuedText(message), message } : sdkLaneEntry(known);
+    });
+    queue.release(users);
+    return { entries, others: given.filter((message) => !isUserMessage(message)) };
   }
 
   /**
@@ -5639,7 +5709,7 @@ export class PiSessionService implements SessionRouteService {
     const sessionId = active.runtime.session.sessionId;
     /** A Stop for work that has since ended stops nothing and returns nothing from the queues, which were filled for the turn after it. */
     if (stopVerdict(seen, this.events.currentEpoch(sessionId), this.workEndedAt.get(sessionId)) === "stale") return { discarded: [], stale: true };
-    const discarded = await this.emptyQueues(active.runtime.session);
+    const discarded = await this.emptyQueues(active.runtime.session, stoppedEnding());
     this.stopByReader(active.runtime.session);
     try {
       await this.endStoppedWork(active.runtime.session);
@@ -6844,6 +6914,7 @@ export class PiSessionService implements SessionRouteService {
     // runtime events before this session has a client event bridge.
     const restoredQueue = await this.restoreOwnedQueue(session, active.runtime.cwd);
     session.agent.steeringMode = "all";
+    this.turnPreparation(session);
     active.unsubscribe = session.subscribe((event) => { this.observeRuntimeEvent(session, event); });
     this.active.set(session.sessionId, active);
     this.watchExtensionBus(session);
@@ -6891,6 +6962,7 @@ export class PiSessionService implements SessionRouteService {
   }
 
   private handleRuntimeEventFrames(session: PiAgentSession, event: unknown): void {
+    if (getString(event, "type") === "message_start") this.turnPreparation(session).written(getProperty(event, "message"));
     const committedRead = this.stampCommittedUserMessage(session, event);
     this.recordCompactionFailure(session, event, this.followRetryRecovery(session, event));
     const settledStop = this.settleStopByReader(session, event);

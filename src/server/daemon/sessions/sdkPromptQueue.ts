@@ -37,7 +37,7 @@ export function senderMarks(entry: { readonly sentVia?: string; readonly sentBy?
   return { ...(entry.sentVia === undefined ? {} : { sentVia: entry.sentVia }), ...(entry.sentBy === undefined ? {} : { sentBy: entry.sentBy }) };
 }
 
-/** Pending: still in agent-core's queue. Loop-held: drained by the agent loop, which commits it even on abort. */
+/** Pending: still in agent-core's queue. Loop-held: drained by the agent loop, which commits it even on abort unless it is cut while it prepares its next turn (turnPreparation.ts). */
 export type SdkQueuePhase = "pending" | "loop-held" | "unknown";
 
 export interface SdkQueuedPrompt {
@@ -215,6 +215,19 @@ export class SdkPromptQueue {
     for (const prompt of pending) this.queued.delete(prompt.message);
     for (const [message, prompt] of this.queued) this.queued.set(message, { ...prompt, listed: false });
     return pending;
+  }
+
+  /** What is known of a message the agent loop holds: its lane and owner, when it was seen waiting. */
+  held(message: object): SdkQueuedPrompt | undefined {
+    return this.queued.get(message);
+  }
+
+  /**
+   * The agent loop gave these up before it wrote them (turnPreparation.ts): they are returned like
+   * pending ones, and no commit of theirs will come to be stamped.
+   */
+  release(messages: readonly object[]): void {
+    for (const message of messages) this.queued.delete(message);
   }
 
   /**

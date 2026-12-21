@@ -325,6 +325,34 @@ Messages accepted together in that moment go together, in acceptance order, as
 any idle batch does. A daemon restart while it waits keeps it in the inbox
 file, and the startup drain sends it (owner, 2026-10-22).
 
+For Stop and `/new`, "everything waiting" includes what pi's agent loop has
+taken and not yet written (owner report, 2026-12-22). When a turn ends, pi's loop takes what is
+in its steering lane, prepares the next turn, and only then writes those
+messages into the conversation. pi compacts during that preparation, so the
+gap can last minutes, and the messages still read "Queued". A Stop there used
+to end the compaction and the run while pi wrote the messages anyway, behind a
+reply that was already aborted: two messages the reader had queued became part
+of the conversation, unanswered, with "This turn was stopped" above them and
+"Interrupted before it finished" below. The daemon now ends the run inside
+that preparation (`turnPreparation.ts`), pi writes nothing it took, and the
+reader's messages return with the rest, first, as they were queued first. The
+Stop settles on the one reply it cut. `/new` stops the same way.
+
+What else the loop held is not the reader's to get back, and is not dropped
+at the cut: it returns to the head of pi's steering lane. PI WEB's own
+notices for the agent are written when the stop completes, as notices waiting
+in a lane are. Another extension's message for the agent waits there as any
+such message waits in a lane. The next run reads it first, as the run that
+was cut would have. It goes with the lane when the lane is emptied before
+that run, or when the session ends first, as it does with `/new`.
+
+The daemon cuts only when the loop holds one of the reader's messages and
+every message the daemon saw it take. In every other case nothing changed:
+pi writes what it took even when the run is aborted, and the machine counts
+those messages as read. That is so once pi's loop is past the preparation,
+and for Clear queue, which stops nothing: a message pi's loop has taken is
+not cleared, and is read by the run that goes on.
+
 An extension command sent in that moment runs at once, as it does while a
 reply streams. Skills and prompt templates are text for the model and wait
 like a message. A command sent after a message that is waiting for the stop

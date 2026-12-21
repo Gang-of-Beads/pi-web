@@ -143,7 +143,8 @@ stateDiagram-v2
   Producers enumerated (found in review):
   - an `aborted` reply with no row (fixed);
   - a Stop during a direct handoff, which aborts the run the handoff starts but did not record the Stop. The daemon now records it once the handoff's message commits;
-  - Stop during retry backoff (case 2 above).
+  - Stop during retry backoff (case 2 above);
+  - a Stop during a compaction inside a run (owner report, 2026-12-22). pi compacts while its loop prepares the next turn, and the reply the Stop cuts comes after the compaction ends. The Stop used to settle on its own at `compaction_end`, so the cut reply read "Interrupted before it finished" under a lone "This turn was stopped". A compaction inside the loop's preparation no longer settles it: the reply does, and carries the mark.
 
   Everything else that ends a turn without the reader's Stop reads "Interrupted before it finished". This covers `/compact` mid-turn, closing or archiving a session, and a parent-aborted child. It is true in each case. Old history written before the mark reads "Interrupted" by the owner's ruling.
 - **Context usage** carries the model and window it was measured against. After a model change it is `unknown` until measured again. It is never capped to hide a wrong number (B24).
