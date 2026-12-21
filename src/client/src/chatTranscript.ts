@@ -1,6 +1,6 @@
 import { getBoolean, getProperty, getString } from "../../shared/unknownValues";
 import { recordedDurationMs } from "../../shared/toolDuration";
-import { appendText, appendThinking, normalizeMessage, normalizeMessages, parseSkillReadPath, previewFromDetails, summarizeArgs, textMessage } from "./chatMessages";
+import { appendText, appendThinking, joinSkillReadResult, normalizeMessage, normalizeMessages, parseSkillReadPath, previewFromDetails, summarizeArgs, textMessage } from "./chatMessages";
 import { deliveryTaken } from "./messageDelivery";
 import { deferredImageKey } from "./deferredImageLoad";
 import { resolveArrival } from "./transcriptArrival";
@@ -269,6 +269,8 @@ function finalizeToolExecution(messages: ChatLine[], result: ToolResultUpdate): 
   }, (line) => reconcileToolResultPresentation(line, presentation));
 
   if (updated !== messages) return updated;
+  const joined = joinSkillReadResult(messages, toolCallId, { text, isError });
+  if (joined !== undefined) return joined;
   const preview = previewFromDetails(details);
   const part: ToolExecutionPart = {
     type: "toolExecution",
@@ -373,13 +375,35 @@ function replaceSkillReadLines(messages: ChatLine[], indexes: number[], replacem
   const insertIndex = replacementIndexes[0];
   if (insertIndex === undefined) return messages;
   const replaced = new Set(replacementIndexes);
+  const settled = withReadResultsOf(replacement, replacementIndexes.flatMap((index) => skillReads(messages[index])));
   const next: ChatLine[] = [];
   for (let index = 0; index < messages.length; index++) {
-    if (index === insertIndex) next.push(replacement);
+    if (index === insertIndex) next.push(settled);
     const message = messages[index];
     if (message !== undefined && !replaced.has(index)) next.push(message);
   }
   return next;
+}
+
+/**
+ * The line with what the rows it replaces already knew of its reads: the call's id and what the
+ * read returned. A reply applied after its read came back names the call only, and one that names
+ * no id is matched to its row as the replacement was (`sameSkillRead`). Each replaced read gives
+ * to one part only, so two reads of skills of one name keep their own.
+ */
+function withReadResultsOf(line: ChatLine, replaced: readonly SkillRead[]): ChatLine {
+  const left = [...replaced];
+  return {
+    ...line,
+    parts: line.parts.map((part) => {
+      if (part.type !== "skillRead") return part;
+      const at = left.findIndex((read) => sameSkillRead(read, part));
+      const earlier = at < 0 ? undefined : left.splice(at, 1)[0];
+      const toolCallId = part.toolCallId ?? earlier?.toolCallId;
+      const result = part.result ?? earlier?.result;
+      return { ...part, ...(toolCallId === undefined ? {} : { toolCallId }), ...(result === undefined ? {} : { result }) };
+    }),
+  };
 }
 
 function indexesWithAdjacentAssistantFragment(messages: ChatLine[], indexes: number[], replacement: ChatLine): number[] {

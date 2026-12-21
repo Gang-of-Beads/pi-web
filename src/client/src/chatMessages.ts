@@ -2,7 +2,7 @@ import { drawnLines } from "./drawnLines";
 import { getBoolean, getNumber, getProperty, getString, isRecord } from "../../shared/unknownValues";
 import { recordedDurationMs } from "../../shared/toolDuration";
 import { deliveryTaken } from "./messageDelivery";
-import type { ChatLine, ChatPart, ToolExecutionPart, ToolPreview } from "./components/shared";
+import type { ChatLine, ChatPart, SkillReadResult, ToolExecutionPart, ToolPreview } from "./components/shared";
 import type { DeferredImageRef } from "../../shared/apiTypes";
 import { MODEL_FAILURE_SENTENCE, modelFailure } from "./modelFailure";
 
@@ -480,15 +480,25 @@ export function parseSkillReadPath(path: string | undefined): { name: string; pa
   return { name, path };
 }
 
+/**
+ * One row per call (owner report, 2026-12-22): a tool's result joins the row that stands for its
+ * call. That row is the tool card, or the "Loaded ..." row a read of a skill file is drawn as; a
+ * result whose call is not among these lines stays a row of its own.
+ */
 function coalesceToolExecutions(lines: ChatLine[]): ChatLine[] {
   const result: ChatLine[] = [];
-  const pendingTools = new Map<string, { lineIndex: number; partIndex: number }>();
+  const pendingTools = new Map<string, PartPlace>();
+  const pendingSkillReads = new Map<string, PartPlace>();
 
   for (const line of lines) {
     let passthroughParts: ChatPart[] = [];
     const metadata = { ...(line.source === undefined ? {} : { source: line.source }), ...(line.meta === undefined ? {} : { meta: line.meta }) };
     const flushPassthrough = () => {
       if (passthroughParts.length === 0) return;
+      const lineIndex = result.length;
+      passthroughParts.forEach((part, partIndex) => {
+        if (part.type === "skillRead" && part.toolCallId !== undefined) pendingSkillReads.set(part.toolCallId, { lineIndex, partIndex });
+      });
       result.push({ role: line.role, parts: passthroughParts, ...metadata });
       passthroughParts = [];
     };
@@ -509,6 +519,11 @@ function coalesceToolExecutions(lines: ChatLine[]): ChatLine[] {
           pendingTools.delete(part.toolCallId ?? "");
           continue;
         }
+        const skillRead = part.toolCallId === undefined ? undefined : pendingSkillReads.get(part.toolCallId);
+        if (skillRead !== undefined && mergeSkillReadResultInto(result, skillRead, part)) {
+          pendingSkillReads.delete(part.toolCallId ?? "");
+          continue;
+        }
       }
 
       passthroughParts.push(part);
@@ -518,6 +533,37 @@ function coalesceToolExecutions(lines: ChatLine[]): ChatLine[] {
   }
 
   return result;
+}
+
+interface PartPlace {
+  lineIndex: number;
+  partIndex: number;
+}
+
+function mergeSkillReadResultInto(lines: ChatLine[], target: PartPlace, result: Extract<ChatPart, { type: "toolResult" }>): boolean {
+  const line = lines[target.lineIndex];
+  const current = line?.parts[target.partIndex];
+  if (line === undefined || current?.type !== "skillRead") return false;
+  const next: ChatPart = { ...current, result: { text: result.text, isError: result.isError } };
+  lines[target.lineIndex] = { ...line, parts: [...line.parts.slice(0, target.partIndex), next, ...line.parts.slice(target.partIndex + 1)] };
+  return true;
+}
+
+/**
+ * The lines with a read's result joined to the skill row that stands for that read, live;
+ * undefined when no such row is among them. The newest row wins, as the tool card's does.
+ */
+export function joinSkillReadResult(lines: readonly ChatLine[], toolCallId: string | undefined, result: SkillReadResult): ChatLine[] | undefined {
+  if (toolCallId === undefined || toolCallId === "") return undefined;
+  for (let lineIndex = lines.length - 1; lineIndex >= 0; lineIndex--) {
+    const line = lines[lineIndex];
+    const partIndex = line?.parts.findIndex((part) => part.type === "skillRead" && part.toolCallId === toolCallId) ?? -1;
+    const part = line?.parts[partIndex];
+    if (line === undefined || part?.type !== "skillRead") continue;
+    const joined: ChatLine = { ...line, parts: [...line.parts.slice(0, partIndex), { ...part, result }, ...line.parts.slice(partIndex + 1)] };
+    return [...lines.slice(0, lineIndex), joined, ...lines.slice(lineIndex + 1)];
+  }
+  return undefined;
 }
 
 function toolExecutionFromCall(part: Extract<ChatPart, { type: "toolCall" }>): ToolExecutionPart {
@@ -532,7 +578,7 @@ function toolExecutionFromCall(part: Extract<ChatPart, { type: "toolCall" }>): T
   };
 }
 
-function mergeToolResultInto(lines: ChatLine[], target: { lineIndex: number; partIndex: number }, result: Extract<ChatPart, { type: "toolResult" }>): boolean {
+function mergeToolResultInto(lines: ChatLine[], target: PartPlace, result: Extract<ChatPart, { type: "toolResult" }>): boolean {
   const line = lines[target.lineIndex];
   const current = line?.parts[target.partIndex];
   if (line === undefined || current?.type !== "toolExecution") return false;

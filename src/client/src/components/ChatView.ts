@@ -39,7 +39,7 @@ import { isResendableLine, sentPromptOf, type SentPrompt } from "../resendMessag
 import { sessionActivityCategory, type SessionActivityCategory } from "../../../shared/sessionActivityState";
 import { openingMarkStyles, renderOpeningSpinner } from "./openingMark";
 import { isSessionActive } from "../../../shared/activity";
-import type { ChatLine, ChatPart, MessageDelivery, ToolExecutionPart } from "./shared";
+import type { ChatLine, ChatPart, MessageDelivery, SkillReadResult, ToolExecutionPart } from "./shared";
 import { attachmentZoomStyles, pageScrollerStyles, visibleViewportDialogBox } from "./shared";
 import { fixedContainingBox } from "../fixedContainingBox";
 import type { PluginPanelSession } from "../../../shared/pluginApiTypes";
@@ -245,7 +245,7 @@ export const chatStyles = css`${unsafeCSS(uiIconStyle)}
   .msg.assistant, .msg.tool-image-output { border-color: var(--pi-msg-assistant-border); background: var(--pi-msg-assistant-bg); }
   .custom-card { border: 1px solid var(--pi-border); border-radius: var(--pi-radius-lg); padding: var(--pi-space-5); background: var(--pi-surface); overflow: hidden; overflow: clip; display: grid; gap: var(--pi-space-3); }
   .custom-type { color: var(--pi-muted); font-family: var(--pi-font-mono); font-size: var(--pi-text-xs); }
-  .custom-waiting, .part > small { color: var(--pi-muted); font-size: var(--pi-text-2xs); }
+  .custom-waiting, .part > small, .skill-read small { color: var(--pi-muted); font-size: var(--pi-text-2xs); }
   .custom-drawn pre { margin: 0; overflow-x: auto; color: var(--pi-text); font: var(--pi-text-xs) var(--pi-font-mono); line-height: 1.45; white-space: pre; }
   .msg.user { border-color: var(--pi-msg-user-border); background: var(--pi-msg-user-bg); }
   .msg.tool { border-color: var(--pi-warning-border); background: var(--pi-warning-surface); color: var(--pi-warning); }
@@ -325,7 +325,7 @@ export const chatStyles = css`${unsafeCSS(uiIconStyle)}
   .msg.command .command-result.markdown { display: block; white-space: normal; }
   .msg.command .command-result.folded { display: grid; gap: var(--pi-space-2); white-space: normal; }
   .command-fold > summary { display: flex; align-items: center; gap: var(--pi-space-4); min-height: var(--pi-control-height-compact, 24px); color: var(--pi-text); font-weight: var(--pi-weight-semibold); }
-  .command-fold > summary .disclosure-icon { margin-inline-start: auto; color: var(--pi-muted); }
+  .command-fold > summary .disclosure-icon, .skill-read > summary .disclosure-icon { margin-inline-start: auto; color: var(--pi-muted); }
   @media (pointer: coarse) { .command-fold > summary { min-height: var(--pi-control-height-touch); } }
   .command-fold > formatted-text { display: block; }
   .command-fold-footer { margin: 0; }
@@ -464,8 +464,12 @@ export const chatStyles = css`${unsafeCSS(uiIconStyle)}
   .part:is(details) { border-top: 1px solid var(--pi-border); padding-top: var(--pi-space-4); }
   .part > formatted-text { display: block; max-width: 100%; min-width: 0; overflow: visible; }
   .skill-invocation, .skill-read { border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-surface); padding: var(--pi-space-4) var(--pi-space-5); overflow-wrap: anywhere; }
-  .skill-invocation > summary, .skill-read > strong { color: var(--pi-purple); }
-  .skill-invocation > small, .skill-read > small { display: block; margin: var(--pi-space-3) 0 0; color: var(--pi-muted); }
+  .skill-invocation > summary, .skill-read strong { color: var(--pi-purple); }
+  .skill-read > summary { display: flex; align-items: center; gap: var(--pi-space-4); min-height: var(--pi-control-height-compact, 24px); }
+  .skill-read-call { flex: 1 1 auto; min-width: 0; }
+  .skill-read.failed strong { color: var(--pi-danger); }
+  @media (pointer: coarse) { .skill-read > summary { min-height: var(--pi-control-height-touch); } }
+  .skill-invocation > small, .skill-read small { display: block; margin: var(--pi-space-3) 0 0; color: var(--pi-muted); }
   summary { cursor: pointer; color: var(--pi-muted); }
   /* Thinking is the quietest thing in a turn: it is the model talking to
      itself, and it sat in the same ink as the answer right before a tool card,
@@ -477,7 +481,7 @@ export const chatStyles = css`${unsafeCSS(uiIconStyle)}
   @media (pointer: coarse) { .part.failure-detail > summary { min-height: var(--pi-control-height-touch); } }
   .part.failure-detail > pre { color: var(--pi-muted); }
   pre { margin: var(--pi-space-3) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; direction: ltr; text-align: left; unicode-bidi: isolate; }
-  .shell-output { color: var(--pi-text); font: var(--pi-text-sm) var(--pi-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); line-height: 1.45; direction: ltr; text-align: left; unicode-bidi: isolate; }
+  .shell-output, .tool-text { color: var(--pi-text); font: var(--pi-text-sm) var(--pi-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); line-height: 1.45; direction: ltr; text-align: left; unicode-bidi: isolate; }
   @keyframes pulse { 0%, 100% { transform: scale(.75); opacity: .55; } 50% { transform: scale(1.2); opacity: 1; } }
 `;
 
@@ -579,6 +583,21 @@ export function chatImagePartSource(part: ChatImagePart, scope?: { session: Sess
 export function chatToolOutputLabel(toolName?: string): string {
   return toolName === undefined || toolName === "" ? "tool output" : `${toolName} output`;
 }
+
+/** How a skill file's read stands: `called` until it returns, then what it returned. */
+export type SkillReadOutcome = "called" | "loaded" | "failed";
+
+export function skillReadOutcome(result: SkillReadResult | undefined): SkillReadOutcome {
+  if (result === undefined) return "called";
+  return result.isError ? "failed" : "loaded";
+}
+
+/** The row's title. A call that has not returned reads as it always did: the row appears with the call. */
+export const SKILL_READ_TITLE: Readonly<Record<SkillReadOutcome, (name: string) => string>> = {
+  called: (name) => `Loaded ${name}`,
+  loaded: (name) => `Loaded ${name}`,
+  failed: (name) => `Could not load ${name}`,
+};
 
 /** The CSS class list for an event-group `<details>`, distinguishing the live tail. */
 export function chatMessageGroupClassName(defaultOpen: boolean): string {
@@ -2634,12 +2653,7 @@ export class ChatView extends LitElement {
       </details>
     `;
     }
-    if (part.type === "skillRead") return html`
-      <div class="part skill-read">
-        <strong>Loaded ${part.name}</strong>
-        <small>read ${part.path}</small>
-      </div>
-    `;
+    if (part.type === "skillRead") return this.renderSkillRead(part, key, index);
     if (part.type === "image") {
       const source = chatImagePartSource(part, this.imageScope());
       if ("ref" in part && source.appPath) return this.renderDeferredImage(deferredImageKey(part.ref), resolveAppUrl(source.src), source.alt);
@@ -2654,11 +2668,33 @@ export class ChatView extends LitElement {
       return html`
       <details class="part" ?open=${open.value} @toggle=${open.onToggle}>
         <summary>${part.isError ? renderCrossIcon() : renderCheckIcon()} ${part.toolName} result</summary>
-        <formatted-text .text=${part.text}></formatted-text>
+        <pre class="tool-text">${part.text}</pre>
       </details>
     `;
     }
     return null;
+  }
+
+  /**
+   * The one row of a skill file's read (owner report, 2026-12-22): its call and, behind the
+   * disclosure, the text the model was given. That text is a file, so it is drawn as written;
+   * a read that failed says so and opens on the tool's error.
+   */
+  private renderSkillRead(part: Extract<ChatPart, { type: "skillRead" }>, key: string, index: number) {
+    const outcome = skillReadOutcome(part.result);
+    const title = SKILL_READ_TITLE[outcome](part.name);
+    const call = html`<strong>${title}</strong><small>read ${part.path}</small>`;
+    if (part.result === undefined) return html`<div class="part skill-read">${call}</div>`;
+    /** The read's own identity, where it has one: the row it is drawn in differs between a reply still arriving and the same reply read from history. */
+    const open = part.toolCallId === undefined
+      ? this.renderPartDisclosure(key, index, "skillRead", outcome === "failed")
+      : this.renderPartDisclosure(`t:${part.toolCallId}`, 0, "skillRead", outcome === "failed");
+    return html`
+      <details class=${outcome === "failed" ? "part skill-read failed" : "part skill-read"} ?open=${open.value} @toggle=${open.onToggle}>
+        <summary><span class="skill-read-call">${call}</span>${renderDisclosureIcon(!open.value)}</summary>
+        <pre class="tool-text">${part.result.text}</pre>
+      </details>
+    `;
   }
 
   private onPartToggle(key: string, open: boolean, defaultOpen: boolean): void {

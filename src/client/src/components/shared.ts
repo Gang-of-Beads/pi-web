@@ -104,6 +104,12 @@ export interface ToolExecutionPart {
 }
 
 
+/** What the read of a skill file returned: the text the model was given, or the tool's error. */
+export interface SkillReadResult {
+  text: string;
+  isError: boolean;
+}
+
 /** Where a custom row comes from: a custom message, or a custom session entry an extension draws. */
 export type CustomRowKind = "message" | "entry";
 
@@ -116,7 +122,8 @@ export type ChatPart =
   /** A run of adjacent thinking blocks (`joinThinking`); `contentIndex`: pi's index of the run's last block, so a live delta can tell the next block from more of it. */
   | { type: "thinking"; text: string; display?: string; contentIndex?: number }
   | { type: "skillInvocation"; name: string; location: string; content: string }
-  | { type: "skillRead"; name: string; path: string; toolCallId?: string }
+  /** The agent's `read` of a skill file: the one row for the call and, once it has returned, what it returned. */
+  | { type: "skillRead"; name: string; path: string; toolCallId?: string; result?: SkillReadResult }
   | { type: "toolCall"; toolCallId?: string; toolName: string; summary: string; args?: unknown; drawnCall?: readonly string[] }
   | ToolExecutionPart
   | { type: "toolResult"; toolCallId?: string; toolName: string; text: string; isError: boolean; content?: unknown; details?: unknown; drawnResult?: readonly string[]; durationMs?: number }
