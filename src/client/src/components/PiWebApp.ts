@@ -439,7 +439,7 @@ import { ActiveTerminals } from "../runtime/activeTerminals";
 import { runPluginAction } from "../plugins/runPluginAction";
 import { dropReloadMarker, reloadAddress } from "../reloadMarker";
 import { PLUGIN_DIALOG_CLASS, pluginDialogStyles } from "./pluginDialogStyles";
-import { DEFAULT_FRONTEND, FRONTEND_PARAM, storedFrontend, storeFrontend, type FrontendChoiceView } from "../frontends/frontendChoice";
+import { DEFAULT_FRONTEND, FRONTEND_PARAM, frontendAddress, storedFrontend, storeFrontend, type FrontendChoiceView } from "../frontends/frontendChoice";
 
 /**
  * A visual viewport scale above this is a pinch zoom rather than rounding. `connectedCallback` reads it, and an element already
@@ -914,6 +914,7 @@ export class PiWebApp extends LitElement {
   @state() private settingsOpen = readSettingsOpen();
   @state() private machineAccessRequestId = readMachineAccessRequestId();
   @state() private reloadAfterSettings = false;
+  @state() private leaveForcedFrontend = false;
   /** What the page's start has to tell the reader first: why a chosen frontend is not the one on screen (frontends/bootFrontend.ts). */
   startNotice: string | undefined;
   private settingsListFramePushed = false;
@@ -2139,8 +2140,8 @@ export class PiWebApp extends LitElement {
    * A fresh query string is a new navigation for every cache in between; the route itself is
    * untouched, and the page's start-up drops the marker (`dropReloadMarker`, reloadMarker.ts).
    */
-  private hardReloadApp(): void {
-    window.location.replace(reloadAddress(window.location.href, Date.now()));
+  private hardReloadApp(href = window.location.href): void {
+    window.location.replace(reloadAddress(href, Date.now()));
   }
 
   private async restoreRoute() {
@@ -2762,15 +2763,17 @@ export class PiWebApp extends LitElement {
    * at the next load, so choosing one reloads the page when Settings closes, as a plugin change does.
    */
   private frontendChoiceView(): FrontendChoiceView {
+    const forced = new URLSearchParams(window.location.search).get(FRONTEND_PARAM) === DEFAULT_FRONTEND;
     return {
       options: this.plugins.getFrontends().map(({ id, title }) => ({ id, title })),
       chosen: storedFrontend() ?? "",
-      forced: new URLSearchParams(window.location.search).get(FRONTEND_PARAM) === DEFAULT_FRONTEND,
+      forced: forced && !this.leaveForcedFrontend,
       choose: (id) => {
         if (!storeFrontend(id === "" ? undefined : id)) {
           this.setState(noticePatch(noticeForReader("This browser could not keep the choice of frontend.")));
           return;
         }
+        this.leaveForcedFrontend = forced && id !== "";
         this.reloadAfterSettings = true;
       },
     };
@@ -2785,8 +2788,12 @@ export class PiWebApp extends LitElement {
    * half-typed extension input do not.
    */
   private leftSettings(): void {
-    if (this.reloadAfterSettings) this.hardReloadApp();
-    else this.reloadWhenIdle();
+    if (!this.reloadAfterSettings) {
+      this.reloadWhenIdle();
+      return;
+    }
+    const href = window.location.href;
+    this.hardReloadApp(this.leaveForcedFrontend ? frontendAddress(href, false) : href);
   }
 
   private navigateSettings(section: SettingsSection): void {

@@ -42,7 +42,7 @@ const FRONTEND_VERDICT_WORDS: Readonly<Record<FrontendChoiceVerdict, (chosen: st
   own: () => "PI WEB's own frontend draws this page.",
   chosen: (chosen) => `${chosen} draws this page from the next load. If it does not start, PI WEB's own frontend takes that load and says why, and ?frontend=default in the address loads PI WEB's own at any time. Where the address cannot be edited, turning its plugin off from another browser does the same.`,
   away: (chosen) => `${chosen} is not loaded. PI WEB's own frontend draws the page until it returns or you choose again.`,
-  forced: (chosen) => `${chosen} is chosen, but the address asks for PI WEB's own frontend (frontend=default). Remove that from the address to load it.`,
+  forced: (chosen) => `${chosen} is saved. This address uses PI WEB's own frontend (frontend=default). Choose a frontend to use when Settings closes.`,
 };
 
 @customElement("settings-plugins-panel")
@@ -103,9 +103,10 @@ export class SettingsPluginsPanel extends LitElement {
           view.choose(event.currentTarget.value);
           this.onProviderChange?.();
         }}>
+          ${verdict === "forced" ? html`<option value="forced" .selected=${live(true)} disabled>Default for this address</option>` : nothing}
           <option value="" .selected=${live(view.chosen === "")}>PI WEB's own frontend</option>
           ${verdict === "away" ? html`<option value=${view.chosen} .selected=${live(true)} disabled>${view.chosen} (not loaded)</option>` : nothing}
-          ${view.options.map((option) => html`<option value=${option.id} .selected=${live(view.chosen === option.id)}>${option.title} (${option.id})</option>`)}
+          ${view.options.map((option) => html`<option value=${option.id} .selected=${live(verdict !== "forced" && view.chosen === option.id)}>${option.title} (${option.id})</option>`)}
         </select>
         <small id="frontend-choice-says">${FRONTEND_VERDICT_WORDS[verdict](chosen)}</small>
       </div>

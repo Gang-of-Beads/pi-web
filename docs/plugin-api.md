@@ -1101,7 +1101,7 @@ Only a plugin served by the PI WEB the page was loaded from brings a frontend; a
 
 - The reader chooses under **Frontend** in **Settings → PI WEB Plugins**, in PI WEB's own frontend. The choice is kept in this browser and takes the page at the next load; closing Settings after a choice reloads the page.
 - `mount` draws in `host.container` and resolves once the reader can use the page. A throw, a rejection, a chosen frontend that no loaded plugin brings, or no answer within 20 seconds of the page's start reloads the page with PI WEB's own frontend for that one load, which says why. The choice stays, and the next load tries the frontend again.
-- `?frontend=default` in the address runs PI WEB's own frontend for as long as the address says so, whatever is chosen.
+- `?frontend=default` in the address runs PI WEB's own frontend for as long as the address says so. An explicit change to a plugin frontend in Settings removes that override on close.
 - An address that names the page on which this machine approves another machine's access (`?machine-access=`) is drawn by PI WEB's own frontend for that load, whatever is chosen.
 - `host.useDefaultFrontend()` reloads the page with PI WEB's own frontend for one load, which tells the reader that the next load is the frontend's again. It is the way to what only PI WEB's own frontend has, Settings among it. `host.useDefaultFrontend({ forget: true })` also clears the choice, and says nothing.
 - Turning the frontend's plugin off while it has the page hands the page back the same way.
