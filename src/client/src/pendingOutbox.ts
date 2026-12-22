@@ -464,6 +464,16 @@ function readReserve(key: string, storage: Storage | undefined): ReservedPrompt 
   return typeof reservedAt === "string" ? { ...record, reservedAt } : undefined;
 }
 
+/** Accepted messages survive a page that left before a refusal. Their original write order, not storage key order, orders the returns. */
+export function reservedPromptIds(sessionKey: string, cwd: string, storage = browserLocalStorage()): string[] {
+  return keysWithPrefix(`${RESERVE_PREFIX}${sessionKey}${ORDER_MARK}`, storage).flatMap((key) => {
+    const record = readReserve(key, storage);
+    if (record?.scope.cwd !== cwd || machineSessionKey(record.scope.machineId, record.scope.sessionId) !== sessionKey) return [];
+    if (key !== reserveKey(sessionKey, record.clientMessageId) || Date.now() - Date.parse(record.reservedAt) >= RESERVE_KEEP_MS) return [];
+    return [record];
+  }).sort((a, b) => a.order.localeCompare(b.order)).map((record) => record.clientMessageId);
+}
+
 function sweepExpiredReserves(storage: Storage | undefined, now: number): void {
   for (const key of keysWithPrefix(RESERVE_PREFIX, storage)) {
     const reserved = readReserve(key, storage);

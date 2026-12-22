@@ -359,6 +359,14 @@ like a message. A command sent after a message that is waiting for the stop
 keeps its place behind it: it runs once that message has started its new
 turn.
 
+### When automatic compaction fails
+
+An automatic compaction can run before a new prompt, between two steps, or after the last reply. A failure stops the work and the conversation says why ([D13](state-diagram.md#d13-a-compaction-that-failed)). A prompt refused before its first user entry goes back first. Messages already read stay in the conversation. Unread messages that the loop took before compacting, then messages that arrived during compaction, go back in queue order.
+
+Unlike a manual Stop, there is no pressing device to receive the batch. The machine refuses each accepted message by its identity. The writing tab or its reload has the first 15 seconds after the refusal to reclaim its copy. Another tab that heard the refusal takes over only if the copy is still waiting. The sending browser returns its saved words and attachments to that session's composer, after the existing draft. A text-only return waits for an earlier image to be read. A browser that missed the refusal checks the saved identity against the operation ledger when the session opens, even when no row remains. Only an explicit failure returns such a copy: absence from the transcript is not a reason to send it again. Attachments still depend on the copy in that browser.
+
+On pi 1.10 the daemon can refuse a prompt before pi commits it by ending the pre-prompt compaction check inside pi's run preparation. Without that check it falls back to an abort: it never returns a prompt pi may yet write. Without pi's compaction abort or a record of the hold it cannot prevent a later threshold attempt.
+
 ### `/new` and the queue
 
 Owner, 2026-10-18: `/new` runs at once, as in pi's terminal, whether the agent

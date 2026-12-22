@@ -69,7 +69,7 @@ export function writtenHere(now: number): OutboxWriter {
  * before another page joins it. A page that was closed, or that the browser froze, with something
  * unsent has it sent by another open page after this long.
  */
-const TAKEOVER_MS = 15_000;
+export const TAKEOVER_MS = 15_000;
 
 /**
  * Whose a record is to this page: its own; inherited, from this tab's earlier load or from a build

@@ -942,6 +942,14 @@ Owner, 2026-11-02 (r183): an automatic compaction ran for 19 minutes and ended w
 - **Producer.** pi's `compaction_end` with an `errorMessage`, which pi sends for every trigger. The daemon appends `pi-web.compaction.failed { reason, context?, at }`, which pi neither renders nor sends to the model, and publishes the same row as `message.end`; history draws it from the record, so live and history are one row. Two failures that read alike are two rows, live as in history: the page replaces a trailing row only when it is the same row again (same words and timestamp).
 - **`/compact`.** Its answer row ("Compaction started…") stays and the failure row follows it; the command adds no row of its own, and the strip above the composer still shows the activity's "compaction failed".
 
+### When automatic compaction fails
+
+A summary that reached its output limit took 18 minutes. The agent went on with the full history and tried the same summary again at the next step (owner report, 2026-12-22). A failed **automatic** compaction now ends that work. It is not a Stop pressed by the reader. An answer already finished stays finished. The failure stays in the conversation and waiting messages [return to their senders](message-states.md#when-automatic-compaction-fails).
+
+- The daemon records `pi-web.compaction.hold` on the branch with the provider, model and thinking level. It is not a message to the agent. On the same branch, reopening the session does not try the same summary again at the threshold. A successful compaction or a change of model or thinking level releases the hold. Switching away and back counts as a change.
+- `/compact` remains available. An actual context overflow may still require recovery. A failed manual attempt does not start a hold or release an existing one. Stopping a compaction is not a failure.
+- A Stop while a tool is running also prevents a new threshold compaction in the turn the agent is already ending. It does not disable compaction for the next run or change shared settings.
+
 ## Methodology folded in
 
 - **Statecharts** (statecharts.dev; Stately testing docs):

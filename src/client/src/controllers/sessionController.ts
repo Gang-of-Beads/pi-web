@@ -38,9 +38,9 @@ import type { RawMessagePage } from "../chatHistoryCache";
 import { acceptedDeliveryState, deliveryWaiting, findDeliveryLineIndex, applyQueueToDelivery, endTakingBack, markDelivery, newClientMessageId, optimisticUserLine, restartDelivery, sessionWorking, withdrawDeliveryLine } from "../messageDelivery";
 import type { AttachmentShortfall } from "../returnedAttachments";
 import { lostAttachmentsFate, lostAttachmentsNotice, refusalNotice, type LostAttachmentsFate } from "../lostAttachments";
-import { appendOperation, discardOutbox, findOperation, firstLoadedAttachments, forgetPendingPrompt, type AttachmentsMiss, heldWords, loadPayload, loadPendingPrompts, payloadInHand, moveOutbox, requeueLostMessage, reserveAcceptedPrompt, retireConsumedMessage, retireMessage, savesFilesFirst, takenBackMessageId, type OperationKind, type OperationScope, type PayloadLoad, type PendingPrompt } from "../pendingOutbox";
+import { appendOperation, discardOutbox, findOperation, firstLoadedAttachments, forgetPendingPrompt, type AttachmentsMiss, heldWords, loadPayload, loadPendingPrompts, payloadInHand, moveOutbox, requeueLostMessage, reserveAcceptedPrompt, reservedPromptIds, retireConsumedMessage, retireMessage, savesFilesFirst, takenBackMessageId, type OperationKind, type OperationScope, type PayloadLoad, type PendingPrompt } from "../pendingOutbox";
 import { OutboxEngine, type OperationWord } from "../outboxEngine";
-import { recordStanding } from "../outboxPage";
+import { recordStanding, TAKEOVER_MS } from "../outboxPage";
 import { recoverPromptFromLine } from "../resendMessage";
 import { NOTE_SHOWN_MS, notesSeen, notesStillShowing } from "../messageNotes";
 import { NetworkError } from "../api/requestDeadline";
@@ -571,6 +571,8 @@ export class SessionController {
     this.clearPendingUpdates();
     for (const timer of this.verificationRetries.values()) clearTimeout(timer);
     this.verificationRetries.clear();
+    for (const timer of this.refusalTakeovers.values()) clearTimeout(timer);
+    this.refusalTakeovers.clear();
     this.cancelTranscriptRetry();
   }
 
@@ -3700,6 +3702,8 @@ export class SessionController {
     this.transcripts.mergeHistory(machineSessionKey(machineId, session.id), page);
   }
 
+  private readonly refusalReturns = new Map<string, Promise<void>>();
+  private readonly refusalTakeovers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly verificationRetries = new Map<string, ReturnType<typeof setTimeout>>();
 
   /**
@@ -3766,27 +3770,39 @@ export class SessionController {
    * left - a take-back, a refusal, a loss - still reaches it.
    */
   private async askLedgerAboutUnsettledRows(session: SessionRef): Promise<LedgerAsk> {
-    const askedAbout = new Map<string, MessageDeliveryState>();
+    const machineId = selectedMachineId(this.getState());
+    const outboxKey = machineSessionKey(machineId, session.id);
+    const askedAbout = new Map<string, MessageDeliveryState | undefined>();
+    for (const id of reservedPromptIds(outboxKey, session.cwd)) askedAbout.set(id, undefined);
     for (const line of this.getState().messages) {
       const delivery = line.meta?.delivery;
-      if (delivery !== undefined && ASKED_ABOUT[delivery.state]) askedAbout.set(delivery.clientMessageId, delivery.state);
+      if (delivery === undefined) continue;
+      if (ASKED_ABOUT[delivery.state]) askedAbout.set(delivery.clientMessageId, delivery.state);
+      else askedAbout.delete(delivery.clientMessageId);
     }
     const open = [...askedAbout.keys()];
     if (open.length === 0) return LEDGER_ANSWERED;
-    const machineId = selectedMachineId(this.getState());
-    let outcomes: Record<string, string>;
+    let outcomes: Record<string, string> = {};
     try {
-      outcomes = await this.api.operationOutcomes(session, open, machineId);
+      for (let offset = 0; offset < open.length; offset += 200) {
+        const batch = await this.api.operationOutcomes(session, open.slice(offset, offset + 200), machineId);
+        outcomes = { ...outcomes, ...batch };
+      }
     } catch (error) {
       return ledgerUnreachable(error) ? { kind: "unreachable", miss: ledgerMiss(error) } : LEDGER_ANSWERED;
     }
-    if (this.getState().selectedSession?.id !== session.id || selectedMachineId(this.getState()) !== machineId) return LEDGER_ANSWERED;
-    const outboxKey = machineSessionKey(machineId, session.id);
+    if (this.disposed || !this.isSelectedSessionIdentity(session.id, machineId) || this.getState().selectedSession?.cwd !== session.cwd) return LEDGER_ANSWERED;
     for (const [clientMessageId, askedState] of askedAbout) {
       if (rowState(this.getState().messages, clientMessageId) !== askedState) continue;
+      /** No row is not proof of loss. Only an explicit refusal can return words from a reserve alone. */
+      if (askedState === undefined) {
+        const outcome = outcomes[clientMessageId];
+        if (outcome === "succeeded" || outcome === "consumed") retireConsumedMessage(outboxKey, clientMessageId);
+        if (outcome !== "failed" || heldWords(outboxKey, clientMessageId)?.scope.cwd !== session.cwd) continue;
+      }
       const steps: Readonly<Record<VerificationStep, () => void>> = {
         withdraw: () => { this.ledgerWithdrew(outboxKey, clientMessageId); },
-        cancel: () => { this.cancelMessage({ machineId, sessionId: session.id }, clientMessageId, "the agent refused it"); },
+        cancel: () => { this.refusedByAgent({ machineId, sessionId: session.id }, clientMessageId, "the agent refused it"); },
         resend: () => { this.ledgerLost(outboxKey, clientMessageId); },
         wait: () => undefined,
       };
@@ -3812,6 +3828,26 @@ export class SessionController {
   }
 
   /**
+   * Every page watching this session hears the refusal. Leave its reserve to the writer or its
+   * reload for one takeover interval from the refusal, not the send: a summary can take minutes.
+   */
+  private refusedByAgent(scope: ReturnScope, clientMessageId: string, reason: string): void {
+    const key = machineSessionKey(scope.machineId, scope.sessionId);
+    const held = heldWords(key, clientMessageId);
+    if (recordStanding(held?.writer) !== "anothers") {
+      this.cancelMessage(scope, clientMessageId, reason);
+      return;
+    }
+    this.finishCancelledMessage(scope, clientMessageId, reason, undefined);
+    const token = JSON.stringify([key, clientMessageId]);
+    if (this.refusalTakeovers.has(token)) return;
+    this.refusalTakeovers.set(token, setTimeout(() => {
+      this.refusalTakeovers.delete(token);
+      if (heldWords(key, clientMessageId) !== undefined) this.cancelMessage(scope, clientMessageId, reason);
+    }, TAKEOVER_MS));
+  }
+
+  /**
    * A message refused for good - by the machine's answer, or by the runtime after the machine took
    * it (docs/design/message-states.md, `cancelled`): the row goes, the words go back to the
    * composer, and a note after the waiting messages says why. Nothing offers Retry; sending the
@@ -3820,12 +3856,19 @@ export class SessionController {
   private cancelMessage(scope: ReturnScope, clientMessageId: string, reason: string): void {
     const key = machineSessionKey(scope.machineId, scope.sessionId);
     const held = heldWords(key, clientMessageId);
-    if (held === undefined || payloadInHand(held)) {
+    const earlier = this.refusalReturns.get(key);
+    if (held === undefined || (earlier === undefined && payloadInHand(held))) {
       this.finishCancelledMessage(scope, clientMessageId, reason, retireMessage(key, clientMessageId));
       return;
     }
+    /** A later text must not reach this draft before an earlier attachment comes back from IndexedDB. */
     reserveAcceptedPrompt(key, clientMessageId);
-    void loadPayload(held).then(loaded => { this.cancelledAfterLoad[loaded.kind](scope, clientMessageId, reason, loaded.record); });
+    const returned = (earlier ?? Promise.resolve()).then(async () => {
+      const loaded = await loadPayload(held).catch((): PayloadLoad => ({ kind: "unreadable", record: held }));
+      this.cancelledAfterLoad[loaded.kind](scope, clientMessageId, reason, loaded.record);
+    }).catch(() => { console.warn("PI WEB could not return a refused message to the composer"); });
+    this.refusalReturns.set(key, returned);
+    void returned.then(() => { if (this.refusalReturns.get(key) === returned) this.refusalReturns.delete(key); });
   }
 
   /**
@@ -4172,7 +4215,7 @@ export class SessionController {
     if (event.type === "prompt.refused") {
       const current = this.getState();
       const selected = current.selectedSession;
-      if (selected !== undefined) this.cancelMessage({ machineId: selectedMachineId(current), sessionId: selected.id }, event.clientMessageId, event.message);
+      if (selected !== undefined) this.refusedByAgent({ machineId: selectedMachineId(current), sessionId: selected.id }, event.clientMessageId, event.message);
       return;
     }
     if (event.type === "prompt.accepted") {

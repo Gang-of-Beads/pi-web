@@ -39,6 +39,7 @@ const OUTCOME: Readonly<Record<RunEvidence, SessionRunOutcome>> = {
 
 const REPLY_EVIDENCE: Readonly<Record<ReplyEnd, RunEvidence>> = {
   "stopped-by-you": "stop",
+  compaction: "failure",
   interrupted: "interrupt",
   failed: "failure",
   finished: "clean-stream",

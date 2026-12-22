@@ -47,6 +47,7 @@ import { readableMessageCount } from "./readableMessageCount.js";
 import { firstUserMessageOf } from "./sessionSummaryScanner.js";
 import { RETRY_REASON_SESSION_CLOSED, RetryRecoveries, retryRecoveryEventOf, type RetryRecoveryEffect } from "./retryRecovery.js";
 import { compactionFailureReason } from "./compactionFailure.js";
+import { CompactionGate, CompactionRefusal } from "./compactionGate.js";
 import { BranchStateMemo, branchStateKey } from "./branchStateMemo.js";
 import { pluginSurfacePresence } from "./pluginSurfaces.js";
 import type { SessionEventHub } from "../realtime/sessionEventHub.js";
@@ -366,6 +367,42 @@ function stoppedEnding(): Error {
 interface CutBatch {
   readonly entries: LaneEntry[];
   readonly others: unknown[];
+}
+
+/** pi's lanes, emptied: what still waited there, and the held-steer records that name it. */
+interface TakenFromLanes {
+  readonly waiting: readonly LaneEntry[];
+  readonly records: readonly HeldSteerRecord[];
+}
+
+/** A message pi's lane held, as a queue listing and a Stop's answer state it. */
+function returnedMessage(held: LaneEntry, records: readonly HeldSteerRecord[]): QueuedSessionMessage {
+  const original = records.find((record) => record.clientMessageId === held.clientMessageId)?.entry;
+  const id = publishedId(held.clientMessageId);
+  return { kind: held.kind, text: original?.text ?? held.text, ...(id === undefined ? {} : { clientMessageId: id }), ...(original === undefined ? {} : { imageCount: original.images.length }) };
+}
+
+/** A message pi's lane held, as the inbox keeps it: the entry it was handed from, or one made from what pi holds, with its identity and images. */
+function ownedEntryOf(held: LaneEntry, records: readonly HeldSteerRecord[]): OwnedQueueEntry {
+  const original = records.find((record) => record.clientMessageId === held.clientMessageId)?.entry;
+  if (original !== undefined) return original;
+  const images = sdkQueuedImages(held.message);
+  const id = publishedId(held.clientMessageId);
+  const acceptedAt = new Date().toISOString();
+  return {
+    ...(id === undefined ? {} : { clientMessageId: id }),
+    lane: held.kind,
+    text: held.text,
+    images: images.map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType })),
+    acceptedAt,
+    sentAt: acceptedAt,
+    echoUserMessage: false,
+  };
+}
+
+/** Whether somebody can be told what became of a waiting message: the page that wrote it, or the one whose command it is. */
+function hasSender(entry: OwnedQueueEntry): boolean {
+  return entry.clientMessageId !== undefined || entry.command?.clientMessageId !== undefined;
 }
 
 /** Only a proven pending object may be returned; drained objects still commit during abort, unless their loop is cut (`cutLoopHeld`). */
@@ -794,6 +831,8 @@ export interface PiAgentSession {
   executeBash(command: string, onChunk?: (chunk: string) => void, options?: { excludeFromContext?: boolean }): Promise<{ output: string; exitCode: number | undefined; cancelled: boolean; truncated: boolean; fullOutputPath?: string; fullOutputError?: string }>;
   navigateTree?(targetId: string, options?: { summarize?: boolean; customInstructions?: string }): Promise<{ editorText?: string; cancelled: boolean; aborted?: boolean; summaryEntry?: unknown }>;
   abortBranchSummary?(): void;
+  /** pi's `abortCompaction`: stops a compaction that is running, whoever started it. */
+  abortCompaction?(): void;
   abort(): Promise<void>;
   clearQueue(): { steering: string[]; followUp: string[] };
   getSteeringMessages(): readonly string[];
@@ -812,7 +851,7 @@ export interface PiAgentSession {
    * calls without depending on pi-ai's deprecated `/compat` provider registry or
    * leaking the full `Agent`/`AgentSession` surface.
    */
-  agent: { streamFunction: StreamFn; steeringMode?: "all" | "one-at-a-time"; readonly state?: { readonly isStreaming: boolean } } & PreparingAgent;
+  agent: { streamFunction: StreamFn; readonly signal?: AbortSignal | undefined; steeringMode?: "all" | "one-at-a-time"; readonly state?: { readonly isStreaming: boolean } } & PreparingAgent;
   /**
    * Debug-only capture of the exact model surface this session was constructed
    * with — the system prompt and the configured tools (name + description).
@@ -1564,11 +1603,13 @@ export class PiSessionService implements SessionRouteService {
   private readonly sdkPromptQueues = new WeakMap<PiAgentSession, SdkPromptQueue>();
   /** Each runtime's watch on the gap between its loop taking what waits and writing it (turnPreparation.ts). */
   private readonly turnPreparations = new WeakMap<PiAgentSession, TurnPreparation>();
+  private readonly compactionGates = new WeakMap<PiAgentSession, CompactionGate>();
+  private readonly compactionStops = new WeakMap<PiAgentSession, Promise<void>>();
   private readonly ownedQueue: OwnedPromptQueue;
   private readonly inboxDataDir: string | undefined;
   /** Original accepted payloads for proven SDK handoffs; identity and consumption belong to sdkPromptQueues. */
   private readonly queuedPromptClientIds = new Map<string, HeldSteerRecord[]>();
-  private readonly openRuns = new Map<string, { quietSince: number | undefined; lastReply?: RunLastReply | undefined; cutByReader?: boolean; stopRecorded?: boolean }>();
+  private readonly openRuns = new Map<string, { quietSince: number | undefined; lastReply?: RunLastReply | undefined; cutByReader?: boolean; stopRecorded?: boolean; compactionFailure?: string }>();
   private readonly directCommitWatchers = new Map<string, () => void>();
   private readonly runStartWatchers = new Map<string, () => void>();
   private readonly steerBatches = new Map<string, Promise<void>>();
@@ -3807,7 +3848,7 @@ export class PiSessionService implements SessionRouteService {
   private async handOff(session: PiAgentSession): Promise<void> {
     const sessionId = session.sessionId;
     if (this.active.get(sessionId)?.runtime.session !== session) return;
-    if (this.emptying.has(sessionId) || this.archivedRuntimes.has(session) || this.sessionsBeingReplaced.has(session)) return;
+    if (this.compactionStops.has(session) || this.emptying.has(sessionId) || this.archivedRuntimes.has(session) || this.sessionsBeingReplaced.has(session)) return;
     const run = this.runStateFor(session);
     if (run === "idle") await this.takeBackHeldMessages(session);
     const waiting = this.ownedQueue.entries(sessionId);
@@ -4100,7 +4141,7 @@ export class PiSessionService implements SessionRouteService {
       () => ({ verdict: "handed" as const, message: "" }),
       (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        return { verdict: refusalKind(message), message };
+        return { verdict: refusalKind(message), message, compaction: error instanceof CompactionRefusal };
       },
     );
     if (behavior === "steer" && isCommand) markHanded();
@@ -4110,10 +4151,11 @@ export class PiSessionService implements SessionRouteService {
       return "handed";
     }
     this.forgetHandoffWatchers(sessionId, watchers);
-    const { message } = await settled;
+    const refusal = await settled;
     this.releaseHandoff(sessionId, entry, landed, queue);
     if (verdict === "transient") return "transient";
-    this.refuseScopedHandoff(session, entry, message, queue);
+    if ("compaction" in refusal && refusal.compaction) this.refuseAccepted(sessionId, entry, refusal.message);
+    else this.refuseScopedHandoff(session, entry, refusal.message, queue);
     return "terminal";
   }
 
@@ -4318,7 +4360,10 @@ export class PiSessionService implements SessionRouteService {
     }
     if (eventType === "agent_settled") {
       const open = this.openRuns.get(sessionId);
-      this.endRun(session, settledRunEnding(getProperty(event, "aborted") === true, open?.lastReply, open?.cutByReader === true));
+      const ending = open?.compactionFailure === undefined || open.cutByReader === true
+        ? settledRunEnding(getProperty(event, "aborted") === true, open?.lastReply, open?.cutByReader === true)
+        : { outcome: "failed" as const, error: open.compactionFailure };
+      this.endRun(session, ending);
     }
     if (eventType === "queue_update") this.sdkPromptQueue(session).observe(sdkQueueSnapshot(session.agent));
     if (eventType !== "message_start" || commit === undefined) return;
@@ -4357,22 +4402,7 @@ export class PiSessionService implements SessionRouteService {
     const snapshot = sdkQueueSnapshot(session.agent);
     this.notices.clearLanesKeepingNotices(session);
     queue.clearShown(snapshot);
-    const entries = waiting.map((held): OwnedQueueEntry => {
-      const original = records.find((record) => record.clientMessageId === held.clientMessageId)?.entry;
-      if (original !== undefined) return original;
-      const images = sdkQueuedImages(held.message);
-      const id = publishedId(held.clientMessageId);
-      const acceptedAt = new Date().toISOString();
-      return {
-        ...(id === undefined ? {} : { clientMessageId: id }),
-        lane: held.kind,
-        text: held.text,
-        images: images.map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType })),
-        acceptedAt,
-        sentAt: acceptedAt,
-        echoUserMessage: false,
-      };
-    });
+    const entries = waiting.map((held) => ownedEntryOf(held, records));
     this.queuedPromptClientIds.delete(sessionId);
     await this.ownedQueue.restoreFront(sessionId, entries);
     this.releaseUnattributed(session);
@@ -4535,12 +4565,12 @@ export class PiSessionService implements SessionRouteService {
    * to come; when none came, recorded and shown again with the row saying why. It runs before a
    * Stop settles on the same event, so the Stop's own row follows the attempt live as in history.
    */
-  private followRetryRecovery(session: PiAgentSession, event: unknown): readonly RetryRecoveryEffect[] {
+  private followRetryRecovery(session: PiAgentSession, event: unknown, held = false): readonly RetryRecoveryEffect[] {
     const manager = session.sessionManager;
     const effects = getString(event, "type") === "agent_start"
       ? this.retryRecoveries.firstRun(session, () => attemptsAwaitingRetry(manager.getBranch()))
       : this.observedRetryRecovery(session, event);
-    for (const effect of effects) this.applyRetryRecoveryEffect(session, effect);
+    for (const effect of effects) this.applyRetryRecoveryEffect(session, effect, held);
     return effects;
   }
 
@@ -4549,7 +4579,7 @@ export class PiSessionService implements SessionRouteService {
     return recovery === undefined ? [] : this.retryRecoveries.observe(session, recovery);
   }
 
-  private applyRetryRecoveryEffect(session: PiAgentSession, effect: RetryRecoveryEffect): void {
+  private applyRetryRecoveryEffect(session: PiAgentSession, effect: RetryRecoveryEffect, held = false): void {
     const attempts = this.attemptMessages(session, effect.attempts);
     if (effect.kind === "hide") {
       this.events.publish(session.sessionId, { type: "attempt.retry", state: "pending", messages: attempts });
@@ -4557,11 +4587,11 @@ export class PiSessionService implements SessionRouteService {
     }
     const at = new Date().toISOString();
     try {
-      session.sessionManager.appendCustomEntry?.(RETRY_UNREPLACED_CUSTOM_TYPE, { attemptIds: effect.attempts, reason: effect.reason, at });
+      session.sessionManager.appendCustomEntry?.(RETRY_UNREPLACED_CUSTOM_TYPE, { attemptIds: effect.attempts, reason: effect.reason, at, ...(held ? { held: true } : {}) });
     } catch (error) {
       console.error("[retry] could not record an attempt no retry replaced", String(error));
     }
-    this.events.publish(session.sessionId, { type: "attempt.retry", state: "unreplaced", messages: [...attempts, retryUnreplacedMessage(effect.reason, at)] });
+    this.events.publish(session.sessionId, { type: "attempt.retry", state: "unreplaced", messages: [...attempts, retryUnreplacedMessage(effect.reason, at, held)] });
   }
 
   /**
@@ -4571,17 +4601,68 @@ export class PiSessionService implements SessionRouteService {
    * leaves it out. How full the context still is comes from pi's own measure at the failure, said
    * only when pi can tell.
    */
-  private recordCompactionFailure(session: PiAgentSession, event: unknown, recovery: readonly RetryRecoveryEffect[]): void {
+  private followRecoveryAndCompaction(session: PiAgentSession, event: unknown): void {
     const reason = compactionFailureReason(event);
-    if (reason === undefined || recovery.some((effect) => effect.kind === "unreplaced")) return;
-    const failure: CompactionFailure = { reason, ...measuredContext(session) };
-    const at = new Date().toISOString();
-    try {
-      session.sessionManager.appendCustomEntry?.(COMPACTION_FAILED_CUSTOM_TYPE, { ...failure, at });
-    } catch (error) {
-      console.error("[compaction] could not record a failed compaction", String(error));
+    if (reason === undefined) {
+      this.followRetryRecovery(session, event);
+      return;
     }
-    this.events.publish(session.sessionId, { type: "message.end", message: compactionFailedMessage(failure, at) });
+    const automatic = getString(event, "reason") !== "manual";
+    const at = new Date().toISOString();
+    const gate = this.compactionGates.get(session);
+    const held = automatic && gate?.hold(at) === true;
+    const recovery = this.followRetryRecovery(session, event, held);
+    if (!recovery.some((effect) => effect.kind === "unreplaced")) {
+      const failure: CompactionFailure = { reason, ...measuredContext(session), ...(held ? { held: true } : {}) };
+      try {
+        session.sessionManager.appendCustomEntry?.(COMPACTION_FAILED_CUSTOM_TYPE, { ...failure, at });
+      } catch (error) {
+        console.error("[compaction] could not record a failed compaction", String(error));
+      }
+      this.events.publish(session.sessionId, { type: "message.end", message: compactionFailedMessage(failure, at) });
+    }
+    if (!automatic || !this.servesSessionId(session) || this.compactionStops.has(session)) return;
+    const stopping = this.stopOnFailedCompaction(session, reason, gate?.refusePreflight() === true);
+    this.compactionStops.set(session, stopping);
+    void stopping.catch((error: unknown) => {
+      console.error("[compaction] could not return the waiting messages", String(error));
+    }).finally(() => {
+      this.compactionStops.delete(session);
+      if (!this.servesSessionId(session)) return;
+      this.publishStatus(session);
+      this.pumpInbox(session);
+    });
+  }
+
+  /**
+   * A failed preflight rejects the initial prompt through its own handoff. Cut a running loop
+   * synchronously, before pi can write the messages it drained. Put them back in the same lane:
+   * the queue already knows those objects and their owners. Never invent a reader's Stop.
+   * The queue lock puts the handoff's refusal before its batch and any later inbox entries.
+   */
+  private async stopOnFailedCompaction(session: PiAgentSession, reason: string, preflight: boolean): Promise<void> {
+    const sessionId = session.sessionId;
+    const open = this.openRuns.get(sessionId);
+    if (open !== undefined) open.compactionFailure = reason;
+    const batch = this.turnPreparation(session).cut(new CompactionRefusal()) ?? [];
+    returnToSteeringLane(session.agent, batch.filter(isUserMessage));
+    this.abortRunScopedExtensionDialogs(sessionId);
+    const stopped = preflight ? Promise.resolve() : session.abort();
+    const returned = this.withQueueLock(session, async () => {
+      if (!this.ownsSessionId(session)) return;
+      const taken = await this.takeEverythingWaiting(session);
+      if (!this.ownsSessionId(session)) return;
+      const waiting = [...taken.lanes.waiting.map((held) => ownedEntryOf(held, taken.lanes.records)), ...taken.inbox];
+      const refusal = new CompactionRefusal();
+      for (const entry of waiting) if (hasSender(entry)) this.refuseAccepted(sessionId, entry, refusal.message);
+      await this.ownedQueue.restoreFront(sessionId, waiting.filter((entry) => !hasSender(entry)));
+    });
+    try {
+      await Promise.all([stopped, returned]);
+    } finally {
+      returnToSteeringLane(session.agent, batch.filter((message) => !isUserMessage(message)));
+      await this.notices.commit(session);
+    }
   }
 
   /** A runtime closing, the daemon's shutdown included, ends its wait: no retry of it will replace an attempt still waiting (D11). */
@@ -5576,16 +5657,25 @@ export class PiSessionService implements SessionRouteService {
    */
   private async emptyQueues(session: PiAgentSession, cut?: Error): Promise<QueuedSessionMessage[]> {
     const sessionId = session.sessionId;
+    const activeStop = this.compactionStops.get(session);
+    if (activeStop !== undefined) await activeStop;
+    const taken = await this.takeEverythingWaiting(session, cut);
+    const discarded = taken.lanes.waiting.map((held) => returnedMessage(held, taken.lanes.records));
+    for (const entry of taken.inbox) discarded.push({ kind: entry.lane, text: entry.text, ...(entry.clientMessageId === undefined ? {} : { clientMessageId: entry.clientMessageId }), imageCount: entry.images.length, ...(entry.command?.clientMessageId === undefined ? {} : { commandClientMessageId: entry.command.clientMessageId }) });
+    for (const entry of discarded) this.withdraw(session, entry.clientMessageId);
+    for (const entry of taken.inbox) this.answerReturnedCommand(sessionId, entry.command);
+    return discarded;
+  }
+
+  /** The inbox and pi's lanes, emptied with nothing handed meanwhile; the inbox's entries oldest first. What became of them is the caller's to tell. */
+  private async takeEverythingWaiting(session: PiAgentSession, cut?: Error): Promise<{ lanes: TakenFromLanes; inbox: OwnedQueueEntry[] }> {
+    const sessionId = session.sessionId;
     this.emptying.add(sessionId);
     try {
       const inbox = await this.ownedQueue.clear(sessionId);
       await this.steerBatches.get(sessionId);
       const restoredMeanwhile = await this.ownedQueue.clear(sessionId);
-      const discarded = this.takeRuntimeLanes(session, cut);
-      for (const entry of [...restoredMeanwhile, ...inbox]) discarded.push({ kind: entry.lane, text: entry.text, ...(entry.clientMessageId === undefined ? {} : { clientMessageId: entry.clientMessageId }), imageCount: entry.images.length, ...(entry.command?.clientMessageId === undefined ? {} : { commandClientMessageId: entry.command.clientMessageId }) });
-      for (const entry of discarded) this.withdraw(session, entry.clientMessageId);
-      for (const entry of [...restoredMeanwhile, ...inbox]) this.answerReturnedCommand(sessionId, entry.command);
-      return discarded;
+      return { lanes: this.takeRuntimeLanes(session, cut), inbox: [...restoredMeanwhile, ...inbox] };
     } finally {
       this.emptying.delete(sessionId);
     }
@@ -5604,7 +5694,7 @@ export class PiSessionService implements SessionRouteService {
    * once the lane is emptied: PI WEB's notices, which the stop then writes, and another
    * extension's messages, which wait there as any of them does, for the next run to read first.
    */
-  private takeRuntimeLanes(session: PiAgentSession, cut?: Error): QueuedSessionMessage[] {
+  private takeRuntimeLanes(session: PiAgentSession, cut?: Error): TakenFromLanes {
     const sessionId = session.sessionId;
     const records = this.queuedPromptClientIds.get(sessionId) ?? [];
     const queue = this.sdkPromptQueue(session);
@@ -5619,11 +5709,7 @@ export class PiSessionService implements SessionRouteService {
     queue.clearShown(snapshot);
     this.queuedPromptClientIds.delete(sessionId);
     this.releaseUnattributed(session);
-    return waiting.map((entry) => {
-      const original = records.find((record) => record.clientMessageId === entry.clientMessageId)?.entry;
-      const id = publishedId(entry.clientMessageId);
-      return { kind: entry.kind, text: original?.text ?? entry.text, ...(id === undefined ? {} : { clientMessageId: id }), ...(original === undefined ? {} : { imageCount: original.images.length }) };
-    });
+    return { waiting, records };
   }
 
   /**
@@ -6915,6 +7001,7 @@ export class PiSessionService implements SessionRouteService {
     const restoredQueue = await this.restoreOwnedQueue(session, active.runtime.cwd);
     session.agent.steeringMode = "all";
     this.turnPreparation(session);
+    if (!this.compactionGates.has(session)) this.compactionGates.set(session, new CompactionGate(session));
     active.unsubscribe = session.subscribe((event) => { this.observeRuntimeEvent(session, event); });
     this.active.set(session.sessionId, active);
     this.watchExtensionBus(session);
@@ -6955,6 +7042,10 @@ export class PiSessionService implements SessionRouteService {
     const endsWork = runtimeEventEndsWork(getString(event, "type"), this.openRuns.has(session.sessionId));
     const before = this.events.currentSeq(session.sessionId);
     try {
+      if (this.compactionGates.get(session)?.skip(event, this.openRuns.get(session.sessionId)?.cutByReader === true || session.agent.signal?.aborted === true) === true) {
+        if (getString(event, "type") === "compaction_end") this.pumpInbox(session);
+        return;
+      }
       this.handleRuntimeEventFrames(session, event);
     } finally {
       if (endsWork) this.recordWorkEnded(session, before);
@@ -6964,7 +7055,11 @@ export class PiSessionService implements SessionRouteService {
   private handleRuntimeEventFrames(session: PiAgentSession, event: unknown): void {
     if (getString(event, "type") === "message_start") this.turnPreparation(session).written(getProperty(event, "message"));
     const committedRead = this.stampCommittedUserMessage(session, event);
-    this.recordCompactionFailure(session, event, this.followRetryRecovery(session, event));
+    this.followRecoveryAndCompaction(session, event);
+    if (getString(event, "type") === "message_end" && this.openRuns.get(session.sessionId)?.compactionFailure !== undefined) {
+      const message = getProperty(event, "message");
+      if (isRecord(message) && isCutAssistant(message)) message["stoppedBy"] = "compaction";
+    }
     const settledStop = this.settleStopByReader(session, event);
     if (settledStop !== undefined) {
       this.events.publish(session.sessionId, { type: "message.end", message: getProperty(settledStop, "message") });

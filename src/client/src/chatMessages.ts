@@ -195,16 +195,18 @@ function assistantFailure(message: unknown): { text: string; detail?: string } |
  * own terminal shows it (owner, 2026-10-07: no state from text). Which error it was is pi's call
  * too (modelFailure.ts).
  */
-export type FailureKind = "failed" | "stopped-by-you" | "interrupted";
+export type FailureKind = "failed" | "stopped-by-you" | "compaction" | "interrupted";
 
 export function failureKind(message: unknown): FailureKind {
   if (getString(message, "stoppedBy") === "you") return "stopped-by-you";
+  if (getString(message, "stoppedBy") === "compaction") return "compaction";
   return getString(message, "stopReason") === "aborted" ? "interrupted" : "failed";
 }
 
 /** An error with no provider text is not classified: pi's classifiers read only provider text, never a stand-in. */
 const FAILURE_TEXT: Record<FailureKind, (stated: string | undefined, tool: string | undefined, provider: string | undefined) => string> = {
   failed: (stated, _tool, provider) => MODEL_FAILURE_SENTENCE[stated === undefined ? "provider" : modelFailure(stated, provider)],
+  compaction: () => "This turn was stopped.",
   "stopped-by-you": (_stated, tool) => (tool === undefined ? "This turn was stopped." : `This turn was stopped while it was running ${tool}.`),
   interrupted: (stated, tool) => `${tool === undefined ? "Interrupted before it finished" : `Interrupted while running ${tool}`}: ${stated ?? "Request was aborted"}`,
 };

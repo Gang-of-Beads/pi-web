@@ -63,11 +63,16 @@ export const COMPACTION_FAILED_CUSTOM_TYPE = "pi-web.compaction.failed";
 export interface CompactionFailure {
   readonly reason: string;
   readonly context?: { readonly tokens: number; readonly contextWindow: number };
+  /** Set when pi started the compaction on its own: the failure holds its threshold compaction off, and the row says so (D13). */
+  readonly held?: boolean;
 }
+
+/** What the row of an automatic compaction's failure adds: what the daemon does about it, and what the reader can do. */
+const COMPACTION_HELD_SENTENCE = " Threshold-based compaction is paused until a compaction succeeds or you change the model or thinking level. You can still use /compact. Context overflow can still trigger recovery.";
 
 /** The row a failed compaction leaves, live and from history alike; `at` is when it failed. */
 export function compactionFailedMessage(failure: CompactionFailure, at: string | undefined): Record<string, unknown> {
-  return { role: "system", content: `${failureSentence(failure.reason)}${contextLeft(failure.context)}`, ...(at === undefined ? {} : { timestamp: at }) };
+  return { role: "system", content: `${failureSentence(failure.reason)}${contextLeft(failure.context)}${failure.held === true ? COMPACTION_HELD_SENTENCE : ""}`, ...(at === undefined ? {} : { timestamp: at }) };
 }
 
 function failureSentence(reason: string): string {
@@ -88,7 +93,7 @@ function recordedCompactionFailure(entry: Record<string, unknown>): CompactionFa
   const context = getProperty(data, "context");
   const tokens = getNumber(context, "tokens");
   const contextWindow = getNumber(context, "contextWindow");
-  return { reason: getString(data, "reason") ?? "", ...(tokens === undefined || contextWindow === undefined ? {} : { context: { tokens, contextWindow } }) };
+  return { reason: getString(data, "reason") ?? "", ...(tokens === undefined || contextWindow === undefined ? {} : { context: { tokens, contextWindow } }), ...(getProperty(data, "held") === true ? { held: true } : {}) };
 }
 
 /**
@@ -199,8 +204,9 @@ const NO_PENDING: ReadonlySet<string> = new Set();
  * attempt and the daemon publishes it live in the same place, so a Stop's own row follows it in
  * both (D11).
  */
-export function retryUnreplacedMessage(reason: string, at: string | undefined): Record<string, unknown> {
-  return { role: "system", content: reason, ...(at === undefined ? {} : { timestamp: at }) };
+export function retryUnreplacedMessage(reason: string, at: string | undefined, held = false): Record<string, unknown> {
+  const content = held ? `${reason}${/[.!?]$/.test(reason) ? "" : "."}${COMPACTION_HELD_SENTENCE}` : reason;
+  return { role: "system", content, ...(at === undefined ? {} : { timestamp: at }) };
 }
 
 /** The attempts an unreplaced record names; the one place that reads the record's shape. */
@@ -214,7 +220,7 @@ function retryUnreplacedRow(entry: Record<string, unknown>): { attemptId: string
   const data = entry["data"];
   const attemptId = recordedAttemptIds(entry).at(-1);
   if (attemptId === undefined) return undefined;
-  return { attemptId, message: retryUnreplacedMessage(getString(data, "reason") ?? "", recordedAt(entry)) };
+  return { attemptId, message: retryUnreplacedMessage(getString(data, "reason") ?? "", recordedAt(entry), getProperty(data, "held") === true) };
 }
 
 function isRetryUnreplacedEntry(entry: Record<string, unknown>): boolean {
