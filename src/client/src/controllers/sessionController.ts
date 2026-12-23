@@ -12,7 +12,7 @@ import { ancestorsForSession } from "../sessionAncestors";
 import { locateSessionWorkspace, type SessionPlace } from "../sessionAncestorLookup";
 import { MACHINE_WIDE_LOCATE_START, PENDING_SESSION_PREFIX, targetInListing, type SessionTarget, type SessionTargetScope } from "../sessionTarget";
 import { SessionTargetResolver, type SessionTargetOpenOptions } from "./sessionTargetResolver";
-import { CREATION_UNKNOWN_CODE, type OperationAppliedOutcome, type SessionTranscriptTail } from "../../../shared/apiTypes";
+import { CREATION_UNKNOWN_CODE, ROUTE_MISSING_CODE, type OperationAppliedOutcome, type SessionTranscriptTail } from "../../../shared/apiTypes";
 import { isSessionNotFoundError, sendRefusalNotice, sendRefusalWords, sessionFailureRoute } from "../sessionNotFound";
 import { sessionLocationVerdict } from "../sessionLocationVerdict";
 import { refreshMayReplaceSelection } from "./sessionRefreshScope";
@@ -24,7 +24,7 @@ import { carryUnsettledForward, withoutSettledShellRows, withOutboxRows } from "
 import { machineSessionKey } from "../machineKeys";
 import { admissionRefusal, NOT_STORED_REFUSAL, PluginCommandWaiters, pluginCommandAdmission, pluginCommandText, type SessionOnMachine } from "../plugins/pluginSessionCommands";
 import type { PluginSessionCommandOutcome, PluginSessionCommandRequest } from "../../../shared/pluginApiTypes";
-import type { SlashCommand } from "../../../shared/apiTypes";
+import type { ModelChoiceScope, SlashCommand } from "../../../shared/apiTypes";
 import { rememberWorkspaceSessions, cachedSessionsFor } from "../workspaceSessionsCache";
 import { clearDraft, loadDraft, moveDraft, saveDraft } from "../promptDraftStorage";
 import { heldPendingStartsOn, holdPendingStart, holdsPendingStart, releasePendingStart, releaseUnjoinedPendingStart } from "../heldPendingStarts";
@@ -393,6 +393,8 @@ function ledgerMiss(error: unknown): ReadMiss {
 export class SessionController {
   private readonly socket: SessionEventSocket;
   private readonly api: typeof defaultApi;
+  /** The same URL can answer for a previous model or visit. A controller-owned signal keeps these reads out of URL-only sharing. */
+  private readonly modelReads = new AbortController();
   private readonly targets: SessionTargetResolver;
   /** The session the open-session seam asked the machine about, until the resolver opens what it found. */
   private seamLocating: string | undefined;
@@ -563,6 +565,7 @@ export class SessionController {
 
   dispose() {
     this.disposed = true;
+    this.modelReads.abort();
     for (const wake of [...this.askAgainWakes]) wake();
     this.targets.dispose();
     this.selectionSeq += 1;
@@ -2470,26 +2473,35 @@ export class SessionController {
     }
   }
 
+  /** Unlike the picker's empty-list fallback, Core callers need to distinguish absence, failure and a visit that ended. */
+  private async modelRequest<T>(ask: (target: SelectedSessionRefreshTarget) => Promise<T>, boundTo: "session" | "model" = "session") {
+    const state = this.getState();
+    const session = state.selectedSession;
+    if (this.disposed || session === undefined) return { kind: "left" } as const;
+    if (session.archived === true || isClientPendingStartSessionInfo(session)) return { kind: "unavailable" } as const;
+    const model = state.status?.model;
+    const target = { session, machineId: selectedMachineId(state), selectionSeq: this.selectionSeq };
+    const answer = await settled(ask(target));
+    if (!this.isCurrentVisit(session.id, target.machineId, target.selectionSeq)) return { kind: "left" } as const;
+    if (this.getState().selectedSession?.archived === true || (boundTo === "model" && !this.sameModel(model))) return { kind: "unavailable" } as const;
+    if (answer.kind === "answered") return answer;
+    this.failedFor(session, answer.error);
+    if (answer.error instanceof HttpError && answer.error.code === ROUTE_MISSING_CODE) return { kind: "unsupported" } as const;
+    return { kind: "failed", reason: describeError(answer.error) } as const;
+  }
+
   async listModels() {
-    const session = this.getState().selectedSession;
-    if (!session || session.archived === true) return [];
-    try {
-      return (await this.api.models(session, selectedMachineId(this.getState()))).models;
-    } catch (error) {
-      this.failedFor(session, error);
-      return [];
-    }
+    const result = await this.modelRequest(async ({ session, machineId }) => (await this.api.models(session, machineId, this.modelReads.signal)).models);
+    return result.kind === "answered" ? result.value : [];
+  }
+
+  modelCatalog() {
+    return this.modelRequest(async ({ session, machineId }) => (await this.api.modelCatalog(session, machineId, this.modelReads.signal)).models);
   }
 
   async listModelCatalog() {
-    const session = this.getState().selectedSession;
-    if (!session || session.archived === true) return [];
-    try {
-      return (await this.api.modelCatalog(session, selectedMachineId(this.getState()))).models;
-    } catch (error) {
-      this.failedFor(session, error);
-      return [];
-    }
+    const result = await this.modelCatalog();
+    return result.kind === "answered" ? result.value : [];
   }
 
   /**
@@ -2508,28 +2520,22 @@ export class SessionController {
     }
   }
 
-  async setModel(provider: string, modelId: string) {
-    const session = this.getState().selectedSession;
-    if (!session || session.archived === true) return;
-    const machineId = selectedMachineId(this.getState());
-    try {
-      const status = await this.api.setModel(session, provider, modelId, machineId);
-      this.applyStatus(status, "response");
-      await this.refreshAvailableThinkingLevels();
-    } catch (error) {
-      this.failedFor(session, error);
-    }
+  setModel(provider: string, modelId: string, scope: ModelChoiceScope = "remember") {
+    return this.changeModelChoice("model", ({ session, machineId }) => this.api.setModel(session, provider, modelId, machineId, scope));
+  }
+
+  thinkingLevels() {
+    return this.modelRequest(async ({ session, machineId }) => (await this.api.thinkingLevels(session, machineId, this.modelReads.signal)).levels, "model");
   }
 
   async listThinkingLevels() {
-    const session = this.getState().selectedSession;
-    if (!session || session.archived === true) return [];
-    try {
-      return (await this.api.thinkingLevels(session, selectedMachineId(this.getState()))).levels;
-    } catch (error) {
-      this.failedFor(session, error);
-      return [];
-    }
+    const result = await this.thinkingLevels();
+    return result.kind === "answered" ? result.value : [];
+  }
+
+  private sameModel(model: SessionStatus["model"]): boolean {
+    const now = this.getState().status?.model;
+    return model?.provider === now?.provider && model?.id === now?.id;
   }
 
   /** Refresh the available thinking levels for the selected session's model. */
@@ -2544,21 +2550,27 @@ export class SessionController {
 
   /** Read the levels the selection's model offers; only the selection that asked shows them, or the failure. */
   private async readThinkingLevels(target: SelectedSessionRefreshTarget): Promise<Settled<unknown>["kind"]> {
-    const read = await settled(this.api.thinkingLevels(target.session, target.machineId));
-    if (!this.isCurrentRefreshTarget(target)) return read.kind;
+    const model = this.getState().status?.model;
+    const read = await settled(this.api.thinkingLevels(target.session, target.machineId, this.modelReads.signal));
+    if (!this.isCurrentRefreshTarget(target) || !this.sameModel(model)) return read.kind;
     if (read.kind === "failed") this.failedFor(target.session, read.error);
     this.setState({ availableThinkingLevels: read.kind === "answered" ? read.value.levels : [] });
     return read.kind;
   }
 
-  async setThinkingLevel(level: string) {
-    const session = this.getState().selectedSession;
-    if (!session || session.archived === true) return;
-    try {
-      this.applyStatus(await this.api.setThinkingLevel(session, level, selectedMachineId(this.getState())), "response");
-    } catch (error) {
-      this.failedFor(session, error);
-    }
+  setThinkingLevel(level: string, scope: ModelChoiceScope = "remember") {
+    return this.changeModelChoice("thinking", ({ session, machineId }) => this.api.setThinkingLevel(session, level, machineId, scope));
+  }
+
+  private changeModelChoice(choice: "model" | "thinking", request: (target: SelectedSessionRefreshTarget) => Promise<SessionStatus>) {
+    return this.modelRequest(async (target) => {
+      const frames = this.frameClock;
+      const status = await request(target);
+      if (status.sessionId !== target.session.id) throw new Error("Model choice answered for another session.");
+      if (!this.isCurrentRefreshTarget(target)) return;
+      if (!this.statusReadIsStale(status, frames)) this.applyStatusRead(status, "response");
+      if (choice === "model" && this.isCurrentRefreshTarget(target)) await this.refreshAvailableThinkingLevels();
+    });
   }
 
   /** Ask the session socket to verify it is still alive; see SessionSocket. */
@@ -4306,8 +4318,8 @@ export class SessionController {
   }
 
   /** Apply a status read that is not stale, and remember the position it was computed at. */
-  private applyStatusRead(status: SessionStatus): void {
-    this.applyStatus(status, "read");
+  private applyStatusRead(status: SessionStatus, source: ProjectionSource = "read"): void {
+    this.applyStatus(status, source);
     if (status.streamPosition !== undefined) this.statusPosition = { sessionId: status.sessionId, ...status.streamPosition };
   }
 

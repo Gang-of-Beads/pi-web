@@ -4,6 +4,7 @@ import type { Conversation, ConversationDraft, ConversationMessage, Conversation
 import type { ChatLine } from "../components/shared";
 import { restoreHeldComposerAttachments } from "../composerAttachmentHold";
 import { frozenAttachments, submissionFiles, takeDraftAttachments } from "./attachments";
+import { modelChoices } from "./models";
 import { renamedSessionId } from "../composerScope";
 import { withDictatedText } from "../composerWrites";
 import { noticePatch } from "../errorNotice";
@@ -199,6 +200,7 @@ export class ClientConversations {
     const snapshot = (): ConversationSnapshot | undefined => handle.snapshot();
     const visit: ConversationVisit = Object.freeze({
       snapshot,
+      ...modelChoices(this.client.sessions, snapshot),
       send: async (message: ConversationMessage): Promise<ConversationSendResult> => {
         if (this.client.conversations.current() !== handle) return { kind: "left" };
         let files: ReturnType<typeof submissionFiles>;

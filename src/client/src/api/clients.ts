@@ -83,7 +83,7 @@ import {
   parseOperationOutcomes,
 } from "./parsers";
 import { messagePath } from "./urls";
-import type { OperationBatch } from "../../../shared/apiTypes";
+import type { ModelChoiceScope, OperationBatch } from "../../../shared/apiTypes";
 import type { StaleProcess } from "../versionSkew";
 
 const machinePrefix = (machineId = "local") => `api/machines/${encodeURIComponent(machineId)}`;
@@ -434,13 +434,13 @@ export const sessionsApi = {
   resizeDialogScreen: (session: SessionRef, dialogId: string, width: number, machineId = "local") =>
     request(sessionPath(session, "dialog/key", machineId), parseDialogKeyResponse, { method: "POST", body: sessionBody(session, { dialogId, width }) }),
   cancelDialog: (session: SessionRef, dialogId: string, machineId = "local") => request(sessionPath(session, "dialogs/cancel", machineId), parseExtensionDialogCloseResponse, { method: "POST", body: sessionBody(session, { dialogId }) }),
-  models: (session: SessionRef, machineId = "local") => request(sessionQueryPath(session, "models", machineId), parseModelSelectionResponse),
-  modelCatalog: (session: SessionRef, machineId = "local") => request(sessionQueryPath(session, "models/catalog", machineId), parseSessionModelCatalogResponse),
+  models: (session: SessionRef, machineId = "local", signal?: AbortSignal) => request(sessionQueryPath(session, "models", machineId), parseModelSelectionResponse, { signal: signal ?? null }),
+  modelCatalog: (session: SessionRef, machineId = "local", signal?: AbortSignal) => request(sessionQueryPath(session, "models/catalog", machineId), parseSessionModelCatalogResponse, { signal: signal ?? null }),
   setModelEnabled: (session: SessionRef, provider: string, modelId: string, enabled: boolean, machineId = "local") => request(sessionPath(session, "models/enabled", machineId), parseSessionModelCatalogResponse, { method: "POST", body: sessionBody(session, { provider, modelId, enabled }) }),
-  setModel: (session: SessionRef, provider: string, modelId: string, machineId = "local") => request(sessionPath(session, "model", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session, { provider, modelId }) }),
+  setModel: (session: SessionRef, provider: string, modelId: string, machineId = "local", scope: ModelChoiceScope = "remember") => request(sessionPath(session, scope === "remember" ? "model" : "model/session", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session, { provider, modelId }) }),
   cycleModel: (session: SessionRef, direction: "forward" | "backward", machineId = "local") => request(sessionPath(session, "model/cycle", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session, { direction }) }),
-  thinkingLevels: (session: SessionRef, machineId = "local") => request(sessionQueryPath(session, "thinking-levels", machineId), parseThinkingLevelsResponse),
-  setThinkingLevel: (session: SessionRef, level: string, machineId = "local") => request(sessionPath(session, "thinking-level", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session, { level }) }),
+  thinkingLevels: (session: SessionRef, machineId = "local", signal?: AbortSignal) => request(sessionQueryPath(session, "thinking-levels", machineId), parseThinkingLevelsResponse, { signal: signal ?? null }),
+  setThinkingLevel: (session: SessionRef, level: string, machineId = "local", scope: ModelChoiceScope = "remember") => request(sessionPath(session, scope === "remember" ? "thinking-level" : "thinking-level/session", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session, { level }) }),
   cycleThinkingLevel: (session: SessionRef, machineId = "local") => request(sessionPath(session, "thinking-level/cycle", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session) }),
   commands: (session: SessionRef, machineId = "local") => request(sessionQueryPath(session, "commands", machineId), arrayOf(parseSlashCommand)),
   saveAttachments: (session: SessionRef, attachments: PromptAttachment[], machineId = "local", folder?: string) => request(sessionPath(session, "attachments", machineId), parseSavedAttachments, { method: "POST", body: sessionBody(session, { attachments, ...(folder === undefined ? {} : { folder }) }) }),

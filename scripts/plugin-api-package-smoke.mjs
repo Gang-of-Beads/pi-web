@@ -3,6 +3,7 @@ import { join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 
 const publicApiDeclarationPaths = [
+  "core.d.ts",
   "plugin-api.d.ts",
   "server-plugin-api.d.ts",
   "shared/activeAgentProfile.d.ts",
@@ -107,7 +108,7 @@ async function assertPublicApiBaseline(packageRoot, repoRoot) {
   for (const declarationPath of publicApiDeclarationPaths) {
     const [actual, baseline] = await Promise.all([
       readFile(join(packageRoot, "dist", declarationPath), "utf8"),
-      readFile(join(repoRoot, "test-fixtures", "plugin-api-baseline", declarationPath), "utf8"),
+      readFile(declarationPath === "core.d.ts" ? join(repoRoot, "src", declarationPath) : join(repoRoot, "test-fixtures", "plugin-api-baseline", declarationPath), "utf8"),
     ]);
     if (normalizeLineEndings(actual) !== normalizeLineEndings(baseline)) {
       throw new Error(`Installed public API declaration differs from its committed baseline; update it only for an intentional API change: ${declarationPath}`);

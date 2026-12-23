@@ -1,5 +1,6 @@
 /** Browser-only client for an application that owns its page, routes and interaction. */
-import type { PromptAttachment } from "./shared/apiTypes.js";
+import type { ModelChoiceScope, PromptAttachment, SessionModel, SessionModelCatalogEntry, SessionStatus } from "./shared/apiTypes.js";
+export type { ModelChoiceScope } from "./shared/apiTypes.js";
 import type { FleetMachinesSnapshot, FleetOpenResult, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 export type { FleetCoverage, FleetMachine, FleetMachinesSnapshot, FleetOpenResult, FleetReachability, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 
@@ -183,12 +184,36 @@ export interface ConversationSnapshot {
   readonly end: number;
   readonly total: number;
   /** The machine's word on the session; `undefined` until it has been read, which is not "idle". */
-  readonly status: { readonly isStreaming: boolean; readonly isCompacting: boolean } | undefined;
+  readonly status: ConversationStatus | undefined;
   /** Why `status` could not be read, when it could not. */
   readonly statusReadFailed: string | undefined;
   /** The questions its extensions wait on. */
   readonly pendingDialogs: readonly ConversationDialog[];
 }
+
+/** The machine's current choice and session totals. Context estimates can be unknown even when totals are known. */
+export interface ConversationStatus {
+  readonly isStreaming: boolean;
+  readonly isCompacting: boolean;
+  readonly model?: Readonly<SessionModel>;
+  readonly thinkingLevel?: string;
+  readonly tokens: Readonly<SessionStatus["tokens"]>;
+  readonly cost: number;
+  readonly contextUsage?: Readonly<NonNullable<SessionStatus["contextUsage"]>>;
+}
+
+export type ConversationModel = Readonly<SessionModelCatalogEntry>;
+
+/** Only an answered listing can mean there are no choices. */
+export type ModelChoices<T> =
+  | { readonly kind: "answered"; readonly value: readonly T[] }
+  | { readonly kind: "unavailable" | "unsupported" | "left" }
+  | { readonly kind: "failed"; readonly reason: string };
+
+/** Applied means the session answered, not proof a preference was saved. Never automatically replay an unconfirmed change. */
+export type ModelChoiceResult =
+  | { readonly kind: "applied" | "unavailable" | "unsupported" | "invalidScope" | "left" }
+  | { readonly kind: "unconfirmed"; readonly reason: string };
 
 /** Base64 without a data URL prefix. An image needs a supported image MIME type. */
 export type ConversationAttachment = Readonly<PromptAttachment>;
@@ -236,6 +261,14 @@ export type ConversationTakeBackResult = "withdrawnHere" | "sentToMachine" | "no
  */
 export interface ConversationVisit {
   snapshot(): ConversationSnapshot | undefined;
+  /** The machine's full catalog, including each model's enabled state. */
+  modelCatalog(): Promise<ModelChoices<ConversationModel>>;
+  /** Ask again when the model changes. The machine owns the level names. */
+  thinkingLevels(): Promise<ModelChoices<string>>;
+  /** Choose for this session only or also ask pi to remember the default for new sessions. */
+  setModel(provider: string, modelId: string, scope: ModelChoiceScope): Promise<ModelChoiceResult>;
+  /** A remembered level is a preference for the current model, not for every model. */
+  setThinkingLevel(level: string, scope: ModelChoiceScope): Promise<ModelChoiceResult>;
   /**
    * Write a message as the reader. While a turn runs, `steer` (the default) reaches the agent
    * between its steps and `followUp` waits for the turn to end. With no turn running `behavior`

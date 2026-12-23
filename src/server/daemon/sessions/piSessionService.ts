@@ -37,7 +37,7 @@ import {
   parseSessionEntries,
   type FileEntry,
 } from "@earendil-works/pi-coding-agent";
-import type { DeferredImageRef, ExtensionCompletionApplied, ExtensionCompletionItem, ExtensionCompletionSuggestions, ExtensionTerminalKey, TranscriptHead } from "../../../shared/apiTypes.js";
+import type { ModelChoiceScope, DeferredImageRef, ExtensionCompletionApplied, ExtensionCompletionItem, ExtensionCompletionSuggestions, ExtensionTerminalKey, TranscriptHead } from "../../../shared/apiTypes.js";
 import type { BackgroundWorkSession } from "../../../server-plugin-api.js";
 import type { ClientArchiveSessionsResponse, ClientCommand, ClientCommandResult, ClientMessagePage, ClientSession, ClientSessionCleanupExecuteResponse, ClientSessionCleanupPreviewResponse, ClientSessionModel, ClientSessionModelCatalogEntry, ClientSessionStatus, ClientSessionTreeForkRequest, ClientSessionTreeForkResult, ClientSessionTreeNavigateRequest, ClientSessionTreeNavigateResult, ClientThinkingLevel, SessionStreamSnapshot, SessionStreamSync, SessionTranscriptTail, SessionUiEvent } from "../../shared/types.js";
 import { projectBrowserMessage } from "../browserMessageProjection.js";
@@ -3110,6 +3110,10 @@ export class PiSessionService implements SessionRouteService {
    */
   async status(ref: PiSessionRef): Promise<ClientSessionStatus> {
     const session = await this.sessionForStatusOrDialogClose(ref);
+    return this.positionedStatus(session);
+  }
+
+  private positionedStatus(session: PiAgentSession): ClientSessionStatus {
     return { ...this.statusFromSession(session), streamPosition: this.streamPosition(session.sessionId) };
   }
 
@@ -3313,14 +3317,14 @@ export class PiSessionService implements SessionRouteService {
   }
 
   /**
-   * The reader's switch, saved as pi's default model (owner, 2026-10-06): the next new session
+   * A remembered switch, saved as pi's default model (owner, 2026-10-06): the next new session
    * starts on the model last switched to, and existing sessions keep the model their own file
    * records. pi's "set as default" does the same, and with an enabled-model scope adds the model
    * to it, since a new session only starts on a default inside its scope. The provider is kept as
    * chosen, whatever registered it: rewriting it to another, machine-wide choice made every other
    * session follow, and a concurrent switch could fail an unrelated session with a 401.
    */
-  async setModel(ref: PiSessionRef, provider: string, modelId: string): Promise<ClientSessionStatus> {
+  async setModel(ref: PiSessionRef, provider: string, modelId: string, scope: ModelChoiceScope = "remember"): Promise<ClientSessionStatus> {
     await this.assertWritable(ref);
     const session = await this.getOrOpen(ref);
     this.assertTreeNavigationInactive(session, "change models");
@@ -3330,14 +3334,16 @@ export class PiSessionService implements SessionRouteService {
       ?? session.modelRuntime.getModel(provider, modelId);
     if (model === undefined) throw new Error(`Model not found: ${provider}/${modelId}`);
     await this.runSessionEntryMutation(session, "change models", async () => {
-      session.settingsManager.drainErrors();
-      await session.settingsManager.reload();
-      await session.setModel(model, { persist: true });
+      if (scope === "remember") {
+        session.settingsManager.drainErrors();
+        await session.settingsManager.reload();
+      }
+      await session.setModel(model, { persist: scope === "remember" });
     });
-    await this.reportSettingUnsaved(session, "This session switched models, but the model was not saved as the default for new sessions");
+    if (scope === "remember") await this.reportSettingUnsaved(session, "This session switched models, but the model was not saved as the default for new sessions");
     this.publishActivity(session, `model: ${model.id}`, "idle", model.provider);
     this.publishStatus(session);
-    return this.statusFromSession(session);
+    return this.positionedStatus(session);
   }
 
   /**
@@ -3400,7 +3406,7 @@ export class PiSessionService implements SessionRouteService {
     return session.getAvailableThinkingLevels();
   }
 
-  async setThinkingLevel(ref: PiSessionRef, level: string): Promise<ClientSessionStatus> {
+  async setThinkingLevel(ref: PiSessionRef, level: string, scope: ModelChoiceScope = "remember"): Promise<ClientSessionStatus> {
     await this.assertWritable(ref);
     const session = await this.getOrOpen(ref);
     this.assertTreeNavigationInactive(session, "change the thinking level");
@@ -3410,10 +3416,10 @@ export class PiSessionService implements SessionRouteService {
     const match = available.find((candidate) => candidate === level);
     if (match === undefined) throw new Error(`Invalid thinking level: ${level}`);
     session.setThinkingLevel(match);
-    await this.rememberThinkingLevel(session);
+    if (scope === "remember") await this.rememberThinkingLevel(session);
     this.publishActivity(session, `thinking: ${session.thinkingLevel}`, "idle");
     this.publishStatus(session);
-    return this.statusFromSession(session);
+    return this.positionedStatus(session);
   }
 
   async cycleThinkingLevel(ref: PiSessionRef): Promise<ClientSessionStatus> {

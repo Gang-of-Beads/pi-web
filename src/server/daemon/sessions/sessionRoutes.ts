@@ -348,14 +348,27 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
     }
   });
 
-  app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; provider?: unknown; modelId?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/model`, async (request, reply) => {
-    try {
-      const body = optionalRecord(request.body);
-      return await sessions.setModel(sessionRefFromBody(request.params.sessionId, body), requireString(body, "provider"), requireString(body, "modelId"));
-    } catch (error) {
-      return sendError(reply, sessionErrorReply(error, 400));
-    }
-  });
+  /** Old daemons ignore new body fields. A separate route must fail closed instead of saving a session-only choice as a default. */
+  for (const scope of ["remember", "session"] as const) {
+    const suffix = scope === "session" ? "/session" : "";
+    app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; provider?: unknown; modelId?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/model${suffix}`, async (request, reply) => {
+      try {
+        const body = optionalRecord(request.body);
+        return await sessions.setModel(sessionRefFromBody(request.params.sessionId, body), requireString(body, "provider"), requireString(body, "modelId"), scope);
+      } catch (error) {
+        return sendError(reply, sessionErrorReply(error, 400));
+      }
+    });
+
+    app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; level?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/thinking-level${suffix}`, async (request, reply) => {
+      try {
+        const body = optionalRecord(request.body);
+        return await sessions.setThinkingLevel(sessionRefFromBody(request.params.sessionId, body), requireThinkingLevel(body["level"]), scope);
+      } catch (error) {
+        return sendError(reply, sessionErrorReply(error, 400));
+      }
+    });
+  }
 
   app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; direction?: "forward" | "backward" } | undefined }>(`${prefix}/sessions/:sessionId/model/cycle`, async (request, reply) => {
     try {
@@ -375,17 +388,6 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
       return { levels: await sessions.availableThinkingLevels(ref) };
     } catch (error) {
       return sendError(reply, sessionErrorReply(error, 500));
-    }
-  });
-
-  app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; level?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/thinking-level`, async (request, reply) => {
-    try {
-      const body = optionalRecord(request.body);
-      // The level string is validated against the session's live available levels
-      // in the service, so it stays correct if pi changes the set.
-      return await sessions.setThinkingLevel(sessionRefFromBody(request.params.sessionId, body), requireThinkingLevel(body["level"]));
-    } catch (error) {
-      return sendError(reply, sessionErrorReply(error, 400));
     }
   });
 

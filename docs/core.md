@@ -51,6 +51,30 @@ To start a session, use `client.place.read()` and its change subscription. Selec
 
 Call `stopWatching()` when the list leaves your view and `client.dispose()` when your application leaves the page. Create only one active client per page. Do not start it inside the official application: that page already owns a client. A new mount needs a new client. Stop using the previous client after disposal: existing visits are inert, opening a session returns `superseded`, starting a conversation throws, and a refresh can reject with `AbortError`. Disposal itself is safe to repeat. The session daemon keeps running.
 
+## Models, thinking and usage
+
+Read `visit.snapshot()?.status` on each conversation change. It gives the current `model`, `thinkingLevel`, session token counts (including cache reads and writes), `cost` and, when available, `contextUsage`. No status means the machine has not answered yet. A `null` token count or percentage in `contextUsage` means the estimate is unknown, not zero.
+
+`await visit.modelCatalog()` lists the machine's models, including `provider`, `id` and whether each is `enabled`. Use `await visit.thinkingLevels()` for the current model and ask again after a switch. Only `kind: "answered"` has a list in `value`. An empty list is not the same as `failed` (see `reason`), `unsupported`, `unavailable` or `left`.
+
+Choose the scope on **every** change. For example, to try an enabled model without changing preferences:
+
+```ts
+const catalog = await visit.modelCatalog();
+if (catalog.kind === "answered") {
+  const model = catalog.value.find(item => item.enabled);
+  if (model) {
+    const result = await visit.setModel(model.provider, model.id, "session");
+    if (result.kind === "applied") console.log(visit.snapshot()?.status?.model);
+  }
+}
+```
+
+- `"session"` changes this session, including its transcript, not the defaults for new sessions. An older machine without this route reports `unsupported` when it identifies the missing route. Core never retries as `"remember"`.
+- `"remember"` also asks pi to save the model for new sessions on that machine. This can add the model to the enabled list. `visit.setThinkingLevel(level, "remember")` remembers the level for the current model. This is how the official application makes both choices. Other open sessions do not switch.
+
+`applied` confirms the session choice. A preference save can still fail. Watch the conversation's live system messages for the machine's warning; it is not a separate client notice. `invalidScope` means no choice was sent. An archived session, a start that has not completed or a thinking-level list overtaken by a model change can return `unavailable`. A change rejected by the machine after the request started can return `unconfirmed`. `left` means the visit ended, possibly after the request was sent. On `unconfirmed`, inspect `reason` and read the status before trying again. Do not automatically repeat a change.
+
 ## Attachments
 
 The application chooses the files and the delivery mode. Core takes base64 without a data URL prefix. To send an image directly to the model:
