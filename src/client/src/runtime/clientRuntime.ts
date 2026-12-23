@@ -25,6 +25,7 @@ import { browserBoardMemory } from "../sync/boardMemory";
 import { boardEventOf, boardSessionsOf } from "../sync/sessionBoard";
 import { oneRowPerIdentity } from "../transcriptInvariant";
 import { ConversationSelection } from "./conversationSelection";
+import { ChatTranscriptStore, type ReadFence } from "../chatTranscriptStore";
 import type { RestoreWords } from "./conversationDelivery";
 import { FleetDirectory, type FleetRoster } from "./fleetDirectory";
 import { SessionBusHost } from "./sessionBusHost";
@@ -72,6 +73,7 @@ function isWorkspaceEvent(event: BrowserRealtimeEvent): event is WorkspaceEvent 
 export interface ClientPorts extends Pick<SessionControllerDependencies, "replacePromptEditorText" | "returnQueuedToComposer" | "urlSessionId"> {
   /** Something a reader may be looking at changed: the state, a pending open, a reachability answer, a channel's value. Draw again. */
   changed?(): void;
+  readFence?: ReadFence;
   /** Whether the page is in view; a hidden page leaves its sockets alone until it returns. Omitted, the page counts as always in view and its sockets are asked while hidden too. */
   visible?(): boolean;
   /** With `urlSessionId`, for an owner that names the open session in an address; omitted, a late placement corrects no address because there is none. */
@@ -162,6 +164,7 @@ export class ClientRuntime {
     (options) => { this.ports.updateUrl?.(options); },
     new SessionStorageSessionSelectionMemory(),
     {
+      transcripts: new ChatTranscriptStore(undefined, { readFence: this.ports.readFence }),
       ...(this.ports.urlSessionId === undefined ? {} : { urlSessionId: this.ports.urlSessionId }),
       onStreamFrame: (scope, event) => {
         this.sessionRuns.streamFrame(scope.machineId, scope.sessionId, event);

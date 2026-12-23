@@ -13,7 +13,7 @@
  * Pure: one input, one decision. The DOM, the fetching and the persistence stay outside,
  * and callers are dumb executors of the action they are handed.
  */
-import { isNearTop } from "../chatHistoryLoading.js";
+import { historyBuffer, isNearTop } from "../chatHistoryLoading.js";
 import { distanceFromScrollBottom, isNearScrollBottom } from "../chatScrollPosition.js";
 import { BOTTOM_SLACK_PX } from "../streamingBottomHold.js";
 
@@ -33,7 +33,7 @@ export type ViewportEvent =
   | { kind: "scrolled"; direction: "up" | "down" | "none"; lastMove?: "up" | "down" | "none"; metrics: ViewportMetrics }
   | { kind: "jumpNewest" }
   /** `metrics`: where the reader is once the page has landed under them; undefined when no scroller was there to measure. */
-  | { kind: "pageArrived"; want: PageWant; metrics: ViewportMetrics | undefined }
+  | { kind: "pageArrived"; want: PageWant; lastMove?: "up" | "down" | "none"; metrics: ViewportMetrics | undefined }
   | { kind: "pageFailed" }
   | { kind: "anchorMissing" }
   | { kind: "restoreSettled"; landed: "spot" | "bottom" }
@@ -45,6 +45,8 @@ export interface ViewportWindow {
   loading: boolean;
   /** A failed read is waiting out its retry (`pageRetry`): only the reader's jump asks before it ends. */
   held: boolean;
+  /** The reader is already keeping more than the normal budget on screen. */
+  extended?: boolean;
 }
 
 export type ViewportState =
@@ -85,8 +87,6 @@ export interface ViewportInput {
    */
   opening: boolean;
 }
-
-const NEAR_TOP = 600;
 
 const idle = (state: ViewportState): ViewportDecision => ({ action: "idle", next: state });
 const decide = (action: ViewportAction, next: ViewportState): ViewportDecision => ({ action, next });
@@ -166,7 +166,7 @@ const onPageArrived: Handler = (input, event) => {
   if (event.kind !== "pageArrived" || input.state.kind !== "awaitingPage") return idle(input.state);
   const { resume, want } = input.state;
   if (resume.kind === "restoring") return idle({ kind: "restoring" });
-  if (resume.kind !== "following") return staysOnePageAhead(input, want, event.metrics) ? load(input, "older", { kind: "holding" }) : AFTER_PAGE[LANDS_AS[want]];
+  if (resume.kind !== "following") return staysOnePageAhead(input, event) ? load(input, "older", { kind: "holding" }) : AFTER_PAGE[LANDS_AS[want]];
   if (input.window.hasNewer && canLoadOnIntent(input, "newest")) return load(input, "newest", { kind: "following" });
   return AFTER_PAGE[FOLLOWED_LANDS_AS[want]];
 };
@@ -179,8 +179,11 @@ const onPageArrived: Handler = (input, event) => {
  * with nothing earlier, or a landing with no scroller measured (r158 review: a zero position read as
  * near the top) asks for nothing.
  */
-const staysOnePageAhead = (input: ViewportInput, want: PageWant, metrics: ViewportMetrics | undefined): boolean =>
-  want === "older" && metrics !== undefined && nearTop(metrics) && canLoad(input, "older");
+function staysOnePageAhead(input: ViewportInput, { want, lastMove, metrics }: Extract<ViewportEvent, { kind: "pageArrived" }>): boolean {
+  if (want !== "older" || lastMove === "down" || metrics === undefined) return false;
+  if (input.window.extended === true && metrics.scrollTop >= metrics.clientHeight) return false;
+  return nearTop(metrics) && canLoad(input, "older");
+}
 
 /**
  * A restore that finished leaves `restoring`: a restored (or skipped) spot is reading, a landing at
@@ -224,7 +227,7 @@ const nearTop = (metrics: ViewportMetrics): boolean =>
 const atBottom = (metrics: ViewportMetrics): boolean => distanceFromScrollBottom(metrics) < BOTTOM_SLACK_PX;
 
 const nearBottom = (metrics: ViewportMetrics): boolean =>
-  metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight < Math.max(NEAR_TOP, metrics.clientHeight * 1.5);
+  metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight < historyBuffer("bottom", metrics.clientHeight);
 
 /**
  * This scroll went up, or it is no movement and the reader's last one did. The forward end answers

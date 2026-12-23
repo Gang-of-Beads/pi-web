@@ -22,6 +22,8 @@ import { holdAfterFailure, isHeld, owedAfter, PAGE_RETRY_OPEN, readerMoved, rele
 import { machineSessionKey } from "../machineKeys.js";
 import { anchorAfterReaderScroll, capturePrependScrollAnchor, PREPEND_RESTORE_SETTLE_FRAMES, restorePrependScrollAnchor, type PrependScrollAnchor } from "../chatScrollAnchoring";
 import { doesNotFillViewport, shouldRequestNewerMessages } from "../chatHistoryLoading";
+import { bufferedEntry } from "../chatViewport/bufferedEntry";
+import { TRANSCRIPT_SPAN_CAP, type ReadingFence, type TrimSide } from "../chatTranscriptStore";
 import { ChatScrollController, distanceFromScrollBottom, findFirstVisibleArticle, isNearScrollBottom, type ChatAnchorScrollPosition, type ChatScrollRestoreResult } from "../chatScrollPosition";
 import type { PendingExtensionDialog, QueuedSessionMessage, SessionActivity, SessionStatus } from "../api";
 import { deliveryGraceEndsAt, deliveryMark, deliveryWords, type DeliveryMarkFacts } from "../deliveryWords";
@@ -873,7 +875,7 @@ export class ChatView extends LitElement {
       this.syncScrollMetrics();
     }
     this.continuePendingScrollRestore();
-    if (!this.suppressLoadMoreRequests) this.requestPages(false);
+    if (!this.suppressLoadMoreRequests) this.requestPages("layout");
   }
 
   /**
@@ -1376,7 +1378,7 @@ export class ChatView extends LitElement {
       this.restoreScrollPosition();
     } else if (!changed.has("sessionId") && (changed.has("messages") || this.queueGrew(changed.get("status")) || changed.has("pendingDialogs")) && this.pinnedToBottom) this.scrollToBottom();
     if (changed.has("messages") || changed.has("messageStart") || changed.has("hasMore") || changed.has("loadingMore") || changed.has("transcriptLoading") || changed.has("pendingDialogs")) this.continuePendingScrollRestore();
-    if (changed.has("messages") || changed.has("hasMore") || changed.has("loadingMore") || changed.has("transcriptLoading")) this.requestPages(false);
+    if (changed.has("messages") || changed.has("hasMore") || changed.has("loadingMore") || changed.has("transcriptLoading")) this.requestPages("layout");
     if (changed.has("messages") || changed.has("messageEnd") || changed.has("hasNewer")) this.newerRequested = false;
     this.observeDock();
     this.observeChatSize();
@@ -1746,7 +1748,7 @@ export class ChatView extends LitElement {
   }
 
   private isLiveTailGroup(groups: ChatGroup[], index: number): boolean {
-    return index === groups.length - 1 && this.isSessionLive();
+    return !this.hasNewer && index === groups.length - 1 && this.isSessionLive();
   }
 
   private isSessionLive(): boolean {
@@ -2711,7 +2713,7 @@ export class ChatView extends LitElement {
   private onScroll() {
     if (this.quoteChip !== undefined) { this.quoteChip = undefined; this.requestUpdate(); }
     this.updatePinnedToBottomFromScroll();
-    this.requestPages(true);
+    this.requestPages("scroll");
     if (!this.suppressScrollSave) this.scheduleScrollPositionSave();
   }
 
@@ -2736,7 +2738,7 @@ export class ChatView extends LitElement {
     if (direction === undefined) return;
     this.lastScrollDirection = direction;
     this.lastMoveDirection = direction;
-    this.requestPages(true);
+    this.requestPages("scroll");
   }
 
   private onTouchStart(event: TouchEvent) {
@@ -2897,13 +2899,14 @@ export class ChatView extends LitElement {
   }
 
   /** Both ends answer the same event; the frame coalesces a burst of scrolls into one. */
-  private requestPages(nextFrame: boolean): void {
+  private requestPages(trigger: "scroll" | "layout" | "retry"): void {
     const ask = (): void => {
       const chat = this.chat ?? undefined;
       if (chat === undefined) return;
-      this.runViewport({ kind: "scrolled", direction: this.lastScrollDirection, lastMove: this.lastMoveDirection, metrics: scrollMetrics(chat) });
+      const direction = trigger === "retry" && this.viewportState.kind === "holding" ? this.lastMoveDirection : this.lastScrollDirection;
+      this.runViewport({ kind: "scrolled", direction, lastMove: this.lastMoveDirection, metrics: scrollMetrics(chat) });
     };
-    if (!nextFrame) {
+    if (trigger !== "scroll") {
       ask();
       return;
     }
@@ -2930,7 +2933,7 @@ export class ChatView extends LitElement {
       this.pageRetry = releaseHold(this.pageRetry);
       this.continuePendingScrollRestore();
       if (owes === "newest") this.runViewport({ kind: "jumpNewest" });
-      this.requestPages(false);
+      this.requestPages(owes === "reevaluate" ? "retry" : "layout");
     }, held.waitMs);
   }
 
@@ -2971,7 +2974,8 @@ export class ChatView extends LitElement {
   /** The awaited page landed: the policy reads where the reader is now, with the page under them. */
   private pageArrived(want: PageWant): void {
     const chat = this.chat ?? undefined;
-    this.runViewport({ kind: "pageArrived", want, metrics: chat === undefined || chat.clientHeight === 0 ? undefined : scrollMetrics(chat) });
+    if (want === "older" && this.lastScrollDirection === "up") this.lastScrollDirection = "none";
+    this.runViewport({ kind: "pageArrived", want, lastMove: this.lastMoveDirection, metrics: chat === undefined || chat.clientHeight === 0 ? undefined : scrollMetrics(chat) });
   }
 
   private openPages(): void {
@@ -3164,6 +3168,7 @@ export class ChatView extends LitElement {
         hasNewer: this.hasNewer,
         loading: this.loadingMore || this.loadMoreRequested || this.newerRequested,
         held: isHeld(this.pageRetry),
+        extended: this.messageEnd - this.messageStart > TRANSCRIPT_SPAN_CAP,
       },
       measured: chat !== undefined && chat.clientHeight > 0,
       fillsViewport: chat !== undefined && !doesNotFillViewport(chat),
@@ -3201,6 +3206,15 @@ export class ChatView extends LitElement {
     const action = this.dispatchViewport(event);
     if (this.viewportExecutors[action]()) return;
     this.dispatchViewport({ kind: "pageFailed" });
+  }
+
+  /** Read on page arrival, not request: the reader can reverse direction while the page travels. */
+  readingFence(key: string, side: TrimSide): ReadingFence | undefined {
+    const chat = this.chat;
+    if (!chat || key !== this.scrollScopeKey || this.messageEnd <= this.messageStart || isRestoring(this.viewportState)) return undefined;
+    if (side === "top" && this.pinnedToBottom) return undefined;
+    const entryId = bufferedEntry(chat, side, index => this.groupedMessagesInput?.[index - this.groupedMessagesStart]?.meta?.entryId);
+    return { entryId, edge: side === "top" ? this.messageStart : this.messageEnd - 1 };
   }
 
   private get scrollScopeKey(): string {

@@ -6,16 +6,21 @@ const DEFAULT_TOP_THRESHOLD = 600;
  * page (213-322 KB) still left the reader waiting at the top about 1.3 s (r158). Three screens
  * start the read while there is still that much to read; the viewport policy asks for the next
  * page as soon as one lands within this distance, so the reader stays one page ahead. Six screens
- * on a phone-local read still felt like a stall between pages (owner, 2026-11-23), and the window
- * cap (1000 rows) leaves room for this end plus the newer one many times over.
+ * on a phone-local read still felt like a stall between pages (owner, 2026-11-23).
  */
 const EARLIER_PREFETCH_SCREENS = 6;
 /** The newer end's distance stays a screen and a half: it was not measured short. */
 const NEWER_PREFETCH_SCREENS = 1.5;
 const VIEWPORT_FILL_TOLERANCE = 1;
 
+/** A page at one end must not evict the other end's prefetch buffer. */
+export function historyBuffer(side: "top" | "bottom", height: number): number {
+  const screens = side === "top" ? EARLIER_PREFETCH_SCREENS : NEWER_PREFETCH_SCREENS;
+  return Math.max(DEFAULT_TOP_THRESHOLD, height * screens);
+}
+
 export function isNearTop(state: { scrollTop: number; clientHeight: number }): boolean {
-  return state.scrollTop < Math.max(DEFAULT_TOP_THRESHOLD, state.clientHeight * EARLIER_PREFETCH_SCREENS);
+  return state.scrollTop < historyBuffer("top", state.clientHeight);
 }
 
 export interface ChatNewerLoadState {
@@ -35,7 +40,7 @@ export interface ChatNewerLoadState {
 export function shouldRequestNewerMessages(state: ChatNewerLoadState): boolean {
   if (!state.hasNewer || state.loadingNewer || !state.canRequest || state.clientHeight <= 0) return false;
   const distanceToBottom = state.scrollHeight - state.scrollTop - state.clientHeight;
-  return distanceToBottom < Math.max(DEFAULT_TOP_THRESHOLD, state.clientHeight * NEWER_PREFETCH_SCREENS);
+  return distanceToBottom < historyBuffer("bottom", state.clientHeight);
 }
 
 export function doesNotFillViewport(state: { scrollHeight: number; clientHeight: number }): boolean {

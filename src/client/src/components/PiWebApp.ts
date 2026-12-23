@@ -1802,6 +1802,7 @@ export class PiWebApp extends LitElement {
       visible: () => document.visibilityState === "visible",
       updateUrl: (options) => { this.updateUrl(options); },
       urlSessionId: () => readRoute().sessionId,
+      readFence: (key, side) => this.chatView?.readingFence(key, side),
       replacePromptEditorText: async ({ machineId, sessionId, text, mode }) => {
         await this.updateComplete;
         if (selectedMachineId(this.state) !== machineId || this.state.selectedSession?.id !== sessionId) return;
