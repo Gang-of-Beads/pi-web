@@ -1,7 +1,9 @@
 import type { PromptAttachment, QueuedSessionMessage } from "../../../shared/apiTypes";
 import { pageCommandOf } from "../../../shared/builtinSlashCommands";
-import type { ConversationDraft, ConversationSnapshot, ConversationVisit, ConversationWords, Conversation } from "../../../core.js";
+import type { Conversation, ConversationDraft, ConversationMessage, ConversationSendResult, ConversationSnapshot, ConversationVisit, ConversationWords } from "../../../core.js";
 import type { ChatLine } from "../components/shared";
+import { restoreHeldComposerAttachments } from "../composerAttachmentHold";
+import { frozenAttachments, submissionFiles, takeDraftAttachments } from "./attachments";
 import { renamedSessionId } from "../composerScope";
 import { withDictatedText } from "../composerWrites";
 import { noticePatch } from "../errorNotice";
@@ -51,9 +53,8 @@ interface ReturnedWords {
  * frontend: bound to the visit, written to this browser's outbox first, never redirected to the
  * conversation that came on screen later.
  *
- * Words that come back to the writer are the frontend's to place while it listens. With nobody
- * listening, or when they carry attachments this contract cannot hand over, they go where the
- * default frontend keeps them for a session that is not on screen: its saved draft.
+ * A listener owns placing the returned words and files. Without one they belong to their
+ * session's saved draft and attachment hold, never to a later visit's current selection.
  *
  * That saved draft is the visit's `draft`: the one pages and plugins write through a page's
  * composer. A frontend that follows the draft of the conversation on screen hears of every write
@@ -118,12 +119,19 @@ export class ClientConversations {
   returned(returnScope: Scope, words: ReturnedWords): void {
     const scope = { machineId: returnScope.machineId, sessionId: renamedSessionId(returnScope.machineId, returnScope.sessionId) };
     const note = words.notice ?? attachmentShortfallNote(words.shortfall);
-    if (this.wordListeners.size > 0 && words.attachments.length === 0) {
-      notifyAll(this.wordListeners, Object.freeze({ ...scope, reason: "returned" as const, text: words.text }), "conversation words");
+    if (this.wordListeners.size > 0) {
+      const result: ConversationWords = Object.freeze({
+        ...scope, reason: "returned", text: words.text,
+        ...(words.attachments.length > 0 ? { attachments: frozenAttachments(words.attachments) } : {}),
+        ...(words.shortfall === undefined ? {} : { shortfall: Object.freeze({ ...words.shortfall }) }),
+      });
+      notifyAll(this.wordListeners, result, "conversation words");
       if (note !== undefined) this.client.setState(noticePatch(noticeForReader(note)));
       return;
     }
-    const stored = returnWordsToSavedDraft(machineSessionKey(scope.machineId, scope.sessionId), words);
+    const key = machineSessionKey(scope.machineId, scope.sessionId);
+    if (words.attachments.length > 0) void restoreHeldComposerAttachments(key).catch(() => undefined);
+    const stored = returnWordsToSavedDraft(key, words);
     const said = returnedWordsNotice(stored, note);
     if (said !== undefined) this.client.setState(noticePatch(noticeForReader(said)));
   }
@@ -163,6 +171,7 @@ export class ClientConversations {
         const key = this.draftKey(handle);
         return key === undefined ? "" : loadDraft(key);
       },
+      takeAttachments: () => takeDraftAttachments(() => this.draftKey(handle)),
       write: (text: string) => {
         const key = this.draftKey(handle);
         if (key === undefined) return "left" as const;
@@ -190,10 +199,17 @@ export class ClientConversations {
     const snapshot = (): ConversationSnapshot | undefined => handle.snapshot();
     const visit: ConversationVisit = Object.freeze({
       snapshot,
-      send: async (message: { readonly text: string; readonly behavior?: Joining }) => {
-        const command = this.client.conversations.current() === handle ? pageCommandOf(message.text) : undefined;
-        if (command !== undefined) return { kind: "pageCommand" as const, command: command.name, argument: command.argument };
-        return handle.delivery.send({ text: message.text, ...joining(handle.snapshot()?.status, message.behavior) });
+      send: async (message: ConversationMessage): Promise<ConversationSendResult> => {
+        if (this.client.conversations.current() !== handle) return { kind: "left" };
+        let files: ReturnType<typeof submissionFiles>;
+        try {
+          files = submissionFiles(message.files);
+        } catch (error) {
+          return { kind: "invalidFiles", reason: error instanceof Error ? error.message : "Invalid attachments." };
+        }
+        const command = files === undefined ? pageCommandOf(message.text) : undefined;
+        if (command !== undefined) return { kind: "pageCommand", command: command.name, argument: command.argument };
+        return handle.delivery.send({ text: message.text, files, ...joining(handle.snapshot()?.status, message.behavior) });
       },
       takeBack: (clientMessageId: string) => handle.delivery.takeBack(clientMessageId),
       stop: () => handle.delivery.stop(),

@@ -2,9 +2,9 @@ import type { ComposerSendResult, PluginPanelComposer, PluginPanelDraftWrite, Pl
 import { holdComposerAttachments, restoreHeldComposerAttachments, takeHeldComposerAttachments } from "./composerAttachmentHold";
 import { currentComposerScope, sameComposerScope, type ComposerScope } from "./composerScope";
 import { joinTakenBack } from "./composerTakeBack";
-import { composerSendsSettled, operationKindOf, pageMaySend, promptAttachmentOf, withDictatedText, writeOutgoingOperation } from "./composerWrites";
+import { composerSendsSettled, pageMaySend, promptAttachmentOf, withDictatedText } from "./composerWrites";
 import { machineSessionKey } from "./machineKeys";
-import type { OperationScope, PendingPrompt } from "./pendingOutbox";
+import type { ConversationDelivery } from "./runtime/conversationDelivery";
 import { effectivePromptAttachmentDelivery, type CapturedAttachment } from "./promptAttachmentCapture";
 import { clearDraft, loadDraft, saveDraft } from "./promptDraftStorage";
 import { rememberPromptHistory } from "./promptHistory";
@@ -31,15 +31,14 @@ export interface PanelComposerHost {
   sessionCwd(): string | undefined;
   /** Whether a turn runs or a compaction holds the session on screen, as its composer reads them. */
   sessionActivity(): { readonly isStreaming?: boolean | undefined; readonly isCompacting?: boolean | undefined } | undefined;
-  /** A message was written to the outbox: show its Sending row, as the composer's writes do. */
-  onOutgoingWritten(record: PendingPrompt): void;
+  readonly send: ConversationDelivery["send"];
 }
 
 /**
  * The draft and Send of the session on screen for a workspace page (`WorkspacePanelContext.composer`).
  * While the composer is drawn on that session, every member goes through it exactly as a composer
  * control's would; while it is not (a phone, where the page replaces the chat), the session's stored
- * draft and held attachments are used through the same editor-free writes (composerWrites.ts).
+ * draft and held attachments go through the same visit as a mounted composer's send.
  */
 export function createPanelComposer(host: PanelComposerHost): PluginPanelComposer {
   const bound: ComposerScope = host.bound;
@@ -90,11 +89,10 @@ export function sendBehavior(activity: ReturnType<PanelComposerHost["sessionActi
   return activity?.isCompacting === true ? "followUp" : undefined;
 }
 
-function operationScopeOf(host: PanelComposerHost): OperationScope | undefined {
-  const { machineId, sessionId } = currentComposerScope(host.bound);
+function canWrite(host: PanelComposerHost): boolean {
+  const { sessionId } = currentComposerScope(host.bound);
   const cwd = host.sessionCwd();
-  if (sessionId === undefined || sessionId === "" || cwd === undefined || cwd === "") return undefined;
-  return { machineId, sessionId, cwd };
+  return sessionId !== undefined && sessionId !== "" && cwd !== undefined && cwd !== "";
 }
 
 /** Words the page gives, sent as a message of their own; the draft is left alone. */
@@ -103,12 +101,9 @@ async function sendWords(host: PanelComposerHost, text: string): Promise<PluginP
   if (words === "") return "empty";
   const refused = commandRefusal(words);
   if (refused !== undefined) return refused;
-  const scope = operationScopeOf(host);
-  if (scope === undefined) return "not-stored";
-  const written = await writeOutgoingOperation(boundKey(host.bound), { kind: "message", scope, text: words, behavior: sendBehavior(host.sessionActivity()), files: undefined, via: host.via }).catch(() => undefined);
-  if (written === undefined) return "not-stored";
-  host.onOutgoingWritten(written);
-  return "sent";
+  if (!canWrite(host)) return "not-stored";
+  const receipt = await host.send({ messageOnly: true, text: words, behavior: sendBehavior(host.sessionActivity()), via: host.via }).catch(() => undefined);
+  return receipt?.kind === "written" ? "sent" : "not-stored";
 }
 
 /**
@@ -125,44 +120,42 @@ async function sendWords(host: PanelComposerHost, text: string): Promise<PluginP
  * reader sees them.
  */
 async function sendStoredDraft(host: PanelComposerHost, onScreen: () => boolean, shownComposer: () => MountedComposer | undefined): Promise<PluginPanelSendResult> {
-  const key = boundKey(host.bound);
-  const stored = await restoreHeldComposerAttachments(key);
-  await composerSendsSettled(key);
+  const initialKey = boundKey(host.bound);
+  const stored = await restoreHeldComposerAttachments(initialKey);
+  await composerSendsSettled(initialKey);
   if (!onScreen()) return "left";
   const composer = shownComposer();
   if (composer !== undefined) return composer.sendBoundDraft(host.bound, host.via, commandRefusal);
   if (stored === undefined) return "not-stored";
+  const key = boundKey(host.bound);
   const draft = loadDraft(key);
   const text = draft.trim();
   const files = takeHeldComposerAttachments(key);
-  const settle = (unsent: readonly CapturedAttachment[]): void => { holdComposerAttachments(key, [...unsent, ...takeHeldComposerAttachments(key)]); };
+  const settle = (target: string, unsent: readonly CapturedAttachment[]): void => { holdComposerAttachments(target, [...unsent, ...takeHeldComposerAttachments(target)]); };
   if (text === "" && files.length === 0) return "empty";
   const refused = commandRefusal(text);
-  const scope = operationScopeOf(host);
-  if (refused !== undefined || scope === undefined) {
-    settle(files);
+  if (refused !== undefined || !canWrite(host)) {
+    settle(key, files);
     return refused ?? "not-stored";
   }
   const attachments = files.map((file) => promptAttachmentOf(file));
   clearDraft(key);
-  const written = await writeOutgoingOperation(key, {
-    kind: operationKindOf(text, files.length > 0),
-    scope,
+  const receipt = await host.send({
     text,
     behavior: sendBehavior(host.sessionActivity()),
     files: files.length === 0 ? undefined : { attachments, delivery: effectivePromptAttachmentDelivery("inline", files) },
     via: host.via,
   }).catch(() => undefined);
-  if (written === undefined) {
+  const settledKey = boundKey(host.bound);
+  if (receipt?.kind !== "written") {
     if (shownComposer()?.giveBackUnsent(host.bound, { draft, attachments: files }) !== true) {
-      saveDraft(key, joinTakenBack(loadDraft(key), draft));
-      settle(files);
+      saveDraft(settledKey, joinTakenBack(loadDraft(settledKey), draft));
+      settle(settledKey, files);
     }
     return "not-stored";
   }
-  settle([]);
-  rememberPromptHistory(key, text, files);
-  host.onOutgoingWritten(written);
+  settle(settledKey, []);
+  rememberPromptHistory(settledKey, text, files);
   return "sent";
 }
 

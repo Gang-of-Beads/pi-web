@@ -73,7 +73,7 @@ export class PluginSessions {
       mountedComposer: () => this.ports.mountedComposer?.(),
       sessionCwd: () => composerCwd(this.client.state),
       sessionActivity: () => this.client.state.status,
-      onOutgoingWritten: (record) => { this.client.sessions.showOutgoing(record); },
+      send: visit.delivery.send,
     });
   }
 

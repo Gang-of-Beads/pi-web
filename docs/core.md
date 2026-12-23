@@ -51,4 +51,32 @@ To start a session, use `client.place.read()` and its change subscription. Selec
 
 Call `stopWatching()` when the list leaves your view and `client.dispose()` when your application leaves the page. Create only one active client per page. Do not start it inside the official application: that page already owns a client. A new mount needs a new client. Stop using the previous client after disposal: existing visits are inert, opening a session returns `superseded`, starting a conversation throws, and a refresh can reject with `AbortError`. Disposal itself is safe to repeat. The session daemon keeps running.
 
-This initial entry supports text, not attachments. It does not supply settings, a model picker, terminal panes, custom dialog renderers or the default application's plugin host. The public types shipped with the entry describe the available operations; fields not declared there are not a contract.
+## Attachments
+
+The application chooses the files and the delivery mode. Core takes base64 without a data URL prefix. To send an image directly to the model:
+
+```ts
+async function sendImage(png: string) {
+  const visit = client.conversation.current();
+  if (!visit) return;
+  return visit.send({
+    text: "Describe this picture",
+    files: { delivery: "inline", attachments: [
+      { kind: "image", name: "example.png", mimeType: "image/png", data: png },
+    ] },
+  });
+}
+```
+
+A batch holds 1 to 16 files. Set `text: ""` to send files alone. With attachments, Core sends a message instead of handling a page command. This does not change what a plugin can send: a panel still cannot submit a command as a draft.
+
+- `inline` accepts PNG, JPEG, GIF and WebP images up to 4.5 MiB each **after decoding**. Deferred images in history have a MIME type but no inline `data`.
+- `folder` authorizes PI WEB to save the batch in the selected workspace and include paths in the message. Use `kind: "file"` for ordinary files. If that workspace or session is no longer on screen, or the workspace does not contain the session, the machine saves under the target session's working directory instead.
+
+Missing delivery, an empty batch or an unsupported inline attachment returns `invalidFiles` before any write. Core never switches to folder delivery automatically. Taking back a message does not cancel an upload in progress or delete files already saved. Retrying an interrupted upload can leave extra files.
+
+Returned messages may include `attachments` and a `shortfall` in `onDidReceiveWords`. Without a listener, call `await visit.draft.takeAttachments()` to take the files held for that session. `taken` transfers them to your application and leaves the draft text alone; keep the files until the message is written. Only one caller gets a held batch: another take returns an empty list if nothing has arrived since. `unreadable` is not an empty batch. `left` means that visit ended. Draft files are kept in the browser on a best-effort basis, not synchronized between devices.
+
+## Scope
+
+Core does not supply settings, a model picker, terminal panes, custom dialog renderers or the default application's plugin host. The public types shipped with the entry describe the available operations; fields not declared there are not a contract.

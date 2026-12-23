@@ -1,4 +1,5 @@
 /** Browser-only client for an application that owns its page, routes and interaction. */
+import type { PromptAttachment } from "./shared/apiTypes.js";
 import type { FleetMachinesSnapshot, FleetOpenResult, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 export type { FleetCoverage, FleetMachine, FleetMachinesSnapshot, FleetOpenResult, FleetReachability, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 
@@ -113,7 +114,9 @@ export type ConversationPart =
     /** The lines the extension's own pi renderer draws, when the machine has them. */
     readonly drawn?: readonly string[];
   }
-  | { readonly type: "image" | "skillInvocation" | "skillRead" | "toolCall" | "toolResult" | "extensionNotice" | "empty" };
+  /** Base64 when loaded inline. Deferred history images have no data in this version. */
+  | { readonly type: "image"; readonly mimeType: string; readonly data?: string }
+  | { readonly type: "skillInvocation" | "skillRead" | "toolCall" | "toolResult" | "extensionNotice" | "empty" };
 
 /** One row of a conversation. It may carry members this contract does not name, which may change: do not read them. */
 export interface ConversationRow {
@@ -187,6 +190,19 @@ export interface ConversationSnapshot {
   readonly pendingDialogs: readonly ConversationDialog[];
 }
 
+/** Base64 without a data URL prefix. An image needs a supported image MIME type. */
+export type ConversationAttachment = Readonly<PromptAttachment>;
+
+export interface ConversationMessage {
+  readonly text: string;
+  readonly behavior?: "steer" | "followUp";
+  /** Only an explicit folder delivery authorizes writing files to the target workspace. */
+  readonly files?: {
+    readonly delivery: "inline" | "folder";
+    readonly attachments: readonly ConversationAttachment[];
+  };
+}
+
 /**
  * `written`: this browser stored the message, and delivery follows by itself, across a reload too.
  * `left`: the visit had ended. `notStored`: this browser could not store it, so nothing will be
@@ -199,6 +215,7 @@ export interface ConversationSnapshot {
 export type ConversationSendResult =
   | { readonly kind: "written"; readonly clientMessageId: string }
   | { readonly kind: "empty" | "left" | "notStored" }
+  | { readonly kind: "invalidFiles"; readonly reason: string }
   | { readonly kind: "pageCommand"; readonly command: string; readonly argument: string };
 
 /**
@@ -222,11 +239,12 @@ export interface ConversationVisit {
   /**
    * Write a message as the reader. While a turn runs, `steer` (the default) reaches the agent
    * between its steps and `followUp` waits for the turn to end. With no turn running `behavior`
-   * says nothing: the message starts a turn, or waits for a compaction that is running. A line
+   * says nothing: the message starts a turn, or waits for a compaction that is running. Files
+   * make this a message, not a page command. Without files, a line
    * that starts with `/` or `!` is a command, as in PI WEB's own composer; one of the commands a
    * page answers itself is not sent and answers `pageCommand`.
    */
-  send(message: { readonly text: string; readonly behavior?: "steer" | "followUp" }): Promise<ConversationSendResult>;
+  send(message: ConversationMessage): Promise<ConversationSendResult>;
   /** Take back a message this browser wrote that the agent has not taken yet (`meta.delivery`). */
   takeBack(clientMessageId: string): Promise<ConversationTakeBackResult>;
   /** Stop the running turn. Messages still queued come back through `onDidReceiveWords`. */
@@ -253,6 +271,11 @@ export interface ConversationDraft {
   read(): string;
   /** Replace the draft. `left`: the visit is over and nothing was written. `notStored`: this browser could not keep it. */
   write(text: string): ConversationDraftWrite;
+  /** Claim held files once for the application. Does not send them or clear the text. */
+  takeAttachments(): Promise<
+    | { readonly kind: "taken"; readonly attachments: readonly ConversationAttachment[] }
+    | { readonly kind: "unreadable" | "left" }
+  >;
   /** Called after another hand than this `write` changed the draft: a page or a plugin wrote it, it was sent, words came back. It may also be called with the draft unchanged: read it again. Returns the unsubscribe. */
   onDidChange(listener: () => void): () => void;
 }
@@ -272,6 +295,9 @@ export interface ConversationWords {
   readonly sessionId: string;
   readonly reason: "returned" | "insert" | "replace";
   readonly text: string;
+  /** Files returned with a message, when the browser still has them. */
+  readonly attachments?: readonly ConversationAttachment[];
+  readonly shortfall?: { readonly missing: number; readonly unreadable?: number; readonly unknown: boolean };
 }
 
 /** The conversation open at the place the page is at. */
@@ -285,9 +311,9 @@ export interface Conversation {
   /** Leave the conversation on screen without opening another. */
   close(): void;
   /**
-   * A listener owns placing returned text in the correct session. Without one, returned text
-   * goes to that session's saved draft. Text offered by a pi extension goes to the current
-   * draft when it is followed, and is otherwise ignored. This entry point handles text only.
+   * A listener owns placing returned text and attachments in the correct session. Without one,
+   * they go to that session's draft. Text offered by a pi extension goes to the current draft
+   * when it is followed, and is otherwise ignored.
    */
   onDidReceiveWords(listener: (words: ConversationWords) => void): () => void;
 }

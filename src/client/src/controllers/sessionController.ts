@@ -1523,7 +1523,7 @@ export class SessionController {
   /** A message whose files go to the workspace travels with their paths, saved once before its first batch. */
   private async prepareOperation(record: PendingPrompt): Promise<PendingPrompt> {
     if (!savesFilesFirst(record)) return record;
-    const saved = await this.saveAttachmentsInWorkspace({ id: record.scope.sessionId, cwd: record.scope.cwd }, record.attachments ?? [], record.scope.machineId);
+    const saved = await this.saveAttachmentsInWorkspace({ id: record.scope.sessionId, cwd: record.scope.cwd }, record.attachments ?? [], record.scope.machineId, record.scope.uploadWorkspace);
     const references = saved.map((path) => fileCompletionInsertText(path, false)).join(" ");
     const prepared: PendingPrompt = { ...record, text: record.text === "" ? references : `${record.text}\n\n${references}` };
     Reflect.deleteProperty(prepared, "attachments");
@@ -1536,13 +1536,16 @@ export class SessionController {
    * Write a message's files into the workspace and answer their paths. The bytes go up as raw
    * bodies one file at a time, over the route the Files panel already streams with progress: an
    * attachment carried inline rides a JSON body at 4/3 of its size against one request ceiling,
-   * so a 60 MB APK is 80 MB of JSON and is refused. A page that shows no workspace falls back to
-   * the daemon's own save, which takes the same base64 the composer holds.
+   * so a 60 MB APK is 80 MB of JSON and is refused. When the page no longer describes the
+   * operation's session, use the daemon's session-bound save, never the new workspace.
    */
-  private async saveAttachmentsInWorkspace(session: SessionRef, attachments: readonly PromptAttachment[], machineId: string): Promise<string[]> {
-    const workspace = this.getState().selectedWorkspace;
-    if (workspace === undefined || workspace.cwdMissing === true) {
-      if (inlineAttachmentBytes(attachments) > INLINE_REQUEST_BUDGET_BYTES) {
+  private async saveAttachmentsInWorkspace(session: SessionRef, attachments: readonly PromptAttachment[], machineId: string, target?: OperationScope["uploadWorkspace"]): Promise<string[]> {
+    const state = this.getState();
+    const workspace = state.selectedWorkspace;
+    const onScreen = selectedMachineId(state) === machineId && state.selectedSession?.id === session.id;
+    const sameWorkspace = target === undefined || (target !== null && target.projectId === workspace?.projectId && target.id === workspace.id);
+    if (!onScreen || !sameWorkspace || workspace === undefined || workspace.cwdMissing === true || sessionLocationVerdict(session.cwd, workspace.path) !== "described") {
+      if (onScreen && inlineAttachmentBytes(attachments) > INLINE_REQUEST_BUDGET_BYTES) {
         this.setState(noticePatch(noticeForReader("These attachments are sent inside the request, and this machine refuses a body over about 48 MB. Add them to a workspace, or send them in smaller batches.")));
       }
       const saved = await this.api.saveAttachments(session, [...attachments], machineId);

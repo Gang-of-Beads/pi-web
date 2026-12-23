@@ -19,6 +19,7 @@ export type RestoreWords = (scope: Destination, words: ReturnedWords) => void;
 
 interface ConversationSource {
   scope: OperationScope;
+  uploadWorkspace?: OperationScope["uploadWorkspace"];
   messages: readonly ChatLine[];
 }
 
@@ -101,10 +102,21 @@ export async function recoverQueue(scope: Destination, messages: readonly Queued
 
 /** Bind writes once per visit. A read of the binding is admission; a later selection does not redirect admitted work. */
 export function conversationDelivery(current: () => ConversationSource | undefined, actions: DeliveryActions, restore: RestoreWords) {
+  /** Capture the visit before waiting. A text write must not overtake an earlier attachment save. */
+  let writing: Promise<Receipt> | undefined;
   const send = async (input: Submission): Promise<Receipt> => {
     const target = current();
     if (target === undefined) return { kind: "left" };
-    return submit(target.scope, input, (record) => { actions.showOutgoing(record); });
+    const scope = input.files?.delivery === "folder" ? { ...target.scope, uploadWorkspace: target.uploadWorkspace ?? null } : target.scope;
+    const write = () => submit(scope, input, (record) => { actions.showOutgoing(record); });
+    if (writing === undefined && input.files === undefined) return write();
+    const admitted = writing === undefined ? write() : writing.then(write, write);
+    writing = admitted;
+    try {
+      return await admitted;
+    } finally {
+      if (writing === admitted) writing = undefined;
+    }
   };
 
   const takeBack = async (clientMessageId: string, copy?: RecallCopy): Promise<Recall> => {

@@ -181,7 +181,10 @@ export class ConversationSelection {
         const session = state.selectedSession;
         const cwd = composerCwd(state);
         if (session === undefined || session.archived === true || cwd === undefined || session.id === "") return undefined;
-        return { scope: { machineId: selectedMachineId(state), sessionId: session.id, cwd }, messages: state.messages };
+        const workspace = state.selectedWorkspace;
+        const uploadWorkspace = workspace !== undefined && workspace.cwdMissing !== true && sessionLocationVerdict(cwd, workspace.path) === "described"
+          ? { projectId: workspace.projectId, id: workspace.id } : null;
+        return { scope: { machineId: selectedMachineId(state), sessionId: session.id, cwd }, messages: state.messages, uploadWorkspace };
       }, this.actions, this.restore),
       snapshot: () => {
         if (this.current() !== handle || this.visit === undefined) return undefined;

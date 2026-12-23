@@ -1476,9 +1476,12 @@ export class PromptEditor extends LitElement {
   }
 
   /** The session this composer writes for, with the folder its operations run in; undefined until both are known. */
-  private scope(): OperationScope | undefined {
+  private scope(delivery: PromptAttachmentDelivery | undefined): OperationScope | undefined {
     if (this.sessionId === undefined || this.sessionId === "" || this.cwd === undefined || this.cwd === "") return undefined;
-    return { machineId: this.machineId, sessionId: this.sessionId, cwd: this.cwd };
+    const scope = { machineId: this.machineId, sessionId: this.sessionId, cwd: this.cwd };
+    if (delivery !== "folder" || this.delivery !== undefined) return scope;
+    const uploadWorkspace = this.projectId === undefined || this.workspaceId === undefined ? null : { projectId: this.projectId, id: this.workspaceId };
+    return { ...scope, uploadWorkspace };
   }
 
   /**
@@ -1523,13 +1526,13 @@ export class PromptEditor extends LitElement {
   }
 
   private async writeDraft(originalDraft: string, text: string, pending: PendingAttachment[], behavior: "steer" | "followUp" | undefined, via: string | undefined): Promise<DraftSendOutcome> {
-    const scope = this.scope();
+    const files = pending.length > 0 ? { attachments: this.currentAttachments(), delivery: this.effectiveAttachmentDelivery() } : undefined;
+    const scope = this.scope(files?.delivery);
     if (scope === undefined) {
       this.noticeWriteRefused();
       return "notStored";
     }
     const key = this.outboxKey();
-    const files = pending.length > 0 ? { attachments: this.currentAttachments(), delivery: this.effectiveAttachmentDelivery() } : undefined;
     const input = { text, behavior, files, via };
     try {
       const receipt = this.delivery === undefined

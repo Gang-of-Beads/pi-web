@@ -37,6 +37,8 @@ export interface OperationScope {
   machineId: string;
   sessionId: string;
   cwd: string;
+  /** Where the file send started. Null means no workspace; absent on earlier records. */
+  uploadWorkspace?: { readonly projectId: string; readonly id: string } | null;
 }
 
 export interface PendingPrompt {
@@ -73,7 +75,10 @@ export interface PendingPrompt {
 const KINDS: ReadonlySet<string> = new Set<OperationKind>(["message", "takeBack", "command", "shell"]);
 
 function isScope(value: unknown): value is OperationScope {
-  return typeof value === "object" && value !== null && typeof Reflect.get(value, "machineId") === "string" && typeof Reflect.get(value, "sessionId") === "string" && typeof Reflect.get(value, "cwd") === "string";
+  if (typeof value !== "object" || value === null) return false;
+  const target: unknown = Reflect.get(value, "uploadWorkspace");
+  if (target != null && (typeof target !== "object" || typeof Reflect.get(target, "projectId") !== "string" || typeof Reflect.get(target, "id") !== "string")) return false;
+  return typeof Reflect.get(value, "machineId") === "string" && typeof Reflect.get(value, "sessionId") === "string" && typeof Reflect.get(value, "cwd") === "string";
 }
 
 function isPendingPrompt(value: unknown): value is PendingPrompt {
