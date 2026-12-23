@@ -12,7 +12,6 @@ import type { PiWebFleetReport, PiWebFleetRunResponse } from "../../../shared/ap
 import type { FleetStatusRead } from "../fleetMachineOffer";
 import type { QualifiedContributionId, QualifiedThemeContribution } from "../plugins/types";
 import type { ProviderChoice } from "../plugins/providerChoices";
-import type { FrontendChoiceView } from "../frontends/frontendChoice";
 import { isPluginSettingsSection, type SettingsReveal, type SettingsSection } from "../settingsRoute";
 import { searchSettings, type SettingsEntry } from "../settingsSearch";
 import type { PluginRuntimeContext, QualifiedSettingsSectionContribution } from "../plugins/types";
@@ -90,8 +89,6 @@ export class SettingsDialog extends LitElement {
   @property({ attribute: false }) onNavigate?: (section: SettingsSection) => void;
   @property({ attribute: false }) providerChoices?: (machineId: string) => ProviderChoice[];
   @property({ attribute: false }) onProviderChange?: () => void;
-  /** Which frontend draws the page; this browser's choice among this server's plugins, so only the local target shows it. Read when the section is drawn. */
-  @property({ attribute: false }) frontendChoice?: () => FrontendChoiceView;
   @property({ attribute: false }) pluginSections: readonly QualifiedSettingsSectionContribution[] = [];
   @property({ attribute: false }) pluginRuntimeContext?: PluginRuntimeContext;
   @property({ attribute: false }) onClose?: () => void;
@@ -423,7 +420,6 @@ export class SettingsDialog extends LitElement {
           .browserFailures=${this.pluginLoadFailures.get(this.settingsTarget().id)}
           .providerChoices=${this.providerChoices?.(this.settingsTarget().id) ?? []}
           .onProviderChange=${this.onProviderChange}
-          .frontendChoice=${this.settingsTarget().id === LOCAL_MACHINE_ID ? this.frontendChoice?.() : undefined}
         ></settings-plugins-panel>
       `;
     }

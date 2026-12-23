@@ -1,0 +1,306 @@
+/** Browser-only client for an application that owns its page, routes and interaction. */
+import type { FleetMachinesSnapshot, FleetOpenResult, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
+export type { FleetCoverage, FleetMachine, FleetMachinesSnapshot, FleetOpenResult, FleetReachability, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
+
+/**
+ * Start one client in this page. PI WEB is served at the document base on this origin.
+ * The client never mounts a view or changes the address. Dispose it before creating another.
+ */
+export declare function createPiWebClient(): PiWebClient;
+
+export interface PiWebClient {
+  /** Initial machine and project reads have settled, or the client has closed. Check loaded state and notices, not array length. */
+  readonly ready: Promise<void>;
+  readonly fleet: Fleet;
+  readonly place: Place;
+  readonly conversation: Conversation;
+  readonly notices: Notices;
+  /** Release browser resources and end visits. Does not stop work running on a machine. */
+  dispose(): void;
+}
+
+/** Read the current snapshot after subscribing. A session subscription keeps its machine's list live. */
+export interface Fleet {
+  machines(): FleetMachinesSnapshot;
+  onDidChangeMachines(listener: (snapshot: FleetMachinesSnapshot) => void): () => void;
+  sessions(machineId: string): FleetSessionsSnapshot;
+  onDidChangeSessions(machineId: string, listener: (snapshot: FleetSessionsSnapshot) => void): () => void;
+  refreshSessions(machineId: string): Promise<void>;
+  /** Resolve the target on that machine. A superseded open never redirects a newer visit. */
+  openSession(target: { readonly machineId: string; readonly sessionId: string }): Promise<FleetOpenResult>;
+}
+
+export interface Workspace {
+  readonly id: string;
+  readonly projectId: string;
+  readonly path: string;
+  readonly label: string;
+  readonly isMain: boolean;
+  readonly provider?: WorkspaceProviderMetadata;
+  readonly removal?: WorkspaceRemovalPresentation;
+  /** True when the workspace's folder is gone: sessions and terminals can
+   * never start inside it, so the row renders inert with its badge. */
+  readonly cwdMissing?: boolean;
+}
+
+export interface Project {
+  readonly id: string;
+  readonly name: string;
+  readonly path: string;
+}
+
+/**
+ * Where the page is. A listing that has not answered is `undefined`, never an empty list: nothing
+ * is known of it yet. Frozen, and replaced by a new object on every change.
+ */
+export interface PlaceSnapshot {
+  readonly machineId: string;
+  /** The machine's projects. */
+  readonly projects: readonly Project[] | undefined;
+  readonly projectId: string | undefined;
+  /** The chosen project's folders; `undefined` too while no project is chosen. */
+  readonly workspaces: readonly Workspace[] | undefined;
+  readonly workspaceId: string | undefined;
+}
+
+/**
+ * The one place the page is at, and the moves between places. Every machine and its sessions are
+ * read from the client's `fleet`; `fleet.openSession` moves the place to the session's machine,
+ * project and folder by itself. A move to where the place already is changes nothing and answers
+ * true. Any other move leaves the conversation that was open and opens none, and answers false
+ * when its target is not in the listing in hand or another move took over: nothing was decided by
+ * it.
+ */
+export interface Place {
+  read(): PlaceSnapshot;
+  onDidChange(listener: (place: PlaceSnapshot) => void): () => void;
+  /** Move to a machine of the machine list; its projects are read. */
+  openMachine(machineId: string): Promise<boolean>;
+  /** Move to a project of `projects`, and to the folder of it the reader used last. The project already open stays as it is, with its folder. */
+  openProject(projectId: string): Promise<boolean>;
+  /** Move to a folder of `workspaces`. */
+  openWorkspace(workspaceId: string): Promise<boolean>;
+}
+
+/**
+ * One part of a row. May gain members: for a `type` you do not know, draw the part's `text` when it
+ * has one, and nothing otherwise. The members named only by their `type` carry fields this contract
+ * does not describe yet, and any part may carry members it does not name, which may change: do not
+ * read them.
+ */
+export type ConversationPart =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "thinking"; readonly text: string }
+  | {
+    readonly type: "toolExecution";
+    readonly toolCallId?: string;
+    readonly toolName: string;
+    /** One line naming the call, as PI WEB's own frontend titles it. */
+    readonly summary: string;
+    readonly status: "pending" | "running" | "success" | "error";
+    readonly args?: unknown;
+    readonly resultText?: string;
+    readonly details?: unknown;
+  }
+  | {
+    /** An extension's custom message or entry. */
+    readonly type: "custom";
+    readonly tag: string;
+    readonly kind: "message" | "entry";
+    readonly payload: unknown;
+    /** A message's content, pi's default when nothing draws it. */
+    readonly text?: string;
+    /** The lines the extension's own pi renderer draws, when the machine has them. */
+    readonly drawn?: readonly string[];
+  }
+  | { readonly type: "image" | "skillInvocation" | "skillRead" | "toolCall" | "toolResult" | "extensionNotice" | "empty" };
+
+/** One row of a conversation. It may carry members this contract does not name, which may change: do not read them. */
+export interface ConversationRow {
+  readonly role: "user" | "assistant" | "tool" | "system" | "bash" | "skill";
+  readonly parts: readonly ConversationPart[];
+  readonly meta?: {
+    readonly timestamp?: string;
+    /**
+     * On a message this browser wrote, where it stands: `sending` and `takingBack` are this
+     * device's until the machine answers; `received`, `queued` and `delivered` are the machine's.
+     * `clientMessageId` names it to `takeBack`.
+     */
+    readonly delivery?: {
+      readonly clientMessageId: string;
+      readonly state: "sending" | "takingBack" | "received" | "queued" | "delivered";
+      readonly kind?: "steer" | "followUp";
+    };
+  };
+}
+
+/**
+ * A question one of the session's extensions waits on. An application that draws one itself answers `confirm` with true or
+ * false, `select` with one of `options`, and `input` and `editor` with a string. A `custom` one is
+ * a screen the extension draws or a card it declared. This client does not render it. May gain kinds: offer cancellation for any you cannot draw.
+ */
+export interface ConversationDialog {
+  readonly dialogId: string;
+  readonly kind: "confirm" | "select" | "input" | "editor" | "custom";
+  readonly title: string;
+  readonly message?: string;
+  readonly options?: readonly string[];
+  readonly placeholder?: string;
+  /** The text an `editor` question opens with. */
+  readonly prefill?: string;
+}
+
+/**
+ * A conversation as the page holds it now. Frozen, and replaced by a new object on every change;
+ * a row that did not change is the same object as before, so a frontend may key its drawing by it.
+ * Members this contract does not name may be present and may change: do not read them.
+ */
+export interface ConversationSnapshot {
+  readonly machineId: string;
+  readonly sessionId: string;
+  readonly cwd: string;
+  /** The project and folder that hold it, when the place's folder does. */
+  readonly projectId: string | undefined;
+  readonly workspaceId: string | undefined;
+  /** A new conversation the machine has not created yet: `sessionId` is this page's own until it has, and what the reader writes meanwhile waits and is sent then. */
+  readonly pending: boolean;
+  readonly archived: boolean;
+  /** The transcript is being read for the first time: `messages` says nothing yet. */
+  readonly opening: boolean;
+  /** Why the transcript could not be read, in the machine's words. `messages` says nothing then: an empty list is not an empty conversation. */
+  readonly transcriptFailed: string | undefined;
+  /** The rows in hand, oldest first. */
+  readonly messages: readonly ConversationRow[];
+  /**
+   * The window in hand, counted in the machine's entries and not in rows (several entries may draw
+   * as one row): entries `start` to `end` of `total`. Earlier ones exist while `start > 0`, newer
+   * ones while `end < total`.
+   */
+  readonly start: number;
+  readonly end: number;
+  readonly total: number;
+  /** The machine's word on the session; `undefined` until it has been read, which is not "idle". */
+  readonly status: { readonly isStreaming: boolean; readonly isCompacting: boolean } | undefined;
+  /** Why `status` could not be read, when it could not. */
+  readonly statusReadFailed: string | undefined;
+  /** The questions its extensions wait on. */
+  readonly pendingDialogs: readonly ConversationDialog[];
+}
+
+/**
+ * `written`: this browser stored the message, and delivery follows by itself, across a reload too.
+ * `left`: the visit had ended. `notStored`: this browser could not store it, so nothing will be
+ * sent. `pageCommand`: the words are one of pi's commands that a page answers, not the session
+ * (`/model`, `/scoped-models`, `/thinking`, `/login`, `/logout`, `/settings`, `/hotkeys`,
+ * `/resume`, `/copy`); nothing was written, and the machine would only have refused it. `command`
+ * is its name without the slash, `argument` what followed it. Answer it in the application. May
+ * gain members: treat a kind you do not know as not written.
+ */
+export type ConversationSendResult =
+  | { readonly kind: "written"; readonly clientMessageId: string }
+  | { readonly kind: "empty" | "left" | "notStored" }
+  | { readonly kind: "pageCommand"; readonly command: string; readonly argument: string };
+
+/**
+ * `withdrawnHere`: the machine had not confirmed the message; its words come back at once, and the
+ * machine is told to drop it. `sentToMachine`: the machine holds it and was asked; the row reads
+ * `takingBack` until it answers, and the words come back when it has. Either way the words arrive
+ * through `onDidReceiveWords`, and a message the agent took first stays in the transcript.
+ * `notWritten`: this browser could not store the request, so nothing was asked. `left`: the visit
+ * had ended.
+ */
+export type ConversationTakeBackResult = "withdrawnHere" | "sentToMachine" | "notWritten" | "left";
+
+/**
+ * One visit to a conversation: from the moment the application opened it until the reader left it. Coming
+ * back to the same conversation is another visit, with another object. After a visit ended its
+ * `snapshot()` is `undefined` and its calls do nothing, so work that outlasts the visit cannot act
+ * on the conversation that replaced it.
+ */
+export interface ConversationVisit {
+  snapshot(): ConversationSnapshot | undefined;
+  /**
+   * Write a message as the reader. While a turn runs, `steer` (the default) reaches the agent
+   * between its steps and `followUp` waits for the turn to end. With no turn running `behavior`
+   * says nothing: the message starts a turn, or waits for a compaction that is running. A line
+   * that starts with `/` or `!` is a command, as in PI WEB's own composer; one of the commands a
+   * page answers itself is not sent and answers `pageCommand`.
+   */
+  send(message: { readonly text: string; readonly behavior?: "steer" | "followUp" }): Promise<ConversationSendResult>;
+  /** Take back a message this browser wrote that the agent has not taken yet (`meta.delivery`). */
+  takeBack(clientMessageId: string): Promise<ConversationTakeBackResult>;
+  /** Stop the running turn. Messages still queued come back through `onDidReceiveWords`. */
+  stop(): Promise<void>;
+  /** Read the rows before `start`, the rows after `end`, or the newest rows. */
+  earlier(): Promise<void>;
+  newer(): Promise<void>;
+  newest(): Promise<void>;
+  /** Answer a question the frontend drew itself (ConversationDialog). The machine checks the answer against the question. */
+  answerDialog(dialogId: string, answer: boolean | string): Promise<void>;
+  /** Close a question unanswered, as the reader's Cancel does. */
+  cancelDialog(dialogId: string): Promise<void>;
+  /** The session's draft as this browser keeps it; see ConversationDraft. */
+  readonly draft: ConversationDraft;
+}
+
+/**
+ * The visit's text draft in this browser. Writing a message does not clear the draft:
+ * the application can clear it once `send` answers `written`. Returned words with no
+ * listener go back to the saved draft for their own session.
+ */
+export interface ConversationDraft {
+  /** The draft now; empty when there is none, and once the visit is over. */
+  read(): string;
+  /** Replace the draft. `left`: the visit is over and nothing was written. `notStored`: this browser could not keep it. */
+  write(text: string): ConversationDraftWrite;
+  /** Called after another hand than this `write` changed the draft: a page or a plugin wrote it, it was sent, words came back. It may also be called with the draft unchanged: read it again. Returns the unsubscribe. */
+  onDidChange(listener: () => void): () => void;
+}
+
+/** What became of writing a draft. May gain members: treat an unknown value as not written. */
+export type ConversationDraftWrite = "written" | "left" | "notStored";
+
+/**
+ * Words for the place the reader writes in. `returned`: the reader's own words came back (a
+ * message taken back or refused, a queue Stop returned) and belong where they can be edited and
+ * sent again. `insert`: a card or an extension offers text at the cursor. `replace`: an extension
+ * sets the whole text. `machineId` and `sessionId` name the conversation they belong to, which
+ * need not be the one on screen any more.
+ */
+export interface ConversationWords {
+  readonly machineId: string;
+  readonly sessionId: string;
+  readonly reason: "returned" | "insert" | "replace";
+  readonly text: string;
+}
+
+/** The conversation open at the place the page is at. */
+export interface Conversation {
+  /** The visit to the conversation on screen, or `undefined` while none is open. Read it again after every change. */
+  current(): ConversationVisit | undefined;
+  /** Called after another conversation came on screen, the one on screen was left, or anything its snapshot reports changed. */
+  onDidChange(listener: () => void): () => void;
+  /** Start a new conversation in the folder the place is at and open it. `noFolder`: the place has no folder. `folderMissing`: the folder is gone from the machine's disk. */
+  start(): "started" | "noFolder" | "folderMissing";
+  /** Leave the conversation on screen without opening another. */
+  close(): void;
+  /**
+   * A listener owns placing returned text in the correct session. Without one, returned text
+   * goes to that session's saved draft. Text offered by a pi extension goes to the current
+   * draft when it is followed, and is otherwise ignored. This entry point handles text only.
+   */
+  onDidReceiveWords(listener: (words: ConversationWords) => void): () => void;
+}
+
+export interface Notice {
+  readonly text: string;
+  readonly tone: "error" | "info";
+}
+
+export interface Notices {
+  /** The notice to show now, or `undefined`. */
+  read(): Notice | undefined;
+  onDidChange(listener: (notice: Notice | undefined) => void): () => void;
+  /** The reader has seen it. */
+  dismiss(): void;
+}

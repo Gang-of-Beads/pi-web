@@ -22,10 +22,8 @@ type Chosen = Pick<QualifiedThemeContribution, "id" | "name" | "colorScheme" | "
  * whether this PI WEB keeps one choice for all its browsers, and what is painted. It is the only
  * thing that paints the page's theme tokens.
  *
- * It belongs to the page's plugin host, whose registry offers the themes, and not to a frontend:
- * PI WEB's own frontend draws its pickers from it, a frontend from a plugin gets the reader's
- * choice painted without drawing anything, and any plugin reads and changes the choice through
- * `api` (`PluginActivationContext.appearance`).
+ * The application and its browser plugins use the same choice through the plugin host,
+ * which owns the theme registry and exposes `PluginActivationContext.appearance`.
  */
 export class Appearance {
   private themePreference: ThemePreference = readStoredThemePreference() ?? DEFAULT_THEME_PREFERENCE;

@@ -1,6 +1,5 @@
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { BASIC_DISPLAY, type ProviderChoice, type ProviderVerdict } from "../../plugins/providerChoices";
-import { frontendChoiceVerdict, type FrontendChoiceVerdict, type FrontendChoiceView } from "../../frontends/frontendChoice";
 import { settingsControlStyles } from "./settingsControlStyles.js";
 import { customElement, property } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
@@ -37,19 +36,10 @@ const PROVIDER_VERDICT_WORDS: Readonly<Record<ProviderVerdict["why"], (using: st
   away: (using, basicOffered) => `${using} is not loaded. ${basicOffered ? "PI WEB's own content shows" : "The address opens nothing"} until it returns or you choose again.`,
 };
 
-/** What the reader is told under the frontend choice, by what draws the page and why. */
-const FRONTEND_VERDICT_WORDS: Readonly<Record<FrontendChoiceVerdict, (chosen: string) => string>> = {
-  own: () => "PI WEB's own frontend draws this page.",
-  chosen: (chosen) => `${chosen} draws this page from the next load. If it does not start, PI WEB's own frontend takes that load and says why, and ?frontend=default in the address loads PI WEB's own at any time. Where the address cannot be edited, turning its plugin off from another browser does the same.`,
-  away: (chosen) => `${chosen} is not loaded. PI WEB's own frontend draws the page until it returns or you choose again.`,
-  forced: (chosen) => `${chosen} is saved. This address uses PI WEB's own frontend (frontend=default). Choose a frontend to use when Settings closes.`,
-};
-
 @customElement("settings-plugins-panel")
 export class SettingsPluginsPanel extends LitElement {
   @property({ attribute: false }) providerChoices: readonly ProviderChoice[] = [];
   @property({ attribute: false }) onProviderChange?: () => void;
-  @property({ attribute: false }) frontendChoice: FrontendChoiceView | undefined;
   @property({ attribute: false }) pluginsResponse: PiWebPluginsResponse | undefined;
   @property({ attribute: false }) configResponse: PiWebConfigResponse | undefined;
   /** The machine's installed Pi packages; undefined until they are read, which is not "none". */
@@ -80,37 +70,10 @@ export class SettingsPluginsPanel extends LitElement {
         .notices=${this.panelNotices(plugins.length > 0)}
         .onAction=${this.onReload}
       >
-        ${this.renderFrontendChoice()}
         ${this.renderProviders()}
         ${this.renderPanelContent(plugins, hasPluginResponse)}
       </settings-panel-frame>
     `;
-  }
-
-  /** Which frontend draws the page: offered once a plugin brings one, and kept on show while a choice is stored. */
-  private renderFrontendChoice(): TemplateResult | typeof nothing {
-    const view = this.frontendChoice;
-    if (view === undefined || (view.options.length === 0 && view.chosen === "")) return nothing;
-    const verdict = frontendChoiceVerdict(view);
-    const chosen = view.options.find((option) => option.id === view.chosen)?.title ?? view.chosen;
-    return html`<section class="section-card providers" aria-label="Frontend">
-      <h3>Frontend</h3>
-      <small>A plugin can draw the whole page in place of PI WEB's own frontend. Your choice is kept in this browser.</small>
-      <div class="provider">
-        <label for="frontend-choice">This page is drawn by</label>
-        <select id="frontend-choice" aria-describedby="frontend-choice-says" @change=${(event: Event) => {
-          if (!(event.currentTarget instanceof HTMLSelectElement)) return;
-          view.choose(event.currentTarget.value);
-          this.onProviderChange?.();
-        }}>
-          ${verdict === "forced" ? html`<option value="forced" .selected=${live(true)} disabled>Default for this address</option>` : nothing}
-          <option value="" .selected=${live(view.chosen === "")}>PI WEB's own frontend</option>
-          ${verdict === "away" ? html`<option value=${view.chosen} .selected=${live(true)} disabled>${view.chosen} (not loaded)</option>` : nothing}
-          ${view.options.map((option) => html`<option value=${option.id} .selected=${live(verdict !== "forced" && view.chosen === option.id)}>${option.title} (${option.id})</option>`)}
-        </select>
-        <small id="frontend-choice-says">${FRONTEND_VERDICT_WORDS[verdict](chosen)}</small>
-      </div>
-    </section>`;
   }
 
   /** The places several plugins claim: the reader decides each; the plugins all stay loaded. */

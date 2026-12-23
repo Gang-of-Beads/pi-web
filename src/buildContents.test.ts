@@ -67,6 +67,8 @@ describe("production build contents", () => {
       await mkdir(fixtureDist, { recursive: true });
       await Promise.all([
         writeFixtureManifest(fixtureRoot),
+        writeFile(join(fixtureRoot, "dist", "core.js"), "export {};\n", "utf8"),
+        writeFile(join(fixtureRoot, "dist", "core.d.ts"), "export {};\n", "utf8"),
         writeFile(
           join(fixtureRoot, "dist", "plugin-api.d.ts"),
           "export {};\n",
@@ -94,6 +96,8 @@ describe("production build contents", () => {
 
       expect(packagedFiles).toEqual(
         expect.arrayContaining([
+          "dist/core.js",
+          "dist/core.d.ts",
           "dist/plugin-api.d.ts",
           "dist/server-plugin-api.d.ts",
           "dist/server/app.js",
@@ -108,13 +112,17 @@ describe("production build contents", () => {
     }
   });
 
-  it("exports and maps the supported plugin API subpaths", async () => {
+  it("exports and maps the browser Core and plugin API subpaths", async () => {
     const metadata: unknown = JSON.parse(
       await readFile(join(repoRoot, "package.json"), "utf8"),
     );
     if (!isRecord(metadata)) throw new Error("package.json was not an object");
 
     expect(metadata["exports"]).toEqual({
+      "./core": {
+        types: "./dist/core.d.ts",
+        import: "./dist/core.js",
+      },
       "./plugin-api": {
         types: "./dist/plugin-api.d.ts",
         import: "./dist/plugin-api.js",
@@ -127,6 +135,7 @@ describe("production build contents", () => {
     });
     expect(metadata["typesVersions"]).toEqual({
       "*": {
+        core: ["dist/core.d.ts"],
         "plugin-api": ["dist/plugin-api.d.ts"],
         "server-plugin-api": ["dist/server-plugin-api.d.ts"],
       },

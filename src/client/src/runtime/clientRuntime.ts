@@ -140,6 +140,9 @@ export interface ClientPorts extends Pick<SessionControllerDependencies, "replac
 export class ClientRuntime {
   /** Replaced by `setState` only; the default app's tests seed it through the app. */
   state: AppState = initialAppState();
+  private disposed = false;
+
+  private live(): boolean { return !this.disposed; }
   private rosterChangeQueued = false;
   private stopLivenessChecks: (() => void) | undefined;
   /** The announcements of the machines other than the selected one, whose socket is `realtime`. */
@@ -266,11 +269,13 @@ export class ClientRuntime {
    * that draws or keeps more is told at the places `ClientPorts` names.
    */
   setState(patch: Partial<AppState>): void {
+    if (this.disposed) return;
     if (patch.messages !== undefined) patch = { ...patch, messages: oneRowPerIdentity(patch.messages) };
     if (!patchChangesState(this.state, patch)) return;
     const previous = this.state;
     this.state = { ...this.state, ...patch };
     this.ports.changed?.();
+    if (!this.live()) return;
     this.workspaceVisits.changed(previous);
     this.sessionBus.changed();
     this.conversations.changed(previous);
@@ -361,6 +366,8 @@ export class ClientRuntime {
 
   /** Ends the client for good; a new mount needs a new one. Plugins are disposed by their host before this. */
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.stopLivenessChecks?.();
     this.stopLivenessChecks = undefined;
     this.navigation.dispose();

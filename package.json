@@ -6,6 +6,10 @@
   "author": "Gang of Beads",
   "type": "module",
   "exports": {
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.js"
+    },
     "./plugin-api": {
       "types": "./dist/plugin-api.d.ts",
       "import": "./dist/plugin-api.js",
@@ -18,6 +22,7 @@
   },
   "typesVersions": {
     "*": {
+      "core": ["dist/core.d.ts"],
       "plugin-api": [
         "dist/plugin-api.d.ts"
       ],
@@ -53,7 +58,8 @@
     "dev:server": "pnpm run dev:web",
     "dev:client": "vite --host 0.0.0.0",
     "dev:plugins": "node scripts/build-plugins.mjs --watch",
-    "build": "pnpm run clean && tsc -p tsconfig.build.json && pnpm run build:plugins && vite build",
+    "build": "pnpm run clean && tsc -p tsconfig.build.json && pnpm run build:plugins && node scripts/build-core.mjs && vite build",
+    "build:core": "pnpm run build:plugin-api && node scripts/build-core.mjs",
     "build:plugin-api": "tsc -p tsconfig.plugin-api.json",
     "build:plugin-api-package": "tsc -p tsconfig.plugin-api.json --outDir packages/pi-web-plugin-api/dist",
     "build:plugins": "pnpm run build:plugin-api && tsc -p tsconfig.plugins.json && node scripts/build-plugins.mjs",

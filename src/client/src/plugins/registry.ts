@@ -7,7 +7,7 @@ import type { PiWebUpdateModes, PluginFleet } from "../../../shared/pluginApiTyp
 import { PluginFactBus, type PluginFactKind, type PluginFactPayloads } from "./pluginFacts";
 import { askPlugin, askPluginOr, pluginPageDrawFailure } from "./pluginContainment";
 import type { PluginAppearance } from "../../../plugin-api";
-import type { ActivityNoteContribution, FrontendContribution, PluginContributionKind, QualifiedActivityNoteContribution, QualifiedFrontendContribution, ListActionContribution, ListKind, ListLabelContribution, ListItem, ListSection, ListSectionContribution, QualifiedListActionContribution, QualifiedListLabelContribution, QualifiedListSectionContribution, SessionSectionContribution, SessionSectionSubject, ComposerContribution, NavSectionContribution, QualifiedNavSectionContribution, PluginHostUi, PluginSettings, MessageRendererContribution, QualifiedMessageRendererContribution, CodeFenceRendererContribution, QualifiedCodeFenceRendererContribution, ToolRendererContribution, QualifiedToolRendererContribution, MessageActionContribution, QualifiedMessageActionContribution, PluginLifecycleEvent, PluginLifecycleEventKind, PluginLifecycleListener, QualifiedSettingsSectionContribution, SettingsSectionContribution, PiWebPluginRegistration, PluginAction, QualifiedComposerContribution, PluginRuntimeContext, QualifiedContributionId, QualifiedPluginAction, ReservedActionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspaceLabelContribution, QualifiedWorkspacePanelContribution, GlobalPanelContext, GlobalPanelContribution, QualifiedGlobalPanelContribution, ThemeContribution, ThemePairContribution, WorkspaceLabelContext, WorkspaceLabelContribution, WorkspaceLabelItem, WorkspaceHost, WorkspacePanelContext, WorkspacePanelContribution, WorkspacePluginBinding } from "./types";
+import type { ActivityNoteContribution, PluginContributionKind, QualifiedActivityNoteContribution, ListActionContribution, ListKind, ListLabelContribution, ListItem, ListSection, ListSectionContribution, QualifiedListActionContribution, QualifiedListLabelContribution, QualifiedListSectionContribution, SessionSectionContribution, SessionSectionSubject, ComposerContribution, NavSectionContribution, QualifiedNavSectionContribution, PluginHostUi, PluginSettings, MessageRendererContribution, QualifiedMessageRendererContribution, CodeFenceRendererContribution, QualifiedCodeFenceRendererContribution, ToolRendererContribution, QualifiedToolRendererContribution, MessageActionContribution, QualifiedMessageActionContribution, PluginLifecycleEvent, PluginLifecycleEventKind, PluginLifecycleListener, QualifiedSettingsSectionContribution, SettingsSectionContribution, PiWebPluginRegistration, PluginAction, QualifiedComposerContribution, PluginRuntimeContext, QualifiedContributionId, QualifiedPluginAction, ReservedActionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspaceLabelContribution, QualifiedWorkspacePanelContribution, GlobalPanelContext, GlobalPanelContribution, QualifiedGlobalPanelContribution, ThemeContribution, ThemePairContribution, WorkspaceLabelContext, WorkspaceLabelContribution, WorkspaceLabelItem, WorkspaceHost, WorkspacePanelContext, WorkspacePanelContribution, WorkspacePluginBinding } from "./types";
 
 function eventHasKind<K extends PluginLifecycleEventKind>(event: PluginLifecycleEvent, kind: K): event is Extract<PluginLifecycleEvent, { kind: K }> {
   return event.kind === kind;
@@ -62,7 +62,6 @@ export class PluginRegistry {
   private toolRenderers: QualifiedToolRendererContribution[] = [];
   private messageActions: QualifiedMessageActionContribution[] = [];
   private codeFenceRenderers: QualifiedCodeFenceRendererContribution[] = [];
-  private frontends: QualifiedFrontendContribution[] = [];
   private activityNotes: QualifiedActivityNoteContribution[] = [];
   private navSections: QualifiedNavSectionContribution[] = [];
   private listLabels: QualifiedListLabelContribution[] = [];
@@ -198,9 +197,6 @@ export class PluginRegistry {
       const themePairs = registration.machineId === undefined
         ? (contributions.themePairs ?? []).map((pair) => this.qualifyThemePair(runtimePluginId, pair, contributionIds))
         : [];
-      const frontends = registration.machineId === undefined
-        ? (contributions.frontends ?? []).map((frontend) => this.qualifyFrontend(runtimePluginId, frontend, contributionIds))
-        : [];
 
       for (const item of [...actions, ...messageRenderers, ...toolRenderers]) this.lifetimes.set(item, lifetime.signal);
       this.pluginIds.add(runtimePluginId);
@@ -218,7 +214,6 @@ export class PluginRegistry {
       this.toolRenderers.push(...toolRenderers);
       this.messageActions.push(...messageActions);
       this.codeFenceRenderers.push(...codeFenceRenderers);
-      this.frontends.push(...frontends);
       this.activityNotes.push(...activityNotes);
       this.navSections.push(...navSections);
       this.listLabels.push(...listLabels);
@@ -548,7 +543,6 @@ export class PluginRegistry {
     this.toolRenderers = this.toolRenderers.filter((entry) => entry.pluginId !== runtimePluginId);
     this.messageActions = this.messageActions.filter((entry) => entry.pluginId !== runtimePluginId);
     this.codeFenceRenderers = this.codeFenceRenderers.filter((entry) => entry.pluginId !== runtimePluginId);
-    this.frontends = this.frontends.filter((entry) => entry.pluginId !== runtimePluginId);
     this.activityNotes = this.activityNotes.filter((entry) => entry.pluginId !== runtimePluginId);
     this.navSections = this.navSections.filter((entry) => entry.pluginId !== runtimePluginId);
     this.listLabels = this.listLabels.filter((entry) => entry.pluginId !== runtimePluginId);
@@ -796,18 +790,6 @@ export class PluginRegistry {
     }));
   }
 
-  /**
-   * The frontends the reader can choose, by title. Only this server's own plugins bring one: the
-   * page is this server's, and a frontend must be there before any machine is chosen.
-   */
-  getFrontends(): QualifiedFrontendContribution[] {
-    return [...this.frontends].sort((left, right) => left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
-  }
-
-  findFrontend(id: string): QualifiedFrontendContribution | undefined {
-    return this.frontends.find((frontend) => frontend.id === id);
-  }
-
   getThemes(): QualifiedThemeContribution[] {
     return [...this.themes].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   }
@@ -985,13 +967,6 @@ export class PluginRegistry {
       ...(machineId === undefined ? {} : { machineId }),
       ...(sourcePluginId === undefined ? {} : { sourcePluginId }),
     };
-  }
-
-  private qualifyFrontend(pluginId: string, frontend: FrontendContribution, contributionIds: Set<QualifiedContributionId>): QualifiedFrontendContribution {
-    const id = this.qualify(pluginId, frontend.id, contributionIds);
-    const mount: unknown = frontend.mount;
-    if (typeof mount !== "function") throw new Error(`Frontend ${id} has no mount function`);
-    return { ...frontend, id, pluginId, localId: frontend.id };
   }
 
   private qualifyTheme(pluginId: string, theme: ThemeContribution, contributionIds: Set<QualifiedContributionId>): QualifiedThemeContribution {

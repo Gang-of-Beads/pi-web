@@ -1,6 +1,6 @@
 import type { PromptAttachment, QueuedSessionMessage } from "../../../shared/apiTypes";
 import { pageCommandOf } from "../../../shared/builtinSlashCommands";
-import type { ConversationDraft, ConversationSnapshot, ConversationVisit, ConversationWords, FrontendConversation, PluginPromptEditor } from "../../../plugin-api";
+import type { ConversationDraft, ConversationSnapshot, ConversationVisit, ConversationWords, Conversation } from "../../../core.js";
 import type { ChatLine } from "../components/shared";
 import { renamedSessionId } from "../composerScope";
 import { withDictatedText } from "../composerWrites";
@@ -45,7 +45,7 @@ interface ReturnedWords {
 }
 
 /**
- * The conversation a frontend is handed (`FrontendConversation`): the client's one selected
+ * The conversation an application reads (`Conversation`): the client's one selected
  * conversation, a visit at a time. The public visit forwards to the client's own handle, so
  * delivery, paging and the answers to an extension's questions keep the rules of the default
  * frontend: bound to the visit, written to this browser's outbox first, never redirected to the
@@ -60,69 +60,47 @@ interface ReturnedWords {
  * but its own, so its field and the plugins have one draft, and text offered to the reader lands
  * there when nobody listens for words.
  */
-export class FrontendConversations {
+export class ClientConversations {
   private readonly visits = new WeakMap<Handle, ConversationVisit>();
   private readonly wordListeners = new Set<(words: ConversationWords) => void>();
   /** Who follows the draft of each visit; only the visit on screen is ever told. */
   private readonly draftFollowers = new WeakMap<Handle, Set<() => void>>();
   /** True while this frontend's own `draft.write` is being stored: its followers know those words already. */
   private writingDraft = false;
+  private stopWatching: (() => void) | undefined;
 
   constructor(private readonly client: Pick<ClientRuntime, "state" | "setState" | "conversations" | "sessions">) {
-    watchDrafts((key) => { this.draftStored(key); });
+    this.stopWatching = watchDrafts((key) => { this.draftStored(key); });
   }
 
-  readonly api: FrontendConversation = Object.freeze({
+  dispose(): void {
+    this.stopWatching?.();
+    this.stopWatching = undefined;
+    this.wordListeners.clear();
+  }
+
+  readonly api: Conversation = Object.freeze({
     current: () => {
       const handle = this.client.conversations.current();
       return handle === undefined ? undefined : this.visit(handle);
     },
     onDidChange: (listener: () => void) => this.client.conversations.subscribe(listener),
     start: () => {
+      if (this.stopWatching === undefined) throw new Error("This client has been disposed.");
       const workspace = this.client.state.selectedWorkspace;
       if (workspace === undefined) return "noFolder";
       if (workspace.cwdMissing === true) return "folderMissing";
       this.client.sessions.startSession();
       return "started";
     },
-    close: () => { this.client.sessions.clearActiveSession(); },
+    close: () => { if (this.stopWatching !== undefined) this.client.sessions.clearActiveSession(); },
     onDidReceiveWords: (listener: (words: ConversationWords) => void) => {
+      if (this.stopWatching === undefined) return () => undefined;
       const told = (words: ConversationWords): void => { listener(words); };
       this.wordListeners.add(told);
       return () => { this.wordListeners.delete(told); };
     },
   });
-
-  /**
-   * The reader's writing place as a page knows it (`PluginPromptEditor`, a page's `prompt`): what a
-   * page inserts is offered to the reader as a card's text is, and what it reads is the saved draft
-   * of the conversation on screen. There is no selection to report: the field is the frontend's.
-   */
-  readonly prompt: PluginPromptEditor = Object.freeze({
-    insertText: (text: string) => {
-      const snapshot = this.client.conversations.current()?.snapshot();
-      if (snapshot !== undefined) this.offer({ machineId: snapshot.machineId, sessionId: snapshot.sessionId }, text, "insert");
-    },
-    getText: () => {
-      const handle = this.client.conversations.current();
-      const key = handle === undefined ? undefined : this.draftKey(handle);
-      return key === undefined ? "" : loadDraft(key);
-    },
-    getSelection: () => null,
-  });
-
-  /** Whether offered text has somewhere to go now, a listener or a followed draft: a renderer is offered `insertIntoComposer` only then. */
-  takesWords(): boolean {
-    return this.wordListeners.size > 0 || this.followedDraft() !== undefined;
-  }
-
-  /** A card's own Send: a message, never a command, joining what the session does as it is pressed. A browser that cannot store it says so. */
-  async sendFromRenderer(handle: Handle, text: string): Promise<void> {
-    const receipt = await handle.delivery.send({ text, messageOnly: true, ...joining(handle.snapshot()?.status, undefined) });
-    if (receipt.kind === "notStored" && this.client.conversations.current() === handle) {
-      this.client.setState(noticePatch(noticeForReader("This browser could not store the message, so it was not sent.")));
-    }
-  }
 
   /** Text a card or an extension offers the writer: a listener's to place, else written into the draft of the conversation on screen while the frontend follows it, else dropped. A draft this browser cannot store loses the text, and the reader is told. */
   offer(scope: Scope, text: string, reason: "insert" | "replace"): void {
@@ -196,6 +174,7 @@ export class FrontendConversations {
         }
       },
       onDidChange: (listener: () => void) => {
+        if (this.draftKey(handle) === undefined) return () => undefined;
         const told = (): void => { listener(); };
         const followers = this.draftFollowers.get(handle) ?? new Set<() => void>();
         this.draftFollowers.set(handle, followers);

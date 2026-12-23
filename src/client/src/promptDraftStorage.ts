@@ -12,8 +12,8 @@ const watchers = new Set<(sessionId: string) => void>();
 
 /**
  * Hear of every draft written or cleared on this page, by the key it is stored under. The composer
- * of PI WEB's own frontend holds the draft it shows and needs no telling; a frontend from a plugin
- * shows the stored one, which pages and plugins write while it is on screen. Returns the unsubscribe.
+ * of PI WEB's own frontend holds the draft it shows and needs no telling; an independent client
+ * can follow the stored one, which pages and plugins write while it is on screen. Returns the unsubscribe.
  */
 export function watchDrafts(listener: (sessionId: string) => void): () => void {
   watchers.add(listener);

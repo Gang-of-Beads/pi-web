@@ -10,10 +10,7 @@ const lower = new Set(["api", "controllers", "runtime", "sync"]);
 /** Existing bridges, not layer-wide exemptions. Remove each edge when its contract moves out of the UI. */
 const bridges: Record<string, string[]> = {
   "controllers/sessionController.ts": ["components/shared", "plugins/pluginSessionCommands"],
-  "frontends/bootFrontend.ts": ["components/PiWebApp"],
-  "frontends/frontendConversation.ts": ["components/shared"],
-  "frontends/frontendViews.ts": ["components/ExtensionDialogCard", "components/WorkspacePanel", "components/shared"],
-  "frontends/pluginDialogLayer.ts": ["components/ModalSurface", "components/pluginDialogStyles", "components/shared", "components/uiShared"],
+  "core/conversations.ts": ["components/shared"],
   "plugins/offeredPages.ts": ["components/ExtensionWidgetPage"],
   "plugins/pluginHostUi.ts": [
     "components/actionMenu", "components/disclosureIcon", "components/modalLayerRegistry", "components/pluginList/PluginList",
@@ -38,14 +35,14 @@ function upwardImports(file: string, layer: string): string[] {
     const target = relative(root, resolve(dirname(file), fileName)).split(sep).join("/").replace(/\.[jt]s$/u, "");
     const [to] = target.split("/");
     if (to === layer) continue;
-    if (to === "components" || to === "frontends" || (to === "plugins" && lower.has(layer))) targets.add(target);
+    if (to === "components" || to === "core" || (to === "plugins" && (lower.has(layer) || layer === "core"))) targets.add(target);
   }
   return [...targets].sort();
 }
 
 it("keeps the runtime, controllers and plugin host from growing new UI dependencies", () => {
   const found: Record<string, string[]> = {};
-  for (const layer of [...lower, "plugins", "frontends"]) {
+  for (const layer of [...lower, "core", "plugins"]) {
     const files = readdirSync(resolve(root, layer), { encoding: "utf8", recursive: true }).filter(name => name.endsWith(".ts") && !name.includes(".test"));
     expect(files.length, layer).toBeGreaterThan(0);
     for (const name of files) {

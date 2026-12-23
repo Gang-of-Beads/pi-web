@@ -97,13 +97,9 @@ Restarting the session daemon may interrupt running sessions. Look at active wor
 
 Two plugins can each offer to draw the same message type, tool or code language, or answer the same page address. Both stay on. PI WEB shows its own content there, and the address opens neither page, until you pick one under **Display choices** in **Settings → PI WEB Plugins**. That section appears only when there is something to decide. The choice applies to the selected machine in this browser. If the chosen plugin is turned off or removed, PI WEB's own content returns (a page address opens nothing) and the choice is kept for when the plugin comes back. **Automatic** clears it.
 
-### When a plugin brings a frontend
+### Building a separate application
 
-A plugin can bring a frontend: its own drawing of the whole page in place of PI WEB's. Choose one under **Frontend** in **Settings → PI WEB Plugins**. The section appears once a plugin on this PI WEB brings one, and stays while a choice is kept. The choice is kept in this browser, so a phone and a desk can differ, and it takes the page when Settings closes, which reloads the page.
-
-If the chosen frontend is no longer installed, fails while starting or has not started within 20 seconds, PI WEB's own frontend takes that load and says why. The next load tries the chosen one again. To get PI WEB's own frontend at any time, add `?frontend=default` to the address; it stays for as long as the address says so. Choosing a plugin frontend in Settings removes that override when Settings closes. Closing Settings without changing your choice leaves it in place. Where the address cannot be edited (an installed app on a phone), turn the frontend's plugin off in Settings from another browser: the page gets PI WEB's own frontend back, at once or at its next load, and the choice can be changed there. A link that asks this machine to approve another machine's access always opens in PI WEB's own frontend.
-
-Under any frontend PI WEB keeps the machines connected and delivers what you write. What is shown is the frontend's decision. A frontend from a plugin can show other plugins' pages, transcript rows, actions and dialogs, and the questions a session's extensions ask. Their composer controls, settings sections and list entries show in PI WEB's own frontend only; a plugin can offer the same on a page of its own under another frontend. Your theme is painted under every frontend: choose it in PI WEB's own Settings, or on a page a theme plugin brings.
+A browser plugin extends the PI WEB application. For your own page, routes and controls, use [PI WEB Core](core.md) directly. Your application does not register as a plugin and does not load the default application's browser plugins.
 
 ## Built-in plugins
 
@@ -258,8 +254,6 @@ pi-web plugins safe-start clear --restart
 - `none` starts no server halves at all; each project is shown as its folder workspace.
 - `clear` returns the next start to ordinary discovery.
 - `--restart` restarts the session daemon when PI WEB recognizes the installed service; otherwise the command prints what to run. The config is written before the restart is attempted.
-
-A frontend from a plugin that leaves the page unusable is bypassed in the browser: add `?frontend=default` to the address, then change the choice under **Frontend** in **Settings → PI WEB Plugins** or turn the plugin off. Turning the plugin off from another browser does the same where the address cannot be edited.
 
 A `serverPlugins.safeStart` value PI WEB does not understand is treated as `none` and reported; repair it with `safe-start show`, then `set` or `clear`. Safe start exists for a plugin that blocks or crashes the session daemon before PI WEB can contain it. Any restart may interrupt running sessions.
 
