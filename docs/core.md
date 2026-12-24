@@ -4,6 +4,8 @@ Use `@gang-of-beads/pi-web/core` to build a browser application against a runnin
 
 To add a panel or a command to the official application instead, write a [browser plugin](plugin-api.md). The lightweight plugin API package does not contain the client runtime.
 
+To reuse the official pickers without adopting the page, see the [optional UI kit](ui-kit.md).
+
 ## Start a client
 
 Install `@gang-of-beads/pi-web` in your application and import its **`/core`** entry with an ESM-aware bundler. Use the same version as your server. Serve your page on the same origin as PI WEB. Set the document base to the PI WEB deployment directory, including its trailing slash, before you create the client. For example, for PI WEB at `https://example.org/tools/pi/`, use `<base href="https://example.org/tools/pi/">` and keep it fixed as your router changes the page address. The base affects other relative links in your application too.

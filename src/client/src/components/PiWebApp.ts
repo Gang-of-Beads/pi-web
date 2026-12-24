@@ -22,7 +22,7 @@ import { dismissKeyboardIfRaised, letGoOfTouchSelection, touchPrimaryPointer } f
 import { conversationPresence, leavesConversation, type ConversationPresence } from "../conversationPresence";
 import { customElement, query, state } from "lit/decorators.js";
 import { chatIdentity, ClientRuntime, selectedChatIdentity, shouldRefreshMachineActivity, type ClientPorts } from "../runtime/clientRuntime";
-import { api, configApi, effectiveWorkspaceUploadFolder, fleetApi, piPackagesApi, piWebApi, projectsApi, sessionsApi, trustApi, workspacesApi, type CommandOption, type Machine, type PiPackageScope, type PiWebConfigValues, type PiWebShortcutConfig, type Project, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupRequest, type SessionInfo, type SessionModel,
+import { api, configApi, effectiveWorkspaceUploadFolder, fleetApi, piPackagesApi, piWebApi, projectsApi, sessionsApi, trustApi, workspacesApi, type Machine, type PiPackageScope, type PiWebConfigValues, type PiWebShortcutConfig, type Project, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupRequest, type SessionInfo,
   type PromptAttachment, type QueuedSessionMessage, type SessionTreeForkResult, type SessionTreeNavigateResult, type SessionTreeSummaryChoice, type TerminalCommandRun, type TerminalUiEvent, type Workspace } from "../api";
 import type { MachineConnection, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PiWebStatusResponse } from "../../../shared/apiTypes";
 import type { PiWebUpdateState } from "../../../shared/pluginApiTypes";
@@ -114,8 +114,7 @@ import type { ChatView } from "./ChatView";
 import "./PromptEditor";
 import type { PromptEditor } from "./PromptEditor";
 import "./StatusBar";
-import "./CommandPicker";
-import { modelCommandChoice, modelRowDetail, type ModelPickerMode } from "./ModelPicker";
+import { modelCommandChoice, modelOptions, type ModelPickerMode } from "../ui/pickers";
 import "./ActionPalette";
 import "./AuthDialog";
 import { deepActiveElement, hasRenderedModal, isForegroundModalContent, onModalPresenceChange } from "./modalLayerRegistry";
@@ -5528,7 +5527,7 @@ export class PiWebApp extends LitElement {
     await this.sessions.untilStarted();
     const [models, catalog] = await Promise.all([this.sessions.listModels(), this.sessions.listModelCatalog()]);
     if (!stillWanted()) return;
-    const options = this.modelDialogOptions(models);
+    const options = modelOptions(models, this.currentModelValue());
     const choice = request.text === undefined || request.text === "" ? undefined : modelCommandChoice(request.text, options, catalog);
     if (choice?.kind === "select") {
       await this.pickModel(choice.value);
@@ -5562,16 +5561,6 @@ export class PiWebApp extends LitElement {
     const provider = this.state.status?.model?.provider;
     const id = this.state.status?.model?.id;
     return provider !== undefined && id !== undefined ? `${provider}/${id}` : undefined;
-  }
-
-  private modelDialogOptions(models: readonly Pick<SessionModel, "provider" | "id" | "label">[]): CommandOption[] {
-    const selectedValue = this.currentModelValue();
-    return models.map((model) => {
-      const provider = model.provider ?? "";
-      const id = model.id ?? "";
-      const value = `${provider}/${id}`;
-      return { value, label: `${id}${value === selectedValue ? " ✓ current" : ""}`, description: modelRowDetail({ provider, label: model.label }) };
-    });
   }
 
   private async pickModel(value: string) {
@@ -5841,7 +5830,7 @@ export class PiWebApp extends LitElement {
     // The fresh catalog's enabled rows are the session's Enabled list in
     // order, so rebuilding both data sets keeps the dialog's modes and pi's
     // persisted scope consistent without another round trip.
-    this.setState({ modelDialog: { ...dialog, catalog, options: this.modelDialogOptions(catalog.filter((entry) => entry.enabled)) } });
+    this.setState({ modelDialog: { ...dialog, catalog, options: modelOptions(catalog.filter((entry) => entry.enabled), this.currentModelValue()) } });
   };
 
   private readonly handleSelectThinking = (): void => {

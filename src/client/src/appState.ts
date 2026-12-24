@@ -1,6 +1,6 @@
 import type { AuthProviderOption, CommandOption, Machine, MachineHealth, MachineRuntime, OAuthFlowState, PendingExtensionDialog, PiWebStatusResponse, Project, SessionActivity, SessionInfo, SessionModelCatalogEntry, SessionStatus, SessionTreeSnapshot, TerminalCommandRun, Workspace } from "./api";
 import type { ChatLine } from "./components/shared";
-import type { ModelPickerMode } from "./components/ModelPicker";
+import type { ModelPickerMode } from "../../ui/pickers.js";
 import type { CommandLedgerEntry } from "./commandLedger";
 import { RetiredBy, type NoticeTone } from "./notice";
 import type { TransportClaim } from "./api/transportClaim";

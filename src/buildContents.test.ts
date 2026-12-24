@@ -64,9 +64,15 @@ describe("production build contents", () => {
     );
     try {
       const fixtureDist = join(fixtureRoot, "dist", "server");
+      const fixtureUi = join(fixtureRoot, "dist", "ui");
+      await mkdir(fixtureUi, { recursive: true });
       await mkdir(fixtureDist, { recursive: true });
       await Promise.all([
         writeFixtureManifest(fixtureRoot),
+        writeFile(join(fixtureUi, "pickers.js"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "pickers.d.ts"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "tokens.css"), "", "utf8"),
+        writeFile(join(fixtureUi, "tokens.css.d.ts"), "export {};\n", "utf8"),
         writeFile(join(fixtureRoot, "dist", "core.js"), "export {};\n", "utf8"),
         writeFile(join(fixtureRoot, "dist", "core.d.ts"), "export {};\n", "utf8"),
         writeFile(
@@ -98,6 +104,10 @@ describe("production build contents", () => {
         expect.arrayContaining([
           "dist/core.js",
           "dist/core.d.ts",
+          "dist/ui/pickers.js",
+          "dist/ui/pickers.d.ts",
+          "dist/ui/tokens.css",
+          "dist/ui/tokens.css.d.ts",
           "dist/plugin-api.d.ts",
           "dist/server-plugin-api.d.ts",
           "dist/server/app.js",
@@ -112,7 +122,7 @@ describe("production build contents", () => {
     }
   });
 
-  it("exports and maps the browser Core and plugin API subpaths", async () => {
+  it("exports and maps the browser Core, UI kit and plugin API subpaths", async () => {
     const metadata: unknown = JSON.parse(
       await readFile(join(repoRoot, "package.json"), "utf8"),
     );
@@ -122,6 +132,14 @@ describe("production build contents", () => {
       "./core": {
         types: "./dist/core.d.ts",
         import: "./dist/core.js",
+      },
+      "./ui/pickers": {
+        types: "./dist/ui/pickers.d.ts",
+        import: "./dist/ui/pickers.js",
+      },
+      "./ui/tokens.css": {
+        types: "./dist/ui/tokens.css.d.ts",
+        default: "./dist/ui/tokens.css",
       },
       "./plugin-api": {
         types: "./dist/plugin-api.d.ts",
@@ -136,6 +154,8 @@ describe("production build contents", () => {
     expect(metadata["typesVersions"]).toEqual({
       "*": {
         core: ["dist/core.d.ts"],
+        "ui/pickers": ["dist/ui/pickers.d.ts"],
+        "ui/tokens.css": ["dist/ui/tokens.css.d.ts"],
         "plugin-api": ["dist/plugin-api.d.ts"],
         "server-plugin-api": ["dist/server-plugin-api.d.ts"],
       },

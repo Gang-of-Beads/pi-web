@@ -35,7 +35,7 @@ function upwardImports(file: string, layer: string): string[] {
     const target = relative(root, resolve(dirname(file), fileName)).split(sep).join("/").replace(/\.[jt]s$/u, "");
     const [to] = target.split("/");
     if (to === layer) continue;
-    if (to === "components" || to === "core" || (to === "plugins" && (lower.has(layer) || layer === "core"))) targets.add(target);
+    if (to === "components" || to === "ui" || to === "core" || (to === "plugins" && (lower.has(layer) || layer === "core"))) targets.add(target);
   }
   return [...targets].sort();
 }

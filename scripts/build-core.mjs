@@ -13,6 +13,6 @@ const result = await build({
   metafile: true,
 });
 const ui = Object.keys(result.metafile.inputs).filter(path =>
-  path.startsWith("src/client/src/components/") || path.endsWith("/plugins/pluginHost.ts") || /node_modules\/(?:lit(?:-html|-element)?|@lit|@codemirror)\//u.test(path));
+  path.startsWith("src/client/src/components/") || path.startsWith("src/client/src/ui/") || path.endsWith("/plugins/pluginHost.ts") || /node_modules\/(?:lit(?:-html|-element)?|@lit|@codemirror)\//u.test(path));
 if (ui.length) throw new Error(`The Core must not bundle the default UI or plugin host: ${ui.join(", ")}`);
 await copyFile("src/core.d.ts", "dist/core.d.ts");

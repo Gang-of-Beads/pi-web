@@ -3,6 +3,7 @@
   "entry": [
     "src/cli.ts",
     "src/client/src/core/client.ts",
+    "src/client/src/ui/pickers.ts",
     "src/plugin-api.ts",
     "src/server-plugin-api.ts",
     "extensions/pi-web.ts",
