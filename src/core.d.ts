@@ -1,6 +1,6 @@
 /** Browser-only client for an application that owns its page, routes and interaction. */
 import type { ChatLine, ChatPart } from "./transcript.js";
-import type { CommandOption, DeferredImageRef, ExtensionDialogAnswer, FoldedMarkdownSection, PendingExtensionDialog, SessionActivity, ModelChoiceScope, PiWebConfigValues, PiWebSharedThemeConfig, PromptAttachment, SessionModelCatalogEntry, SessionStatus, SessionTreeNavigateResult, SessionTreeNode, SessionTreeSummaryChoice, SessionUnreadSummary, SlashCommand, WorkspaceTrustResponse } from "./shared/apiTypes.js";
+import type { CommandOption, DeferredImageRef, ExtensionDialogAnswer, FoldedMarkdownSection, PendingExtensionDialog, SessionActivity, ModelChoiceScope, PiWebConfigEnvOverrides, PiWebConfigValues, PiWebSharedThemeConfig, PromptAttachment, SessionModelCatalogEntry, SessionStatus, SessionTreeNavigateResult, SessionTreeNode, SessionTreeSummaryChoice, SessionUnreadSummary, SlashCommand, WorkspaceTrustResponse } from "./shared/apiTypes.js";
 export type { ModelChoiceScope } from "./shared/apiTypes.js";
 import type { FleetMachinesSnapshot, FleetOpenResult, FleetSession, FleetSessionsSnapshot, ProjectFolderListing, ProjectFolderListingRequest, TerminalCommandRunStatus, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 export type { FleetCoverage, FleetMachine, FleetMachinesSnapshot, FleetOpenResult, FleetReachability, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
@@ -93,14 +93,22 @@ export type SettingsValues = Omit<PiWebConfigValues, "plugins"> & {
   plugins?: Record<string, { enabled?: boolean; settings?: Record<string, unknown>; models?: string[]; serverSettings?: never; [key: string]: unknown }>;
 };
 
+/** Omit keys to leave them unchanged. Only the gateway host and port support null to restore their defaults. */
+export type SettingsPatch = Omit<SettingsValues, "theme" | "extensionDialogsTimeoutMs" | "host" | "port"> & {
+  host?: string | null;
+  port?: number | null;
+};
+
 export interface SettingsSnapshot {
   readonly target: SettingsTarget;
+  readonly path: string;
+  readonly envOverrides: Readonly<PiWebConfigEnvOverrides>;
   readonly config: Readonly<SettingsValues>;
   readonly effectiveConfig: Readonly<SettingsValues>;
   readonly exists: boolean;
   readonly writable: boolean;
   /** Save once against this snapshot. A successful save returns the new snapshot. */
-  save(patch: Omit<SettingsValues, "theme" | "extensionDialogsTimeoutMs">): Promise<ChangeResult<SettingsSnapshot>>;
+  save(patch: SettingsPatch): Promise<ChangeResult<SettingsSnapshot>>;
 }
 
 export interface Settings {

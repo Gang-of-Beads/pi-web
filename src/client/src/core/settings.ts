@@ -1,4 +1,4 @@
-import type { Settings, SettingsSnapshot, SettingsTarget, SettingsValues } from "../../../core.js";
+import type { Settings, SettingsPatch, SettingsSnapshot, SettingsTarget, SettingsValues } from "../../../core.js";
 import type { PiWebConfigResponse } from "../../../shared/apiTypes";
 import { configResponseHasServerSettings, isJsonSettingsObject, publicPiWebConfig, targetSupportsServerSettings } from "../../../shared/pluginConfigPrivacy";
 import { GATEWAY_SETTINGS_KEYS, MACHINE_SETTINGS_KEYS } from "../../../shared/settingsKeys";
@@ -8,7 +8,7 @@ import { InstantRefusal } from "../instantActions";
 import { deepFrozen } from "../runtime/deepFrozen";
 import { nonblank, perform } from "./operation";
 
-function publicPatch(patch: SettingsValues, machineId: string | undefined): SettingsValues {
+function publicPatch(patch: SettingsPatch, machineId: string | undefined): SettingsPatch {
   const keys = machineId === undefined ? GATEWAY_SETTINGS_KEYS : MACHINE_SETTINGS_KEYS;
   if (!isJsonSettingsObject(patch) || Object.keys(patch).some(key => !keys.has(key)) || configResponseHasServerSettings({ config: patch })) {
     throw new InstantRefusal("Supply public JSON settings that can be saved for this target.");
@@ -17,7 +17,7 @@ function publicPatch(patch: SettingsValues, machineId: string | undefined): Sett
   return structuredClone(patch);
 }
 
-function updatedConfig(previous: SettingsValues, changes: SettingsValues, machineId: string | undefined): SettingsValues {
+function updatedConfig(previous: SettingsValues, { host, port, ...changes }: SettingsPatch, machineId: string | undefined): SettingsValues {
   if (changes.plugins !== undefined) {
     const plugins = { ...previous.plugins };
     for (const [pluginId, update] of Object.entries(changes.plugins)) {
@@ -26,7 +26,13 @@ function updatedConfig(previous: SettingsValues, changes: SettingsValues, machin
     }
     changes.plugins = plugins;
   }
-  return machineId === undefined ? { ...previous, ...changes } : changes;
+  if (machineId !== undefined) return changes;
+  const next = { ...previous, ...changes };
+  if (host === null) delete next.host;
+  else if (host !== undefined) next.host = host;
+  if (port === null) delete next.port;
+  else if (port !== undefined) next.port = port;
+  return next;
 }
 
 /** A gateway PUT replaces the whole config; a machine PUT patches keys. Neither may accidentally save a stale editor over another writer. */
@@ -41,7 +47,8 @@ export function clientSettings(listed: (machineId: string) => boolean, signal: A
     const fileKey = id ?? "local";
     let submitted = false;
     return Object.freeze<SettingsSnapshot>({
-      target, writable, exists: response.exists,
+      target, writable, exists: response.exists, path: response.path,
+      envOverrides: Object.freeze({ ...response.envOverrides }),
       config: deepFrozen(previous),
       effectiveConfig: deepFrozen(publicPiWebConfig(response.effectiveConfig)),
       save: async patch => {

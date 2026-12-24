@@ -7,6 +7,7 @@
     "src/client/src/ui/transcript.ts",
     "src/client/src/ui/composer.ts",
     "src/client/src/ui/sessions.ts",
+    "src/client/src/ui/settings.ts",
     "src/plugin-api.ts",
     "src/server-plugin-api.ts",
     "extensions/pi-web.ts",

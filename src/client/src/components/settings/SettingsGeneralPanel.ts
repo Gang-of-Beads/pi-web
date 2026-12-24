@@ -1,7 +1,9 @@
 import { css, html, LitElement, type PropertyValues, type TemplateResult } from "lit";
 import { settingsControlStyles } from "./settingsControlStyles.js";
 import { customElement, property, state } from "lit/decorators.js";
-import { DEFAULT_WORKSPACE_UPLOADS_FOLDER, type PiWebConfigEnvOverrides, type PiWebConfigResponse, type PiWebConfigValues } from "../../api";
+import type { PiWebConfigEnvOverrides, PiWebConfigResponse, PiWebConfigValues } from "../../api";
+import { DEFAULT_WORKSPACE_UPLOADS_FOLDER } from "../../api/workspaceUploads";
+import type { SettingsCard } from "../../../../ui/settings.js";
 import "./SettingsPanelFrame";
 import type { SettingsNotice } from "./SettingsPanelFrame";
 import {
@@ -40,6 +42,8 @@ function generalDescription(targetLabel: string): TemplateResult {
 
 @customElement("settings-general-panel")
 export class SettingsGeneralPanel extends LitElement {
+  @property({ attribute: false }) card?: SettingsCard;
+  @property({ type: Boolean }) readOnly = false;
   @property({ attribute: false }) configResponse: PiWebConfigResponse | undefined;
   @property({ attribute: false }) machineConfigResponse: PiWebConfigResponse | undefined;
   @property({ type: Boolean }) loading = false;
@@ -70,10 +74,11 @@ export class SettingsGeneralPanel extends LitElement {
   @state() private loggingError = "";
   @state() private gatewayLocalError = "";
   @state() private machineLocalError = "";
-  @state() private quietWindowDraft = String(readQuietWindowSeconds());
+  @state() private quietWindowDraft = "";
   @state() private quietWindowNote: QuietWindowNote = "none";
 
   protected override willUpdate(changed: PropertyValues<this>): void {
+    if (!this.hasUpdated && this.card === undefined) this.quietWindowDraft = String(readQuietWindowSeconds());
     if (changed.has("configResponse") && this.configResponse !== undefined) {
       this.gatewayDraft = gatewayServerDraftFromConfig(this.configResponse.config);
       this.gatewayLocalError = "";
@@ -98,6 +103,18 @@ export class SettingsGeneralPanel extends LitElement {
   }
 
   override render(): TemplateResult {
+    if (this.card !== undefined) {
+      const cards: Record<SettingsCard, () => TemplateResult> = {
+        gateway: () => this.renderGatewayServerSettings(),
+        access: () => this.renderSelectedMachineAccessSettings(),
+        logging: () => this.renderSelectedMachineLogging(),
+        updates: () => this.renderSelectedMachineUpdates(),
+      };
+      return html`<fieldset ?disabled=${this.readOnly || this.saving}>
+        ${this.gatewayLocalError === "" ? null : html`<div role="alert" class="message error-message">${this.gatewayLocalError}</div>`}
+        ${cards[this.card]()}
+      </fieldset>`;
+    }
     return html`
       <settings-panel-frame
         heading="General Configuration"
@@ -287,7 +304,7 @@ export class SettingsGeneralPanel extends LitElement {
           <h3>Logs</h3>
           <p>What the PI WEB web and session daemon logs on ${this.targetLabel} record, and how much of them stays on disk. Changes apply within a minute, without a restart.</p>
         </div>
-        ${this.loggingError === "" ? null : html`<div class="message error-message">${this.loggingError}</div>`}
+        ${this.loggingError === "" ? null : html`<div class="message error-message" role="alert">${this.loggingError}</div>`}
         ${config === undefined ? html`<div class="loading-card">${this.machineLoading ? "Loading selected-machine log settings…" : "Selected-machine log settings are unavailable. Reload before saving."}</div>` : html`
           <form class="config-form" @submit=${(event: Event) => { void this.saveMachineLogging(event); }}>
             <label class="field">
@@ -331,7 +348,7 @@ export class SettingsGeneralPanel extends LitElement {
           <h3>Updates</h3>
           <p>What the Updates page's Update button, and the fleet Update in Settings → Machines, run on ${this.targetLabel}. It runs on the machine, detached, and the Updates page follows it: under way, then its result and last lines. Whether new versions are offered or installed by themselves is set on the Updates page.</p>
         </div>
-        ${this.updateCommandError === "" ? null : html`<div class="message error-message">${this.updateCommandError}</div>`}
+        ${this.updateCommandError === "" ? null : html`<div class="message error-message" role="alert">${this.updateCommandError}</div>`}
         ${config === undefined ? html`<div class="loading-card">${this.machineLoading ? "Loading selected-machine update settings…" : "Selected-machine update settings are unavailable. Reload before saving."}</div>` : html`
           <form class="config-form" @submit=${(event: Event) => { void this.saveMachineUpdateCommand(event); }}>
             <label class="field">
@@ -389,7 +406,7 @@ export class SettingsGeneralPanel extends LitElement {
   private renderMachineMessages(): TemplateResult | null {
     const error = this.machineLocalError || this.machineError;
     if (error === "") return null;
-    return html`<div class="message error-message">${error}</div>`;
+    return html`<div class="message error-message" role="alert">${error}</div>`;
   }
 
   private renderOverrideBadge(key: keyof PiWebConfigEnvOverrides): TemplateResult | null {
@@ -461,6 +478,7 @@ export class SettingsGeneralPanel extends LitElement {
 
   static override styles = [interactiveSurfaceStyles, settingsControlStyles, css`
     :host { display: block; }
+    fieldset { margin: 0; padding: 0; border: 0; min-width: 0; overflow-wrap: anywhere; }
     .card-heading { display: grid; gap: var(--pi-space-3); min-width: 0; }
     p { margin: 0; color: var(--pi-muted); line-height: 1.45; }
     button, input, select, textarea { font: inherit; }

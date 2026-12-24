@@ -1,3 +1,4 @@
+import { LOCAL_MACHINE_ID } from "../../machineKeys";
 import type { Machine, MachineKind, MachineRuntime } from "../../api";
 import { PI_WEB_CAPABILITIES, supportsPiWebCapability } from "../../../../shared/capabilities";
 
@@ -21,8 +22,10 @@ export function settingsMachineTarget(machine: Pick<Machine, "id" | "name" | "ki
   return { id: "local", name: "local", kind: "local" };
 }
 
-export function settingsMachineTargetLabel(target: SettingsMachineTarget): string {
-  return target.kind === "local" ? `${target.name} (local gateway)` : `${target.name} (remote machine)`;
+export function settingsMachineTargetLabel(target: SettingsMachineTarget | string): string {
+  const name = typeof target === "string" ? target : target.name;
+  const local = typeof target === "string" ? target === LOCAL_MACHINE_ID : target.kind === "local";
+  return local ? `${name} (local gateway)` : `${name} (remote machine)`;
 }
 
 export function pluginLifecycleSupport(target: SettingsMachineTarget, runtime: Pick<MachineRuntime, "ok" | "capabilities"> | undefined): PluginLifecycleSupport {

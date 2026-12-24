@@ -9,6 +9,7 @@ const result = await build({
     "ui/transcript": "src/client/src/ui/transcript.ts",
     "ui/composer": "src/client/src/ui/composer.ts",
     "ui/sessions": "src/client/src/ui/sessions.ts",
+    "ui/settings": "src/client/src/ui/settings.ts",
   },
   splitting: true,
   chunkNames: "browser/[hash]",
@@ -34,9 +35,10 @@ function checkEntry(name, forbidden) {
 checkEntry("core", /^src\/client\/src\/(?:components\/|ui\/|main\.ts|plugins\/pluginHost\.ts)|node_modules\/(?:lit(?:-html|-element)?|@lit|@codemirror)\//u);
 checkEntry("ui/pickers", /^src\/client\/src\/(?:api(?:\/|\.ts$)|main\.ts$|controllers\/|core\/|plugins\/|runtime\/|components\/(?:ChatView|PiWebApp|PromptEditor)\.ts)/u);
 checkEntry("ui/sessions", /^src\/client\/src\/(?:api(?:\/|\.ts$)|main\.ts$|controllers\/|core\/|plugins\/|runtime\/|components\/(?:ChatView|PiWebApp|PromptEditor)\.ts)/u);
+checkEntry("ui/settings", /^src\/client\/src\/(?:api\/(?:clients|sockets)\.ts|main\.ts$|controllers\/|core\/|plugins\/|runtime\/|components\/(?:ChatView|PiWebApp|PromptEditor|SettingsDialog)\.ts)/u);
 checkEntry("ui/transcript", /^src\/client\/src\/(?:api\/(?:clients|sockets)\.ts|main\.ts|controllers\/|core\/|pendingOutbox\.ts|runtime\/clientRuntime\.ts|plugins\/pluginHost\.ts|components\/(?:PiWebApp|PromptEditor)\.ts)/u);
 checkEntry("ui/composer", /^src\/client\/src\/(?:main\.ts|controllers\/|core\/|outboxEngine\.ts|runtime\/clientRuntime\.ts|plugins\/pluginHost\.ts|components\/(?:PiWebApp|ChatView)\.ts)/u);
-for (const file of ["core.d.ts", "transcript.d.ts", "ui/pickers.d.ts", "ui/transcript.d.ts", "ui/composer.d.ts", "ui/sessions.d.ts", "ui/tokens.css.d.ts"]) {
+for (const file of ["core.d.ts", "transcript.d.ts", "ui/pickers.d.ts", "ui/transcript.d.ts", "ui/composer.d.ts", "ui/sessions.d.ts", "ui/settings.d.ts", "ui/tokens.css.d.ts"]) {
   await copyFile(`src/${file}`, `dist/${file}`);
 }
 

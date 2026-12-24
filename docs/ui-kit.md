@@ -24,6 +24,37 @@ function showSessions(host: HTMLElement, client: PiWebClient, choose: (row: Flee
 
 Changing `machineId` follows another board without switching the open conversation. The list distinguishes loading, partial and failed results from a complete empty list. Rows shown only from browser memory are not actionable. `onSelect` receives a live row; it does not open the session or mark it read. To open it, pass the row to `client.fleet.openSession` and check the result. Remove the list to release its subscriptions. Disposing the client also clears its list.
 
+## Edit settings
+
+`SettingsForm` shows one of the official General settings cards. Give it a [Core settings snapshot](core.md#settings) and a `section`. Use `"gateway"` with the gateway snapshot, or `"access"` (file access and uploads), `"logging"` or `"updates"` (update command) with a machine snapshot. A machine card identifies its target by machine ID and says whether it is local or remote. The form registers `pi-web-settings-form`. It does not fetch settings or run an update.
+
+```ts
+import type { SettingsSnapshot } from "@gang-of-beads/pi-web/core";
+import { SettingsForm } from "@gang-of-beads/pi-web/ui/settings";
+import "@gang-of-beads/pi-web/ui/tokens.css";
+
+function editUploads(host: HTMLElement, machine: SettingsSnapshot) {
+  const form = new SettingsForm();
+  form.className = "pi-web";
+  form.section = "access";
+  form.snapshot = machine;
+  form.onSave = async (source, patch) => {
+    const result = await source.save(patch);
+    if (form.snapshot !== source) return;
+    if (result.kind !== "done") {
+      throw new Error("reason" in result ? result.reason : "Reload settings before saving.");
+    }
+    form.snapshot = result.value;
+  };
+  host.append(form);
+  return form;
+}
+```
+
+Only your `onSave` handler decides whether to write. The form disables its controls while the handler runs, when the handler is absent or when `writable` is false. A rejected promise displays the error in the original card. Check the result and read a fresh snapshot after a failed save. Do not retry automatically.
+
+Clear `snapshot` when switching targets, before starting the next read. A missing or mismatched snapshot shows no form. Changing the snapshot or section, or removing the form, discards its local edits. A save that already started still belongs to its original target.
+
 ## Show a conversation
 
 Give the transcript a height and an open visit. It renders the original chat view, including live replies, tool groups, pending messages, command receipts, and extension questions. It uses the visit for history, answers, queue actions and images. It does not start a separate connection or load a plugin host. You decide whether to add a composer and when to mark the session as read.

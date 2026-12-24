@@ -85,6 +85,8 @@ Use `visit.takeBack(clientMessageId, snapshot)` with the snapshot that drew a qu
 
 Read `await client.settings.read("gateway")` for this server, or `await client.settings.read({ machineId })` for settings kept by a machine. The two scopes differ even on the local machine. An answer with `kind: "done"` carries a frozen snapshot in `value`. `config` is what was saved; `effectiveConfig` includes overrides. The snapshot's `save(patch)` updates the named top-level keys, not individual nested members. Keep the parts you are not changing within a key. A plugin patch keeps unrelated plugins and the fields it does not name on the edited plugin. Use the returned snapshot for the next edit. Local machine and gateway saves share a file, so wait for one save to finish before starting the other. A preflight read detects an already changed configuration; it is not a lock against concurrent edits on another device.
 
+`path` names the configuration file. `envOverrides` shows which gateway fields an environment variable overrides. To clear a saved gateway host or port, pass `host: null` or `port: null`. An omitted key stays as it was. An environment override still applies after a reset. You can use the [optional settings form](ui-kit.md#edit-settings) to edit one group of fields at a time.
+
 The dialog timeout is file-only. Private plugin settings never appear in Core settings. Machines without a confirmed preservation protocol are read-only. Use `client.settings.shareTheme(theme)` for the gateway's shared theme or pass `null` to stop sharing. Core does not reload the application for you. A refused or unconfirmed change is not a success: check the reason and re-read before acting again.
 
 ## Session lists and actions
