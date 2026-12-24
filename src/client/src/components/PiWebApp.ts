@@ -109,7 +109,7 @@ import { applyActiveShortcutPreferences } from "../shortcutPreferences";
 import { extensionShortcutActions } from "../extensionShortcutActions";
 import { canDeleteWorkspace, isWorkspaceDeletionPending, isWorkspaceDeletionRunPending, latestWorkspaceDeletionRuns, pendingWorkspaceDeletionIds, targetWorkspaceIdForRun, workspaceDeletionRunFilter, workspaceRemovalConfirmation } from "../workspaceDeletion";
 import "./SessionCleanupDialog";
-import "./ChatView";
+import { transcriptView } from "../ui/transcriptView";
 import type { ChatView } from "./ChatView";
 import "./PromptEditor";
 import type { PromptEditor } from "./PromptEditor";
@@ -5888,13 +5888,38 @@ export class PiWebApp extends LitElement {
     const conversation = this.conversations.display();
     if (conversation?.view.machineId !== selectedMachineId(state) || conversation.view.sessionId !== session.id) return nothing;
     const { handle, view } = conversation;
-    return html`
-      <chat-view .startsIn=${this.startsIn()} .messageNotes=${this.selectedSessionNotes(state)} .activityNotes=${this.plugins.getActivityNotes(this.state.selectedMachine?.id)} .sessionId=${session.id} .messages=${view.messages} .messageStart=${view.start} .messageEnd=${view.end} .messageTotal=${view.total} .hasMore=${view.start > 0} .hasNewer=${view.end < view.total} .newerCount=${view.newerCount} .loadingMore=${view.reading !== undefined} .loadingNewer=${view.reading === "newer"} .onLoadNewer=${() => { void handle.newer(); }} .onJumpToNewest=${() => { void handle.newest(); }} .transcriptLoading=${view.opening} .transcriptFailed=${view.transcriptFailed} .isSendingPrompt=${view.sending} .isCompacting=${view.status?.isCompacting === true} .pendingMessageCount=${view.status?.pendingMessageCount ?? 0} .status=${view.status} .activity=${view.activity}
-        .onDialogKey=${handle.key}
-        .onDialogLine=${handle.line}
-        .onDialogWidth=${handle.resize}
-        .pendingDialogs=${view.pendingDialogs} .commandLedger=${view.commandReceipts} .onAnswerDialog=${handle.answer} .onCancelDialog=${handle.cancel} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${handle.delivery.clearQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${(id: string, queued: QueuedSessionMessage | undefined) => this.takeBack(handle.delivery, id, queued)} .onLoadMore=${() => this.withChatPrependTransition(() => handle.earlier())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${(text: string) => this.sendFromRenderer(handle.delivery, text)} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginHost.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string, renderer: object) => this.conversations.current() === handle ? this.pluginSessions.ofRenderer(pluginId, renderer) : undefined} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
-    `;
+    const machineId = view.machineId;
+    return transcriptView(view, {
+      onLoadMore: () => { void this.withChatPrependTransition(() => handle.earlier()); },
+      onLoadNewer: () => { void handle.newer(); },
+      onJumpToNewest: () => { void handle.newest(); },
+      onDialogKey: handle.key,
+      onDialogLine: handle.line,
+      onDialogWidth: handle.resize,
+      onAnswerDialog: handle.answer,
+      onCancelDialog: handle.cancel,
+      onClearServerQueue: handle.delivery.clearQueue,
+      onTakeBack: (id, queued) => { void this.takeBack(handle.delivery, id, queued); },
+    }, {
+      startsIn: this.startsIn(),
+      messageNotes: this.selectedSessionNotes(state),
+      activityNotes: this.plugins.getActivityNotes(machineId),
+      onResendMessage: this.handleResendMessage,
+      isPluginCommand: id => this.sessions.isPluginCommand(id),
+      onFocusComposer: () => { void this.focusChatComposer(); },
+      onQuoteSelection: quoted => { this.createPromptEditor().insertText(quoted); },
+      onSendMessage: text => this.sendFromRenderer(handle.delivery, text),
+      onInsertIntoComposer: this.handleRendererInsert,
+      findMessageRenderer: tag => this.plugins.findMessageRenderer(tag, machineId),
+      pluginsIncomplete: this.pluginHost.pluginsIncomplete(machineId),
+      findCodeFenceRenderer: language => this.plugins.findCodeFenceRenderer(language, machineId),
+      findToolRenderer: toolName => this.plugins.findToolRenderer(toolName, machineId),
+      rendererSession: (pluginId, renderer) => this.conversations.current() === handle ? this.pluginSessions.ofRenderer(pluginId, renderer) : undefined,
+      messageActions: this.plugins.getMessageActions(machineId),
+      pluginName: pluginId => this.plugins.pluginName(pluginId, machineId),
+      onMessageActionFailed: this.handleMessageActionFailed,
+      machineSocketConnecting: this.realtime.phaseFor(machineId).kind === "connecting",
+    });
   }
 
   private sessionPromptsMemo: { source: ChatLine[]; prompts: PromptHistoryEntry[] } | undefined;

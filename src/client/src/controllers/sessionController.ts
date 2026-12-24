@@ -48,7 +48,7 @@ import { claimAfterMiss, isClaimOf, provenRowStep, VERIFY_RETRY_MS, type Verific
 import { classifyReadError, QUIET_WINDOW_MS, retryDelayMs, type ReadMiss, type ReadOutcome } from "../sync/readPhase";
 import { statusReadVerdict, type StatusPosition } from "../statusOrder";
 import { activitiesAfterStatuses, activityOutlivesStatus, statusActivityToAdopt } from "../activityAfterStatus";
-import type { ChatLine, MessageDelivery, MessageDeliveryState } from "../components/shared";
+import type { ChatLine, MessageDelivery, MessageDeliveryState } from "../../../transcript.js";
 import { fileCompletionInsertText } from "../promptCompletions";
 import { effectiveWorkspaceUploadFolder, uploadWorkspaceFile } from "../api/workspaceUploads";
 import { SessionSocket, parseSessionSocketEvent, revisionedFrameType, type GlobalSessionEvent, type SessionUiEvent } from "../sessionSocket";

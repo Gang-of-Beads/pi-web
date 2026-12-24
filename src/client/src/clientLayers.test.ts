@@ -9,8 +9,7 @@ const lower = new Set(["api", "controllers", "runtime", "sync"]);
 
 /** Existing bridges, not layer-wide exemptions. Remove each edge when its contract moves out of the UI. */
 const bridges: Record<string, string[]> = {
-  "controllers/sessionController.ts": ["components/shared", "plugins/pluginSessionCommands"],
-  "core/conversations.ts": ["components/shared"],
+  "controllers/sessionController.ts": ["plugins/pluginSessionCommands"],
   "plugins/offeredPages.ts": ["components/ExtensionWidgetPage"],
   "plugins/pluginHostUi.ts": [
     "components/actionMenu", "components/disclosureIcon", "components/modalLayerRegistry", "components/pluginList/PluginList",
@@ -19,7 +18,6 @@ const bridges: Record<string, string[]> = {
   ],
   "plugins/rendererViews.ts": ["components/shared"],
   "plugins/runAskedBy.ts": ["components/shared"],
-  "runtime/conversationDelivery.ts": ["components/shared"],
   "runtime/machineCommandRuns.ts": ["plugins/types"],
   "runtime/terminalRuntime.ts": ["plugins/types"],
   "runtime/workspaceBackend.ts": ["plugins/types"],

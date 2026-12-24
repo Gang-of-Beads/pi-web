@@ -1,10 +1,31 @@
 # PI WEB UI kit
 
-Use the pickers in your own browser page, with or without [Core](core.md). They show the choices you supply. They do not connect to a machine, open a session, change your route or save a preference.
+Import just the parts you need in your browser application. A transcript follows a [Core](core.md) visit. The pickers can also work without Core: they show the choices you supply. None of these elements opens a session, chooses a route or marks a conversation as read.
+
+## Show a conversation
+
+Give the transcript a height and an open visit. It renders the original chat view, including live replies, tool groups, pending messages, command receipts, and extension questions. It uses the visit for history, answers, queue actions and images. It does not start a separate connection or load a plugin host. You decide whether to add a composer and when to mark the session as read.
+
+```ts
+import type { ConversationVisit } from "@gang-of-beads/pi-web/core";
+import { Transcript } from "@gang-of-beads/pi-web/ui/transcript";
+import "@gang-of-beads/pi-web/ui/tokens.css";
+
+function showConversation(host: HTMLElement, visit: ConversationVisit) {
+  const transcript = new Transcript();
+  transcript.className = "pi-web";
+  transcript.style.height = "65vh";
+  transcript.visit = visit;
+  host.append(transcript);
+  return transcript;
+}
+```
+
+An ended visit clears its rows. To show a different conversation, assign its visit to the same element. Remove the element to stop following the visit without closing it. Set `onFocusComposer` or `onQuoteSelection` to connect your own editor. The application handles command choices separately. Use one copy of the UI kit: the transcript registers `pi-web-transcript`, `chat-view` and its rendering elements in the browser's custom element registry.
 
 ## Show a choice
 
-Import the browser entry once. It registers `command-picker`, `model-picker` and `modal-surface`. Do not register other elements under these names or load another copy on the page. The optional stylesheet gives a container with class `pi-web` the same spacing, touch sizes and light and dark colours as PI WEB. It does not style your document body. Load it through your bundler or serve the CSS file yourself.
+Import the pickers entry once. It registers `command-picker`, `model-picker` and `modal-surface`. Do not register other elements under these names or load another copy on the page. The optional stylesheet gives a container with class `pi-web` the same spacing, touch sizes and light and dark colours as PI WEB. It does not style your document body. Load it through your bundler or serve the CSS file yourself.
 
 ```ts
 import "@gang-of-beads/pi-web/ui/tokens.css";

@@ -183,6 +183,7 @@ export class ConversationSelection {
   dispose(): void {
     this.disposed = true;
     this.visit = undefined;
+    notifyAll(this.listeners, undefined, "conversation closed");
     this.listeners.clear();
   }
 

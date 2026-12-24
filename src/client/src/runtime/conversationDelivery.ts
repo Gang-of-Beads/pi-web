@@ -1,5 +1,5 @@
 import type { PromptAttachment, QueuedSessionMessage } from "../../../shared/apiTypes";
-import type { ChatLine } from "../components/shared";
+import type { ChatLine } from "../../../transcript.js";
 import { renamedSessionId } from "../composerScope";
 import { operationKindOf, writeOutgoingOperation, type OutgoingOperation } from "../composerWrites";
 import type { SessionController } from "../controllers/sessionController";

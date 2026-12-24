@@ -1,7 +1,11 @@
-import type { PromptAttachment, QueuedSessionMessage } from "../../../shared/apiTypes";
+import type { DeferredImageRef, ExtensionDialogAnswer, PromptAttachment, QueuedSessionMessage } from "../../../shared/apiTypes";
+import { isRecord } from "../../../shared/unknownValues";
 import { pageCommandOf } from "../../../shared/builtinSlashCommands";
-import type { Conversation, ConversationDraft, ConversationMessage, ConversationSendResult, ConversationSnapshot, ConversationVisit, ConversationWords } from "../../../core.js";
-import type { ChatLine } from "../components/shared";
+import type { Conversation, ConversationDraft, ConversationMessage, ConversationSendResult, ConversationSnapshot, ConversationVisit, ConversationWords, HistoryReader } from "../../../core.js";
+import type { ChatLine } from "../../../transcript.js";
+import { deferredImagePath } from "../api/urls";
+import { resolveAppUrl } from "../appUrl";
+import type { ReadingFence, TrimSide } from "../chatTranscriptStore";
 import { restoreHeldComposerAttachments } from "../composerAttachmentHold";
 import { frozenAttachments, submissionFiles, takeDraftAttachments } from "./attachments";
 import { conversationChoices } from "./models";
@@ -18,6 +22,15 @@ import { returnedWordsNotice, returnWordsToSavedDraft } from "../returnedWords";
 import type { ClientRuntime } from "../runtime/clientRuntime";
 import { recoverQueue } from "../runtime/conversationDelivery";
 import { notifyAll } from "../runtime/notifyAll";
+
+function validImageRef(value: unknown): value is DeferredImageRef {
+  if (!isRecord(value)) return false;
+  const index = value["index"];
+  if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) return false;
+  if (("toolCallId" in value) === ("entryId" in value)) return false;
+  const id = "toolCallId" in value ? value["toolCallId"] : value["entryId"];
+  return typeof id === "string" && id.trim() !== "" && id !== "." && id !== ".." && !/[\uD800-\uDFFF]/u.test(id);
+}
 
 type Handle = NonNullable<ReturnType<ClientRuntime["conversations"]["current"]>>;
 
@@ -65,6 +78,7 @@ interface ReturnedWords {
  */
 export class ClientConversations {
   private readonly visits = new WeakMap<Handle, ConversationVisit>();
+  private readonly readers = new WeakMap<Handle, Set<HistoryReader>>();
   private readonly wordListeners = new Set<(words: ConversationWords) => void>();
   /** Who follows the draft of each visit; only the visit on screen is ever told. */
   private readonly draftFollowers = new WeakMap<Handle, Set<() => void>>();
@@ -195,12 +209,61 @@ export class ClientConversations {
     });
   }
 
+  /** One visit can have several readers. If they disagree, keep the whole edge rather than displacing either reader. */
+  readFence(key: string, side: TrimSide): ReadingFence | undefined {
+    const handle = this.client.conversations.current();
+    const readers = handle === undefined ? undefined : this.readers.get(handle);
+    if (readers === undefined || readers.size === 0) return undefined;
+    const view = handle?.snapshot();
+    if (view === undefined || key !== machineSessionKey(view.machineId, view.sessionId) || view.end <= view.start) return undefined;
+    const edge = side === "top" ? view.start : view.end - 1;
+    let entryId: string | null | undefined;
+    for (const read of [...readers]) {
+      if (!readers.has(read)) continue;
+      try {
+        const id = read(side);
+        if (id !== undefined) entryId = typeof id === "string" && id !== "" && (entryId === undefined || id === entryId) ? id : null;
+      } catch (error) {
+        console.error("A history reader failed", error);
+      }
+      if (this.client.conversations.current() !== handle) return undefined;
+    }
+    return entryId === undefined ? undefined : { edge, entryId: entryId ?? undefined };
+  }
+
   private visit(handle: Handle): ConversationVisit {
     const known = this.visits.get(handle);
     if (known !== undefined) return known;
-    const snapshot = (): ConversationSnapshot | undefined => handle.snapshot();
+    const seen = new WeakSet<ConversationSnapshot>();
+    const snapshot = (): ConversationSnapshot | undefined => {
+      const view = handle.snapshot();
+      if (view !== undefined) seen.add(view);
+      return view;
+    };
+    const queued = (view: ConversationSnapshot | undefined, id: string) => view?.status?.queuedMessages.find(row => row.clientMessageId === id);
     const visit: ConversationVisit = Object.freeze({
       snapshot,
+      onDidChange: (listener: () => void) => {
+        if (this.client.conversations.current() !== handle) return () => undefined;
+        const release = this.client.conversations.subscribe(() => {
+          if (this.client.conversations.current() !== handle) release();
+          listener();
+        });
+        return release;
+      },
+      protectHistory: (read: HistoryReader) => {
+        if (this.client.conversations.current() !== handle) return () => undefined;
+        const readers = this.readers.get(handle) ?? new Set<HistoryReader>();
+        this.readers.set(handle, readers);
+        const measure: HistoryReader = side => read(side);
+        readers.add(measure);
+        return () => { readers.delete(measure); };
+      },
+      imageUrl: (ref: DeferredImageRef) => {
+        const view = snapshot();
+        if (view === undefined || !validImageRef(ref)) return undefined;
+        return resolveAppUrl(deferredImagePath({ id: view.sessionId, cwd: view.cwd }, ref, view.machineId));
+      },
       ...conversationChoices(this.client.sessions, snapshot),
       answerCommand: async (id: string, value: string) => this.client.conversations.current() === handle
         ? this.client.sessions.respondToCommand(id, value) : { kind: "left" } as const,
@@ -218,12 +281,19 @@ export class ClientConversations {
         if (command !== undefined) return { kind: "pageCommand", command: command.name, argument: command.argument };
         return handle.delivery.send({ text: message.text, files, ...joining(handle.snapshot()?.status, message.behavior) });
       },
-      takeBack: (clientMessageId: string) => handle.delivery.takeBack(clientMessageId),
+      takeBack: (id: string, displayed?: ConversationSnapshot) => {
+        const previous = displayed !== undefined && seen.has(displayed) ? displayed : undefined;
+        return handle.delivery.takeBack(id, queued(handle.snapshot(), id) ?? queued(previous, id));
+      },
+      clearQueue: () => handle.delivery.clearQueue(handle.snapshot()?.status?.queuedMessages ?? []),
       stop: () => handle.delivery.stop(),
       earlier: () => handle.earlier(),
       newer: () => handle.newer(),
       newest: () => handle.newest(),
-      answerDialog: (dialogId: string, answer: boolean | string) => handle.answer(dialogId, answer),
+      answerDialog: (dialogId: string, answer: ExtensionDialogAnswer) => handle.answer(dialogId, answer),
+      sendDialogKey: handle.key,
+      selectDialogLine: handle.line,
+      resizeDialogScreen: handle.resize,
       cancelDialog: (dialogId: string) => handle.cancel(dialogId),
       draft: this.draft(handle),
     });

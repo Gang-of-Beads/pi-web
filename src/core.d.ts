@@ -1,5 +1,6 @@
 /** Browser-only client for an application that owns its page, routes and interaction. */
-import type { CommandOption, FoldedMarkdownSection, ModelChoiceScope, PiWebConfigValues, PiWebSharedThemeConfig, PromptAttachment, SessionModel, SessionModelCatalogEntry, SessionStatus, SessionTreeNavigateResult, SessionTreeNode, SessionTreeSummaryChoice, SessionUnreadSummary, SlashCommand, WorkspaceTrustResponse } from "./shared/apiTypes.js";
+import type { ChatLine, ChatPart } from "./transcript.js";
+import type { CommandOption, DeferredImageRef, ExtensionDialogAnswer, FoldedMarkdownSection, PendingExtensionDialog, SessionActivity, ModelChoiceScope, PiWebConfigValues, PiWebSharedThemeConfig, PromptAttachment, SessionModelCatalogEntry, SessionStatus, SessionTreeNavigateResult, SessionTreeNode, SessionTreeSummaryChoice, SessionUnreadSummary, SlashCommand, WorkspaceTrustResponse } from "./shared/apiTypes.js";
 export type { ModelChoiceScope } from "./shared/apiTypes.js";
 import type { FleetMachinesSnapshot, FleetOpenResult, FleetSession, FleetSessionsSnapshot, ProjectFolderListing, ProjectFolderListingRequest, TerminalCommandRunStatus, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 export type { FleetCoverage, FleetMachine, FleetMachinesSnapshot, FleetOpenResult, FleetReachability, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
@@ -196,75 +197,17 @@ export interface Place {
   openWorkspace(workspaceId: string): Promise<boolean>;
 }
 
-/**
- * One part of a row. May gain members: for a `type` you do not know, draw the part's `text` when it
- * has one, and nothing otherwise. The members named only by their `type` carry fields this contract
- * does not describe yet, and any part may carry members it does not name, which may change: do not
- * read them.
- */
-export type ConversationPart =
-  | { readonly type: "text"; readonly text: string }
-  | { readonly type: "thinking"; readonly text: string }
-  | {
-    readonly type: "toolExecution";
-    readonly toolCallId?: string;
-    readonly toolName: string;
-    /** One line naming the call, as PI WEB's own frontend titles it. */
-    readonly summary: string;
-    readonly status: "pending" | "running" | "success" | "error";
-    readonly args?: unknown;
-    readonly resultText?: string;
-    readonly details?: unknown;
-  }
-  | {
-    /** An extension's custom message or entry. */
-    readonly type: "custom";
-    readonly tag: string;
-    readonly kind: "message" | "entry";
-    readonly payload: unknown;
-    /** A message's content, pi's default when nothing draws it. */
-    readonly text?: string;
-    /** The lines the extension's own pi renderer draws, when the machine has them. */
-    readonly drawn?: readonly string[];
-  }
-  /** Base64 when loaded inline. Deferred history images have no data in this version. */
-  | { readonly type: "image"; readonly mimeType: string; readonly data?: string }
-  | { readonly type: "skillInvocation" | "skillRead" | "toolCall" | "toolResult" | "extensionNotice" | "empty" };
+type Frozen<T> = T extends object ? { readonly [K in keyof T]: Frozen<T[K]> } : T;
 
-/** One row of a conversation. It may carry members this contract does not name, which may change: do not read them. */
-export interface ConversationRow {
-  readonly role: "user" | "assistant" | "tool" | "system" | "bash" | "skill";
-  readonly parts: readonly ConversationPart[];
-  readonly meta?: {
-    readonly timestamp?: string;
-    /**
-     * On a message this browser wrote, where it stands: `sending` and `takingBack` are this
-     * device's until the machine answers; `received`, `queued` and `delivered` are the machine's.
-     * `clientMessageId` names it to `takeBack`.
-     */
-    readonly delivery?: {
-      readonly clientMessageId: string;
-      readonly state: "sending" | "takingBack" | "received" | "queued" | "delivered";
-      readonly kind?: "steer" | "followUp";
-    };
-  };
-}
+/** More kinds may be added. Display the original text of a part you do not recognize when it has one. */
+export type ConversationPart = Frozen<ChatPart>;
+/** The same row object is reused while its content is unchanged. Entry ids, not visible row indices, identify history boundaries. */
+export type ConversationRow = Frozen<ChatLine>;
+/** Answer confirm with a boolean, select with an offered option, input and editor with text. Custom dialogs use screen controls or a card submission. */
+export type ConversationDialog = Frozen<PendingExtensionDialog>;
 
-/**
- * A question one of the session's extensions waits on. An application that draws one itself answers `confirm` with true or
- * false, `select` with one of `options`, and `input` and `editor` with a string. A `custom` one is
- * a screen the extension draws or a card it declared. This client does not render it. May gain kinds: offer cancellation for any you cannot draw.
- */
-export interface ConversationDialog {
-  readonly dialogId: string;
-  readonly kind: "confirm" | "select" | "input" | "editor" | "custom";
-  readonly title: string;
-  readonly message?: string;
-  readonly options?: readonly string[];
-  readonly placeholder?: string;
-  /** The text an `editor` question opens with. */
-  readonly prefill?: string;
-}
+/** A boundary measured just before trimming. Null keeps the current edge when no stable entry is available. */
+export type HistoryReader = (side: "top" | "bottom") => string | null | undefined;
 
 /**
  * A conversation as the page holds it now. Frozen, and replaced by a new object on every change;
@@ -287,6 +230,10 @@ export interface ConversationSnapshot {
   readonly transcriptFailed: string | undefined;
   /** The rows in hand, oldest first. */
   readonly messages: readonly ConversationRow[];
+  readonly sending: boolean;
+  readonly reading: "earlier" | "newer" | undefined;
+  readonly newerCount: number;
+  readonly activity: Frozen<SessionActivity> | undefined;
   /**
    * The window in hand, counted in the machine's entries and not in rows (several entries may draw
    * as one row): entries `start` to `end` of `total`. Earlier ones exist while `start > 0`, newer
@@ -308,15 +255,7 @@ export interface ConversationSnapshot {
 }
 
 /** The machine's current choice and session totals. Context estimates can be unknown even when totals are known. */
-export interface ConversationStatus {
-  readonly isStreaming: boolean;
-  readonly isCompacting: boolean;
-  readonly model?: Readonly<SessionModel>;
-  readonly thinkingLevel?: string;
-  readonly tokens: Readonly<SessionStatus["tokens"]>;
-  readonly cost: number;
-  readonly contextUsage?: Readonly<NonNullable<SessionStatus["contextUsage"]>>;
-}
+export type ConversationStatus = Frozen<SessionStatus>;
 
 export type ConversationModel = Readonly<SessionModelCatalogEntry>;
 
@@ -333,6 +272,7 @@ export interface CommandReceipt {
   readonly id: string;
   readonly text: string;
   readonly issuedAt: number;
+  readonly afterRowKey?: string;
   readonly state: "pending" | "accepted" | "running" | "ok" | "failed";
   readonly resultText?: string;
   readonly resultFormat?: "markdown";
@@ -414,6 +354,12 @@ export type ConversationTakeBackResult = "withdrawnHere" | "sentToMachine" | "no
  */
 export interface ConversationVisit {
   snapshot(): ConversationSnapshot | undefined;
+  /** Also called when the visit ends. The subscription then releases itself. */
+  onDidChange(listener: () => void): () => void;
+  /** Measure synchronously at merge time without changing the visit. Return an entry id to protect it, null to protect the edge or undefined to allow normal trimming. */
+  protectHistory(read: HistoryReader): () => void;
+  /** Resolve a historical image on the original machine. An ended visit has no image URL. */
+  imageUrl(ref: DeferredImageRef): string | undefined;
   listCommands(): Promise<ChoiceList<Readonly<SlashCommand>>>;
   answerCommand(requestId: string, value: string): Promise<CommandAnswer>;
   cancelCommand(requestId: string): "cancelled" | "gone" | "left";
@@ -436,16 +382,24 @@ export interface ConversationVisit {
    * page answers itself is not sent and answers `pageCommand`.
    */
   send(message: ConversationMessage): Promise<ConversationSendResult>;
-  /** Take back a message this browser wrote that the agent has not taken yet (`meta.delivery`). */
-  takeBack(clientMessageId: string): Promise<ConversationTakeBackResult>;
+  /**
+   * Request withdrawal of a message this browser wrote before the agent takes it. Use its `meta.delivery.clientMessageId`.
+   * Supply the snapshot that drew the control to retain the queued copy if the status changes before the click.
+   */
+  takeBack(clientMessageId: string, displayed?: ConversationSnapshot): Promise<ConversationTakeBackResult>;
   /** Stop the running turn. Messages still queued come back through `onDidReceiveWords`. */
   stop(): Promise<void>;
+  /** Return pending messages without stopping the active turn. */
+  clearQueue(): Promise<void>;
   /** Read the rows before `start`, the rows after `end`, or the newest rows. */
   earlier(): Promise<void>;
   newer(): Promise<void>;
   newest(): Promise<void>;
   /** Answer a question the frontend drew itself (ConversationDialog). The machine checks the answer against the question. */
-  answerDialog(dialogId: string, answer: boolean | string): Promise<void>;
+  answerDialog(dialogId: string, answer: ExtensionDialogAnswer): Promise<void>;
+  sendDialogKey(dialogId: string, key: string): Promise<void>;
+  selectDialogLine(dialogId: string, line: number, text: string): Promise<void>;
+  resizeDialogScreen(dialogId: string, width: number): Promise<void>;
   /** Close a question unanswered, as the reader's Cancel does. */
   cancelDialog(dialogId: string): Promise<void>;
   /** The session's draft as this browser keeps it; see ConversationDraft. */

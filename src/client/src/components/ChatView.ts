@@ -3,7 +3,7 @@ import { disclosureIconStyle, renderDisclosureIcon } from "./disclosureIcon";
 import { renderCheckIcon, renderCopyIcon, renderCrossIcon, renderDoubleCheckIcon, renderPendingRingIcon, renderRecallIcon, renderResendIcon, renderRunIcon, uiIconStyle } from "./uiIcons.js";
 import { deferredImagePath } from "../api/urls";
 import { resolveAppUrl } from "../appUrl";
-import type { FoldedMarkdown, SessionRef } from "../../../shared/apiTypes";
+import type { DeferredImageRef, FoldedMarkdown, SessionRef } from "../../../shared/apiTypes";
 import { showsJumpToBottom } from "../chatScrollPosition";
 import { ScrollFollowGate, TOUCH_SETTLE_MS } from "../scrollFollowGate";
 import { drawnWaitingCards, shownWaitingCards, type ShownWaiting, type WaitingCards } from "../waitingSlotHold";
@@ -724,7 +724,7 @@ export class ChatView extends LitElement {
    * the only remaining copy of what was sent.
    */
   @property({ attribute: false }) onResendMessage?: (prompt: SentPrompt) => void | Promise<void>;
-  @property({ attribute: false }) onClearServerQueue?: (queued: QueuedSessionMessage[]) => void;
+  @property({ attribute: false }) onClearServerQueue?: (queued: QueuedSessionMessage[]) => void | Promise<void>;
   /** Whether a queued command is one this page sent for a plugin, which is not the reader's message. */
   @property({ attribute: false }) isPluginCommand: (commandClientMessageId: string | undefined) => boolean = () => false;
   /**
@@ -760,6 +760,7 @@ export class ChatView extends LitElement {
   @state() private copiedMessageKey: string | undefined;
   @property() machineId = "local";
   @property() sessionCwd?: string;
+  @property({ attribute: false }) deferredImageUrl?: (ref: DeferredImageRef) => string | undefined;
   /** When this browser first saw the current turn working, and a clock to age it. */
   @state() private turnStartedAtMs: number | undefined;
   @state() private turnNowMs = 0;
@@ -1171,7 +1172,7 @@ export class ChatView extends LitElement {
     this.scrollController.flushScheduledSave();
   };
   private readonly handleClearServerQueue = (): void => {
-    this.onClearServerQueue?.(this.status?.queuedMessages ?? []);
+    void this.onClearServerQueue?.(this.status?.queuedMessages ?? []);
   };
   override connectedCallback(): void {
     super.connectedCallback();
@@ -1947,7 +1948,7 @@ export class ChatView extends LitElement {
     if (serverQueued.length === 0 || !sessionWorking(this.status) || this.onClearServerQueue === undefined) return null;
     return html`
       <div class="queued-strip">
-        <button type="button" class="queued-clear-button" title="Clear queued messages without stopping active work" @click=${() => { this.onClearServerQueue?.(serverQueued); }}>Clear queue</button>
+        <button type="button" class="queued-clear-button" title="Clear queued messages without stopping active work" @click=${() => { void this.onClearServerQueue?.(serverQueued); }}>Clear queue</button>
       </div>
     `;
   }
@@ -2658,7 +2659,10 @@ export class ChatView extends LitElement {
     if (part.type === "skillRead") return this.renderSkillRead(part, key, index);
     if (part.type === "image") {
       const source = chatImagePartSource(part, this.imageScope());
-      if ("ref" in part && source.appPath) return this.renderDeferredImage(deferredImageKey(part.ref), resolveAppUrl(source.src), source.alt);
+      if ("ref" in part && source.appPath) {
+        const url = this.deferredImageUrl === undefined ? resolveAppUrl(source.src) : this.deferredImageUrl(part.ref);
+        return url === undefined ? nothing : this.renderDeferredImage(deferredImageKey(part.ref), url, source.alt);
+      }
       const { src, alt } = source;
       return html`<img class="part chat-image" src=${src} alt=${alt} loading="lazy" decoding="async" role="button" tabindex="0" title="Click to enlarge" @load=${this.onImageLoad} @click=${() => { this.openImageZoom(src, alt); }} @keydown=${(event: KeyboardEvent) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); this.openImageZoom(src, alt); } }} />`;
     }

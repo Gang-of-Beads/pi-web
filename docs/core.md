@@ -4,7 +4,7 @@ Use `@gang-of-beads/pi-web/core` to build a browser application against a runnin
 
 To add a panel or a command to the official application instead, write a [browser plugin](plugin-api.md). The lightweight plugin API package does not contain the client runtime.
 
-To reuse the official pickers without adopting the page, see the [optional UI kit](ui-kit.md).
+To reuse the official transcript or pickers without adopting the page, see the [optional UI kit](ui-kit.md).
 
 ## Start a client
 
@@ -46,7 +46,7 @@ Keep the visit you opened. Switching sessions ends it, even if you come back to 
 - `written` means the browser stored the message, **not** that the agent read it. Follow the row with that `clientMessageId`. Do not add another sender or resend after a disconnect. `notStored` means nothing was sent; `empty` is an empty submission.
 - A `pageCommand` result, such as `/model`, is for your application to handle. Core did not send it. Normal text steers a running turn by default; use `behavior: "followUp"` to wait for it to finish.
 - `visit.draft.read()` and `write(text)` use the session's draft in this browser. `send` does not clear the field. If you follow `conversation.onDidReceiveWords`, place returned text under the event's **machine and session**, not whichever input now has focus. Without a listener, returned words go to the saved draft.
-- `visit.takeBack(id)` requests a withdrawal. `visit.stop()` stops the current turn and returns waiting messages. Leaving a conversation or disposing a client does not mean Stop.
+- `visit.takeBack(id)` requests withdrawal before the agent takes the message. Pass the `meta.delivery.clientMessageId` of a message this browser wrote. `visit.stop()` stops the current turn and returns waiting messages. Leaving a conversation or disposing a client does not mean Stop.
 - An application can draw text, confirmation and selection questions from `pendingDialogs` and call `answerDialog` or `cancelDialog` on the visit. Do not silently accept a custom question you cannot draw.
 
 To start a session, use `client.place.read()` and its change subscription. Select the machine, project and workspace with `openMachine`, `openProject` and `openWorkspace`, checking each result. `client.conversation.start()` reports whether creation started; use the visit it opens, not a guessed session id.
@@ -62,6 +62,18 @@ Use the actual `Project` and `Workspace` objects from the **current** `client.pl
 `previewMove(project, name)` previews a real directory rename. Show the name check and blockers to the reader. Only call the returned `commit()` after the reader approves the move. A machine that cannot check the previous path refuses the move. The move can also change paths for nested projects, workspaces and sessions. A moved selection is cleared. Read the new place before navigating.
 
 When a non-main workspace offers `removal`, show the provider's confirmation before calling `removeWorkspace(workspace)`. A `done` response here means a **run** was created, not that its work succeeded. Check its status in `removals(project)` and call `refreshWorkspaces(project)` after it succeeds. The provider precondition stays private.
+
+## Follow a transcript
+
+Read `visit.snapshot()` after subscribing with `visit.onDidChange`. The last notification after leaving reports no snapshot. Release your subscription when you stop drawing the visit. Opening it again gives you a new visit. A notification does not mean a person has read the rows.
+
+`messages` contains the displayed rows, including grouped tool parts, skill reads and extension output. `start`, `end` and `total` count machine entries, not drawn rows. Check `opening`, `transcriptFailed` and `reading` before offering another page. Use `earlier()`, `newer()` or `newest()` on the visit. For a deferred image part with a `ref`, `visit.imageUrl(part.ref)` returns a browser-ready address or `undefined` after leaving. Do not resolve it again.
+
+A custom scroller can call `visit.protectHistory(side => ...)`. When a page would discard rows, return the `meta.entryId` of a row to keep near the requested edge. Return `null` when the current edge must stay but no stable ID is available, or `undefined` for normal trimming. Release the returned subscription when the scroller leaves. The [transcript component](ui-kit.md#show-a-conversation) does this for you.
+
+Use `visit.takeBack(clientMessageId, snapshot)` with the snapshot that drew a queued message. If a status update overtakes the click, Core can still recover the original text and image count. A snapshot from another visit is ignored.
+
+`clearQueue()` asks to return queued messages without stopping the active turn. For an extension that draws its own screen, forward its inputs through `sendDialogKey`, `selectDialogLine` and `resizeDialogScreen` on the same visit. `answerDialog` also accepts a card submission. A normal command choice still uses `answerCommand`.
 
 ## Settings
 

@@ -4,7 +4,9 @@ import ts from "typescript";
 
 const publicApiDeclarationPaths = [
   "core.d.ts",
+  "transcript.d.ts",
   "ui/pickers.d.ts",
+  "ui/transcript.d.ts",
   "ui/tokens.css.d.ts",
   "plugin-api.d.ts",
   "server-plugin-api.d.ts",
@@ -47,6 +49,9 @@ const pluginConsumerCompilerModes = [
 export async function smokeInstalledPluginApi({ packageRoot, fixtureRoot, repoRoot }) {
   await assertPublicApiBaseline(packageRoot, repoRoot);
   await assertInstalledDeclarationArtifacts(packageRoot);
+  for (const asset of ["core.js", "ui/pickers.js", "ui/transcript.js", "ui/tokens.css"]) {
+    if (!(await readFile(join(packageRoot, "dist", asset))).length) throw new Error(`Empty installed browser entry: ${asset}`);
+  }
   await assertExampleCompatibilityFloor(packageRoot);
 
   const consumerRoot = join(fixtureRoot, "plugin-api-consumers");
@@ -110,7 +115,7 @@ async function assertPublicApiBaseline(packageRoot, repoRoot) {
   for (const declarationPath of publicApiDeclarationPaths) {
     const [actual, baseline] = await Promise.all([
       readFile(join(packageRoot, "dist", declarationPath), "utf8"),
-      readFile(declarationPath === "core.d.ts" || declarationPath.startsWith("ui/") ? join(repoRoot, "src", declarationPath) : join(repoRoot, "test-fixtures", "plugin-api-baseline", declarationPath), "utf8"),
+      readFile(declarationPath === "core.d.ts" || declarationPath === "transcript.d.ts" || declarationPath.startsWith("ui/") ? join(repoRoot, "src", declarationPath) : join(repoRoot, "test-fixtures", "plugin-api-baseline", declarationPath), "utf8"),
     ]);
     if (normalizeLineEndings(actual) !== normalizeLineEndings(baseline)) {
       throw new Error(`Installed public API declaration differs from its committed baseline; update it only for an intentional API change: ${declarationPath}`);
@@ -161,6 +166,7 @@ function assertPublicApiResolution(consumerPath, compilerOptions, packageRoot) {
   const expectedDeclarations = new Map([
     ["@gang-of-beads/pi-web/core", join(packageRoot, "dist", "core.d.ts")],
     ["@gang-of-beads/pi-web/ui/pickers", join(packageRoot, "dist", "ui", "pickers.d.ts")],
+    ["@gang-of-beads/pi-web/ui/transcript", join(packageRoot, "dist", "ui", "transcript.d.ts")],
     ["@gang-of-beads/pi-web/ui/tokens.css", join(packageRoot, "dist", "ui", "tokens.css.d.ts")],
     ["@gang-of-beads/pi-web/plugin-api", join(packageRoot, "dist", "plugin-api.d.ts")],
     ["@gang-of-beads/pi-web/server-plugin-api", join(packageRoot, "dist", "server-plugin-api.d.ts")],
@@ -176,6 +182,8 @@ function assertPublicApiResolution(consumerPath, compilerOptions, packageRoot) {
     "@gang-of-beads/pi-web/plugin-api/unstable",
     "@gang-of-beads/pi-web/dist/core",
     "@gang-of-beads/pi-web/dist/ui/pickers",
+    "@gang-of-beads/pi-web/dist/ui/transcript",
+    "@gang-of-beads/pi-web/dist/ui/tokens.css",
     "@gang-of-beads/pi-web/dist/plugin-api",
     "@gang-of-beads/pi-web/dist/shared/pluginApiTypes",
     "@gang-of-beads/pi-web/package.json",

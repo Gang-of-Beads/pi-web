@@ -33,6 +33,7 @@ function startClient(signal: AbortSignal, dispose: () => void): PiWebClient {
   const visible = () => document.visibilityState === "visible";
   const client: ClientRuntime = new ClientRuntime({
     visible,
+    readFence: (key, side) => conversations.readFence(key, side),
     opensPreferredSession: () => false,
     unreadChanged: id => { marks.changed(id); },
     pinsChanged: id => { marks.changed(id); },
