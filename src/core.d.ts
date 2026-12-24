@@ -21,6 +21,8 @@ export interface PiWebClient {
   readonly projects: Projects;
   readonly conversation: Conversation;
   readonly notices: Notices;
+  /** Called once when the client closes, immediately if it is already closed. */
+  onDidDispose(listener: () => void): () => void;
   /** Release browser resources and end visits. Does not stop work running on a machine. */
   dispose(): void;
 }

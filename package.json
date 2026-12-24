@@ -18,6 +18,10 @@
       "types": "./dist/ui/composer.d.ts",
       "import": "./dist/ui/composer.js"
     },
+    "./ui/sessions": {
+      "types": "./dist/ui/sessions.d.ts",
+      "import": "./dist/ui/sessions.js"
+    },
     "./ui/transcript": {
       "types": "./dist/ui/transcript.d.ts",
       "import": "./dist/ui/transcript.js"
@@ -41,6 +45,7 @@
       "core": ["dist/core.d.ts"],
       "ui/pickers": ["dist/ui/pickers.d.ts"],
       "ui/composer": ["dist/ui/composer.d.ts"],
+      "ui/sessions": ["dist/ui/sessions.d.ts"],
       "ui/transcript": ["dist/ui/transcript.d.ts"],
       "ui/tokens.css": ["dist/ui/tokens.css.d.ts"],
       "plugin-api": [

@@ -51,7 +51,7 @@ Keep the visit you opened. Switching sessions ends it, even if you come back to 
 
 To start a session, use `client.place.read()` and its change subscription. Select the machine, project and workspace with `openMachine`, `openProject` and `openWorkspace`, checking each result. `client.conversation.start()` reports whether creation started; use the visit it opens, not a guessed session id.
 
-Call `stopWatching()` when the list leaves your view and `client.dispose()` when your application leaves the page. Create only one active client per page. Do not start it inside the official application: that page already owns a client. A new mount needs a new client. Stop using the previous client after disposal: existing visits are inert, opening a session returns `superseded`, starting a conversation throws, and a refresh can reject with `AbortError`. Disposal itself is safe to repeat. The session daemon keeps running.
+Use `client.onDidDispose(listener)` to release a view when its client closes. The listener runs immediately for an already closed client. Call `stopWatching()` when the list leaves your view and `client.dispose()` when your application leaves the page. Create only one active client per page. Do not start it inside the official application: that page already owns a client. A new mount needs a new client. Stop using the previous client after disposal: existing visits are inert, opening a session returns `superseded`, starting a conversation throws, and a refresh can reject with `AbortError`. Disposal itself is safe to repeat. The session daemon keeps running.
 
 ## Projects and workspaces
 

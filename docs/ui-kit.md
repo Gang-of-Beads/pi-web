@@ -2,6 +2,28 @@
 
 Import just the parts you need in your browser application. A transcript follows a [Core](core.md) visit. The pickers can also work without Core: they show the choices you supply. None of these elements opens a session, chooses a route or marks a conversation as read.
 
+## List sessions
+
+Use `SessionList` to follow the Core board of one machine. The list shows the machine's rows in board order, with the current conversation, fresh global pins, unread activity and known running turns. It registers `pi-web-session-list`. You own navigation, including whether to show a session at all.
+
+```ts
+import type { FleetSession, PiWebClient } from "@gang-of-beads/pi-web/core";
+import { SessionList } from "@gang-of-beads/pi-web/ui/sessions";
+import "@gang-of-beads/pi-web/ui/tokens.css";
+
+function showSessions(host: HTMLElement, client: PiWebClient, choose: (row: FleetSession) => void) {
+  const list = new SessionList();
+  list.className = "pi-web";
+  list.client = client;
+  list.machineId = "local";
+  list.onSelect = choose;
+  host.append(list);
+  return list;
+}
+```
+
+Changing `machineId` follows another board without switching the open conversation. The list distinguishes loading, partial and failed results from a complete empty list. Rows shown only from browser memory are not actionable. `onSelect` receives a live row; it does not open the session or mark it read. To open it, pass the row to `client.fleet.openSession` and check the result. Remove the list to release its subscriptions. Disposing the client also clears its list.
+
 ## Show a conversation
 
 Give the transcript a height and an open visit. It renders the original chat view, including live replies, tool groups, pending messages, command receipts, and extension questions. It uses the visit for history, answers, queue actions and images. It does not start a separate connection or load a plugin host. You decide whether to add a composer and when to mark the session as read.

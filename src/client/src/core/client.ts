@@ -91,7 +91,16 @@ function startClient(signal: AbortSignal, dispose: () => void): PiWebClient {
     if (!signal.aborted) await client.projects.loadProjects();
   });
   const ready = Promise.race([initial, closed]);
-  return Object.freeze({ ready, fleet, projects, settings, sessions: marks.api, place: places.api, conversation: conversations.api, notices: notices.api, dispose });
+  const onDidDispose = (listener: () => void) => {
+    if (signal.aborted) {
+      listener();
+      return () => undefined;
+    }
+    const notify = () => { listener(); };
+    signal.addEventListener("abort", notify, { once: true });
+    return () => { signal.removeEventListener("abort", notify); };
+  };
+  return Object.freeze({ ready, fleet, projects, settings, sessions: marks.api, place: places.api, conversation: conversations.api, notices: notices.api, onDidDispose, dispose });
 }
 
 function clientFleet(client: ClientRuntime, signal: AbortSignal): Fleet {

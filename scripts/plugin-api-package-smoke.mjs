@@ -8,6 +8,7 @@ const publicApiDeclarationPaths = [
   "ui/pickers.d.ts",
   "ui/transcript.d.ts",
   "ui/composer.d.ts",
+  "ui/sessions.d.ts",
   "ui/tokens.css.d.ts",
   "plugin-api.d.ts",
   "server-plugin-api.d.ts",
@@ -50,7 +51,7 @@ const pluginConsumerCompilerModes = [
 export async function smokeInstalledPluginApi({ packageRoot, fixtureRoot, repoRoot }) {
   await assertPublicApiBaseline(packageRoot, repoRoot);
   await assertInstalledDeclarationArtifacts(packageRoot);
-  for (const asset of ["core.js", "ui/pickers.js", "ui/transcript.js", "ui/composer.js", "ui/tokens.css"]) {
+  for (const asset of ["core.js", "ui/pickers.js", "ui/transcript.js", "ui/composer.js", "ui/sessions.js", "ui/tokens.css"]) {
     if (!(await readFile(join(packageRoot, "dist", asset))).length) throw new Error(`Empty installed browser entry: ${asset}`);
   }
   await assertExampleCompatibilityFloor(packageRoot);
@@ -167,6 +168,7 @@ function assertPublicApiResolution(consumerPath, compilerOptions, packageRoot) {
   const expectedDeclarations = new Map([
     ["@gang-of-beads/pi-web/core", join(packageRoot, "dist", "core.d.ts")],
     ["@gang-of-beads/pi-web/ui/pickers", join(packageRoot, "dist", "ui", "pickers.d.ts")],
+    ["@gang-of-beads/pi-web/ui/sessions", join(packageRoot, "dist", "ui", "sessions.d.ts")],
     ["@gang-of-beads/pi-web/ui/composer", join(packageRoot, "dist", "ui", "composer.d.ts")],
     ["@gang-of-beads/pi-web/ui/transcript", join(packageRoot, "dist", "ui", "transcript.d.ts")],
     ["@gang-of-beads/pi-web/ui/tokens.css", join(packageRoot, "dist", "ui", "tokens.css.d.ts")],
@@ -184,6 +186,7 @@ function assertPublicApiResolution(consumerPath, compilerOptions, packageRoot) {
     "@gang-of-beads/pi-web/plugin-api/unstable",
     "@gang-of-beads/pi-web/dist/core",
     "@gang-of-beads/pi-web/dist/ui/pickers",
+    "@gang-of-beads/pi-web/dist/ui/sessions",
     "@gang-of-beads/pi-web/dist/ui/composer",
     "@gang-of-beads/pi-web/dist/ui/transcript",
     "@gang-of-beads/pi-web/dist/ui/tokens.css",
