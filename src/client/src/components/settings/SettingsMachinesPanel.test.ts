@@ -59,6 +59,7 @@ function flatten(template: TemplateResult): string {
 describe("settings-machines-panel", () => {
   it("renders machine names, kinds, and the add button", () => {
     const panel = new SettingsMachinesPanel();
+    panel.onAdd = () => undefined;
     panel.machines = [machine("local", { kind: "local", name: "Local" }), machine("remote-a")];
 
     const text = flatten(panel.render());

@@ -10,6 +10,7 @@ import { fetchWithDeadline } from "../api/requestDeadline";
 export interface PluginManifestEntry {
   id: string;
   module: string;
+  bundled?: true;
   backendRevision?: string;
   machineSpecific: boolean;
   /** The plugin's own `plugins.<id>.settings` on the machine that serves the manifest; absent when unconfigured. */
@@ -63,6 +64,7 @@ export async function loadExternalPlugins(manifestUrl = "pi-web-plugins/manifest
       const registration: PiWebPluginRegistration = {
         id: options.machineId === undefined ? entry.id : machineScopedPluginId(options.machineId, entry.id),
         plugin,
+        ...(entry.bundled === true ? { bundled: true } : {}),
         machineSpecific: entry.machineSpecific,
         ...(entry.settings === undefined ? {} : { settings: entry.settings }),
         ...(entry.sessionCommands === undefined ? {} : { sessionCommands: entry.sessionCommands }),
@@ -128,6 +130,7 @@ function parseManifest(value: unknown): PluginManifest {
     return {
       id,
       module: entry["module"],
+      ...(entry["scope"] === "bundled" ? { bundled: true as const } : {}),
       ...(parseBackendRevision(entry["backendRevision"])),
       machineSpecific: parseMachineSpecific(entry["machineSpecific"]),
       ...(isRecord(entry["settings"]) ? { settings: entry["settings"] } : {}),

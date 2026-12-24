@@ -338,7 +338,7 @@ export class SettingsDialog extends LitElement {
           .machineAvailability=${this.machineAvailability}
           .foreground=${this.machinesForeground}
           .onMachinesVisibilityChange=${this.onMachinesVisibilityChange}
-          .onAdd=${() => this.onAddMachine?.()}
+          .onAdd=${this.onAddMachine}
           .onRename=${(machine: Machine, name: string) => this.onRenameMachine?.(machine, name)}
           .onRemove=${(machine: Machine) => this.onRemoveMachine?.(machine)}
           .hiddenPageAccess=${instantHiddenIds("remove-page-access", LOCAL_MACHINE_ID, this.instantActions)}

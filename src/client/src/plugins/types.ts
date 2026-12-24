@@ -18,6 +18,8 @@ export type { CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlo
 export interface PiWebPluginRegistration {
   id: PluginId;
   plugin: PiWebPlugin;
+  /** From the serving machine's manifest, not from the plugin module. */
+  bundled?: true;
   machineId?: string;
   sourcePluginId?: PluginId;
   backendRevision?: string;
@@ -685,11 +687,7 @@ export interface PluginRuntimeContext {
   stopActiveWork: () => void | Promise<void>;
 }
 
-/**
- * Local ids of the actions the shell runs from keys it draws itself: `add-project` from its
- * Add project keys and `add-machine` from Add machine. A plugin claims the key by contributing its
- * action under that id; the shell names the slot, never the plugin.
- */
+/** The official shell only binds these buttons to its own enabled, bundled providers. */
 export type ReservedActionId = "add-project" | "add-machine";
 
 export interface PluginAction {

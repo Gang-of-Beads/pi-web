@@ -6,6 +6,8 @@ export interface AppAction {
   /** Fallback ids for shortcut preferences migrated from an earlier action owner. */
   shortcutAliases?: string[];
   group?: string;
+  /** Only external plugin actions change places in the official palette. */
+  externalPlugin?: true;
   enabled?: boolean;
   /** When present on a disabled action, keep it visible and explain why it cannot run. */
   disabledReason?: string;

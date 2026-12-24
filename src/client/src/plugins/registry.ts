@@ -35,6 +35,11 @@ const LIST_SCOPE: Readonly<Record<ListKind, ListContributionScope>> = {
   sessions: "shown-machine",
 };
 
+const SHELL_ACTION_OWNERS: Readonly<Record<ReservedActionId, string>> = {
+  "add-project": "workspaces",
+  "add-machine": "machines",
+};
+
 const LIST_KINDS: readonly ListKind[] = ["machines", "projects", "sessions"];
 
 function isListKind(value: unknown): value is ListKind {
@@ -70,7 +75,7 @@ export class PluginRegistry {
   private readonly settingsByPlugin = new Map<string, PluginSettings>();
   private shownPage: ShownPage | undefined;
   /** Each registered plugin's declared name, where it came from, by runtime id. */
-  private readonly pluginNames = new Map<string, { readonly name: string; readonly id: string; readonly machineId: string | undefined; readonly sourcePluginId: string | undefined }>();
+  private readonly pluginNames = new Map<string, { readonly bundled: boolean; readonly name: string; readonly id: string; readonly machineId: string | undefined; readonly sourcePluginId: string | undefined }>();
   private readonly fetchJson: ((path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>) | undefined;
   private readonly readPiWebStatus: ((machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>) | undefined;
   private readonly savePiWebAutoUpdate: ((machineId: string, enabled: boolean) => Promise<void>) | undefined;
@@ -200,7 +205,7 @@ export class PluginRegistry {
 
       for (const item of [...actions, ...messageRenderers, ...toolRenderers]) this.lifetimes.set(item, lifetime.signal);
       this.pluginIds.add(runtimePluginId);
-      this.pluginNames.set(runtimePluginId, { name: plugin.name, id: sourcePluginId, machineId: registration.machineId, sourcePluginId: registration.sourcePluginId });
+      this.pluginNames.set(runtimePluginId, { bundled: registration.bundled === true || runtimePluginId === "core", name: plugin.name, id: sourcePluginId, machineId: registration.machineId, sourcePluginId: registration.sourcePluginId });
       for (const contributionId of contributionIds) this.contributionIds.add(contributionId);
       this.actions.push(...actions);
       this.workspacePanels.push(...workspacePanels);
@@ -245,7 +250,8 @@ export class PluginRegistry {
     const selectedMachineId = runtimeContextMachineId(context);
     return this.actions.filter((action) => this.isContributionActive(action.pluginId, action.machineId, selectedMachineId, action.sourcePluginId)).map((action) => {
       const scopedContext = pluginRuntimeScopes.get(context)?.(action.pluginId, this.lifetime(action)) ?? context;
-      const enabled = askPluginOr(action, "enabled", "the action is disabled", () => action.enabled?.(scopedContext), () => false);
+      const available = () => askPluginOr(action, "enabled", "the action is disabled", () => action.enabled?.(scopedContext), () => false);
+      const enabled = available();
       const disabledReason = enabled === false ? askPlugin(action, "disabledReason", "the action gives no reason", () => action.disabledReason?.(scopedContext)) : undefined;
       const qualified: QualifiedPluginAction = {
         id: action.id,
@@ -253,7 +259,11 @@ export class PluginRegistry {
         localId: action.localId,
         ...(action.machineId === undefined ? {} : { machineId: action.machineId }),
         title: action.title,
-        run: () => action.run(scopedContext),
+        ...(this.pluginNames.get(action.pluginId)?.bundled === true ? {} : { externalPlugin: true }),
+        run: () => {
+          if (enabled === false || this.lifetime(action)?.aborted === true || available() === false) return;
+          return action.run(scopedContext);
+        },
       };
       if (action.description !== undefined) qualified.description = action.description;
       if (action.shortcut !== undefined) qualified.shortcut = action.shortcut;
@@ -265,9 +275,10 @@ export class PluginRegistry {
     });
   }
 
-  /** The action a shell key runs: the first active one contributed under that reserved local id. */
+  /** A matching local id in a third-party plugin is a palette entry, never a replacement for a shell button. */
   getReservedAction(context: PluginRuntimeContext, id: ReservedActionId): QualifiedPluginAction | undefined {
-    return this.getActions(context).find((action) => action.localId === id);
+    return this.getActions(context).find(action => action.localId === id && action.enabled !== false
+      && action.externalPlugin !== true && this.pluginNames.get(action.pluginId)?.id === SHELL_ACTION_OWNERS[id]);
   }
 
   getComposerContributions(selectedMachineId: string | undefined): QualifiedComposerContribution[] {

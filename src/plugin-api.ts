@@ -1082,10 +1082,9 @@ export interface PluginRuntimeContext {
 }
 
 /**
- * An entry of the action palette. Two local ids are reserved for keys the shell draws itself: it
- * runs the active action with id `add-project` from its Add project keys and the one with id
- * `add-machine` from Add machine, so a plugin that provides one of those flows contributes its
- * action under that id. The version strip restarts PI WEB itself.
+ * An entry of the action palette. The official app binds its Add project and Add machine buttons
+ * to the enabled actions of the bundled Workspaces and Machines plugins. Using the same local id
+ * in another plugin contributes an ordinary action, not a replacement for a button.
  */
 export interface PluginAction {
   id: LocalContributionId;

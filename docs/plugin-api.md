@@ -341,11 +341,12 @@ interface PluginAction {
 }
 ```
 
-- `enabled` is evaluated when the palette asks for actions. A disabled action with a `disabledReason` stays visible with that explanation.
+- `enabled` is evaluated when the palette asks for actions and again before an enabled action runs. A disabled action with a `disabledReason` stays visible with that explanation.
 - `run` receives the [runtime context](#runtime-context).
 - `shortcut` is a default. The reader can rebind or clear it in **Settings → Keyboard**, where their key wins. A shortcut must start with Ctrl/⌘ (`mod`) or Alt; plain keys are refused so typing is never captured. Sequences are allowed, such as `mod+g p`. Avoid keys PI WEB uses (`mod+shift+p` opens the action palette). A keybinding needs an action: there are no standalone plugin key handlers.
 - `shortcutAliases` lists former qualified action ids whose saved shortcut preference should still apply to this action.
-- **Host-internal, unstable:** PI WEB runs the active action with local id `add-project` from its Add project buttons and the one with id `add-machine` from Add machine; the bundled Workspaces and Machines plugins contribute them. The version strip restarts PI WEB itself, restarting only what has to restart.
+- In the official action palette, actions from non-bundled plugins in the same group are ordered by title, then by qualified action ID. Search filters the list without changing that order. Built-in positions and shortcut priority are unchanged.
+- The official app binds **Add project** to the bundled Workspaces plugin and **Add machine** to the bundled Machines plugin. If the corresponding action is missing or disabled, or the machine's manifest does not identify its bundled origin, the button is hidden. A non-bundled plugin's `add-project` or `add-machine` is an ordinary action in the palette and cannot take over either button. The version strip restarts PI WEB itself.
 
 ### Workspace panels
 
