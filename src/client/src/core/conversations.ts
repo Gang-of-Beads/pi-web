@@ -4,7 +4,8 @@ import type { Conversation, ConversationDraft, ConversationMessage, Conversation
 import type { ChatLine } from "../components/shared";
 import { restoreHeldComposerAttachments } from "../composerAttachmentHold";
 import { frozenAttachments, submissionFiles, takeDraftAttachments } from "./attachments";
-import { modelChoices } from "./models";
+import { conversationChoices } from "./models";
+import { commandTree } from "./commandTree";
 import { renamedSessionId } from "../composerScope";
 import { withDictatedText } from "../composerWrites";
 import { noticePatch } from "../errorNotice";
@@ -200,7 +201,11 @@ export class ClientConversations {
     const snapshot = (): ConversationSnapshot | undefined => handle.snapshot();
     const visit: ConversationVisit = Object.freeze({
       snapshot,
-      ...modelChoices(this.client.sessions, snapshot),
+      ...conversationChoices(this.client.sessions, snapshot),
+      answerCommand: async (id: string, value: string) => this.client.conversations.current() === handle
+        ? this.client.sessions.respondToCommand(id, value) : { kind: "left" } as const,
+      cancelCommand: (id: string) => this.client.conversations.current() === handle ? this.client.sessions.cancelCommand(id) : "left",
+      tree: commandTree(this.client, handle, (scope, queued, lines) => this.returnQueued(scope, queued, lines)),
       send: async (message: ConversationMessage): Promise<ConversationSendResult> => {
         if (this.client.conversations.current() !== handle) return { kind: "left" };
         let files: ReturnType<typeof submissionFiles>;

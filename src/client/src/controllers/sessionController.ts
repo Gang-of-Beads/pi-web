@@ -2,7 +2,7 @@ import { withLaterActivity } from "../sync/sessionBoard";
 import { api as defaultApi, type CommandResult, type ExtensionDialogAnswer, type ExtensionDialogCloseResponse, type ExtensionDialogOutcome, type PendingExtensionDialog, type PromptAttachment, type QueuedSessionMessage, type SessionActivity, type SessionBulkFailure, type SessionCleanupExecuteResponse, type SessionInfo, type SessionModelCatalogEntry, type SessionRef, type SessionStatus, type SessionTreeForkResult, type SessionTreeNavigateResult, type SessionTreeSummaryChoice, type Project, type Workspace } from "../api";
 import { HttpError, projectsApi, workspacesApi } from "../api";
 import { clearErrorPatch, errorNoticePatch, noticePatch } from "../errorNotice";
-import { commandOutcomeFor, issueCommand, moveCommandRows, settleIdleAwaitingCommands, settleCommand, withdrawCommand, type CommandOutcome } from "../commandLedger";
+import { commandOutcomeFor, firstCommandChoice, withCommandChoice, issueCommand, moveCommandRows, settleIdleAwaitingCommands, settleCommand, withdrawCommand, type CommandOutcome } from "../commandLedger";
 import { lastLastingRowKey } from "../rowIdentity";
 import { RevisionScope, type ProjectionSource, type ProjectionVerdict } from "../revisionScope";
 import { SessionGapRepair, type GapReplayResult, type StreamFrontier } from "../sessionGapRepair";
@@ -497,7 +497,6 @@ export class SessionController {
   private readonly pendingSessionStarts = new Map<string, PendingSessionStart>();
   /** The waits before a pending start asks again; a closing page ends them. */
   private readonly askAgainWakes = new Set<() => void>();
-  private readonly commandDialogRows = new Map<string, string>();
   private readonly suppressedCreatedSessions = new Map<string, SuppressedCreatedSession>();
   private readonly selectedSessionRefreshes = new TrailingRefreshCoordinator<string>();
   /**
@@ -1585,6 +1584,9 @@ export class SessionController {
       this.issuedCommands.delete(record.clientMessageId);
       if (recordStanding(record.writer) === "anothers") return;
       this.pluginCommands.taken(record.clientMessageId);
+      if (record.extensionOnly !== true && !this.holdsCommandRow(record.clientMessageId)) {
+        this.issueCommandRow(record.scope.machineId, record.scope.sessionId, record.text, record.clientMessageId);
+      }
       this.readCommandResult(record, 0);
     },
     shell: (sessionKey, record) => {
@@ -1837,6 +1839,7 @@ export class SessionController {
   private commandResultArrived(record: PendingPrompt, result: CommandResult): void {
     this.settleCommandRow(record.clientMessageId, result);
     this.pluginCommands.answered(record.clientMessageId, result);
+    if (result.type === "select") return;
     if (this.onScreen(record.scope)) {
       this.applyCommandResult(result);
       return;
@@ -1848,7 +1851,7 @@ export class SessionController {
   private settleCommandRow(ledgerId: string, result: CommandResult): void {
     const outcome = commandOutcomeFor(result);
     if (outcome !== undefined) this.settleLedgerRow(ledgerId, outcome);
-    else if (result.type === "select") this.commandDialogRows.set(result.requestId, ledgerId);
+    else if (result.type === "select") this.setState({ commandLedger: withCommandChoice(this.getState().commandLedger, ledgerId, result) });
     else this.setState({ commandLedger: withdrawCommand(this.getState().commandLedger, ledgerId) });
   }
 
@@ -1939,7 +1942,7 @@ export class SessionController {
         // (owner, 2026-11-23). The row keeps the reason.
         if (result.type === "unsupported") this.returnToComposer?.({ machineId, sessionId: session.id }, { text, attachments: [], notice: result.message });
       }
-      else if (result.type === "select" || result.type === "tree") this.setState(noticePatch(noticeForReader(`Command “${text}” is asking a question; open the session and run it again.`)));
+      else if (result.type === "tree") this.setState(noticePatch(noticeForReader(`Command “${text}” is asking a question; open the session and run it again.`)));
       if (selectedMachineId(this.getState()) === machineId) this.markCachedNewSessionPersisted(session);
       this.settleCommandRow(ledgerId, result);
     } catch (error) {
@@ -1950,32 +1953,48 @@ export class SessionController {
     }
   }
 
+  private commandQuestion(requestId: string) {
+    const state = this.getState();
+    const session = state.selectedSession;
+    if (this.disposed || !session || session.archived === true || isClientPendingStartSessionInfo(session) || !requestId) return undefined;
+    const machineId = selectedMachineId(state);
+    const row = firstCommandChoice(state.commandLedger, machineSessionKey(machineId, session.id));
+    if (row?.choice?.requestId !== requestId) return undefined;
+    return { session, machineId, ledgerId: row.id, options: row.choice.options, selectionSeq: this.selectionSeq };
+  }
+
   async respondToCommand(requestId: string, value: string) {
-    const session = this.getState().selectedSession;
-    if (!session) return;
-    this.setState({ commandDialog: undefined });
-    const ledgerId = this.commandDialogRows.get(requestId);
-    this.commandDialogRows.delete(requestId);
+    const question = this.commandQuestion(requestId);
+    if (question === undefined) return { kind: "gone" } as const;
+    if (!question.options.some(option => option.value === value)) return { kind: "invalidOption" } as const;
+    const { session, machineId, ledgerId } = question;
+    this.setState({ commandLedger: withCommandChoice(this.getState().commandLedger, ledgerId, undefined) });
     try {
-      const result = await this.api.respondToCommand(session, requestId, value, selectedMachineId(this.getState()));
-      this.applyCommandResult(result);
-      const outcome = commandOutcomeFor(result);
-      if (ledgerId !== undefined && outcome !== undefined) this.settleLedgerRow(ledgerId, outcome);
-      else if (ledgerId !== undefined && result.type === "select") this.commandDialogRows.set(result.requestId, ledgerId);
+      const result = await this.api.respondToCommand(session, requestId, value, machineId);
+      if (result.type === "done" && result.session !== undefined && result.session.id !== session.id) {
+        this.transcripts.discard(machineSessionKey(machineId, session.id));
+      }
+      this.settleCommandRow(ledgerId, result);
+      if (this.isCurrentRefreshTarget(question)) this.applyCommandResult(result);
+      else if (result.type === "done" && result.session && result.promptDraft !== undefined) {
+        saveDraft(machineSessionKey(machineId, result.session.id), result.promptDraft);
+      }
+      if (result.type === "unsupported") return { kind: "refused", reason: result.message } as const;
+      return { kind: "answered" } as const;
     } catch (error) {
-      if (ledgerId !== undefined) this.settleLedgerRow(ledgerId, { state: "failed", resultText: describeError(error) });
-      this.failedFor(session, error);
+      const reason = describeError(error);
+      this.settleLedgerRow(ledgerId, { state: "failed", resultText: reason });
+      if (this.isCurrentRefreshTarget(question)) this.failedFor(session, error);
+      return { kind: "unconfirmed", reason } as const;
     }
   }
 
-  /** Closing the dialog unanswered ends the command: its row says so instead of waiting forever. */
-  cancelCommand() {
-    const requestId = this.getState().commandDialog?.requestId;
-    this.setState({ commandDialog: undefined });
-    if (requestId === undefined) return;
-    const ledgerId = this.commandDialogRows.get(requestId);
-    this.commandDialogRows.delete(requestId);
-    if (ledgerId !== undefined) this.settleLedgerRow(ledgerId, { state: "failed", resultText: "Cancelled without an answer." });
+  /** Closing a stale picker cannot close the one that took its place. */
+  cancelCommand(requestId: string) {
+    const question = this.commandQuestion(requestId);
+    if (question === undefined) return "gone";
+    this.settleLedgerRow(question.ledgerId, { state: "failed", resultText: "Cancelled without an answer." });
+    return "cancelled";
   }
 
   async navigateTree(targetId: string, summary: SessionTreeSummaryChoice): Promise<SessionTreeNavigateResult> {
@@ -2474,7 +2493,7 @@ export class SessionController {
   }
 
   /** Unlike the picker's empty-list fallback, Core callers need to distinguish absence, failure and a visit that ended. */
-  private async modelRequest<T>(ask: (target: SelectedSessionRefreshTarget) => Promise<T>, boundTo: "session" | "model" = "session") {
+  private async selectionRequest<T>(ask: (target: SelectedSessionRefreshTarget) => Promise<T>, boundTo: "session" | "model" = "session") {
     const state = this.getState();
     const session = state.selectedSession;
     if (this.disposed || session === undefined) return { kind: "left" } as const;
@@ -2490,13 +2509,17 @@ export class SessionController {
     return { kind: "failed", reason: describeError(answer.error) } as const;
   }
 
+  listCommands() {
+    return this.selectionRequest(({ session, machineId }) => this.api.commands(session, machineId));
+  }
+
   async listModels() {
-    const result = await this.modelRequest(async ({ session, machineId }) => (await this.api.models(session, machineId, this.modelReads.signal)).models);
+    const result = await this.selectionRequest(async ({ session, machineId }) => (await this.api.models(session, machineId, this.modelReads.signal)).models);
     return result.kind === "answered" ? result.value : [];
   }
 
   modelCatalog() {
-    return this.modelRequest(async ({ session, machineId }) => (await this.api.modelCatalog(session, machineId, this.modelReads.signal)).models);
+    return this.selectionRequest(async ({ session, machineId }) => (await this.api.modelCatalog(session, machineId, this.modelReads.signal)).models);
   }
 
   async listModelCatalog() {
@@ -2525,7 +2548,7 @@ export class SessionController {
   }
 
   thinkingLevels() {
-    return this.modelRequest(async ({ session, machineId }) => (await this.api.thinkingLevels(session, machineId, this.modelReads.signal)).levels, "model");
+    return this.selectionRequest(async ({ session, machineId }) => (await this.api.thinkingLevels(session, machineId, this.modelReads.signal)).levels, "model");
   }
 
   async listThinkingLevels() {
@@ -2563,7 +2586,7 @@ export class SessionController {
   }
 
   private changeModelChoice(choice: "model" | "thinking", request: (target: SelectedSessionRefreshTarget) => Promise<SessionStatus>) {
-    return this.modelRequest(async (target) => {
+    return this.selectionRequest(async (target) => {
       const frames = this.frameClock;
       const status = await request(target);
       if (status.sessionId !== target.session.id) throw new Error("Model choice answered for another session.");
@@ -3551,10 +3574,6 @@ export class SessionController {
    * reload while the bubble did not.
    */
   private applyCommandResult(result: CommandResult) {
-    if (result.type === "select") {
-      this.setState({ commandDialog: result });
-      return;
-    }
     if (result.type === "tree") {
       this.setState({ treeDialog: result.tree });
       return;

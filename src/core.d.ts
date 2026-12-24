@@ -1,5 +1,5 @@
 /** Browser-only client for an application that owns its page, routes and interaction. */
-import type { ModelChoiceScope, PromptAttachment, SessionModel, SessionModelCatalogEntry, SessionStatus } from "./shared/apiTypes.js";
+import type { CommandOption, FoldedMarkdownSection, ModelChoiceScope, PromptAttachment, SessionModel, SessionModelCatalogEntry, SessionStatus, SessionTreeNavigateResult, SessionTreeNode, SessionTreeSummaryChoice, SlashCommand } from "./shared/apiTypes.js";
 export type { ModelChoiceScope } from "./shared/apiTypes.js";
 import type { FleetMachinesSnapshot, FleetOpenResult, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 export type { FleetCoverage, FleetMachine, FleetMachinesSnapshot, FleetOpenResult, FleetReachability, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
@@ -187,6 +187,10 @@ export interface ConversationSnapshot {
   readonly status: ConversationStatus | undefined;
   /** Why `status` could not be read, when it could not. */
   readonly statusReadFailed: string | undefined;
+  /** Built-in command receipts for this machine and session, separate from the transcript. */
+  readonly commandReceipts: readonly CommandReceipt[];
+  /** The first question waiting for a command answer. Read again after answering. */
+  readonly commandChoice: CommandChoice | undefined;
   /** The questions its extensions wait on. */
   readonly pendingDialogs: readonly ConversationDialog[];
 }
@@ -205,10 +209,47 @@ export interface ConversationStatus {
 export type ConversationModel = Readonly<SessionModelCatalogEntry>;
 
 /** Only an answered listing can mean there are no choices. */
-export type ModelChoices<T> =
+export type ChoiceList<T> =
   | { readonly kind: "answered"; readonly value: readonly T[] }
   | { readonly kind: "unavailable" | "unsupported" | "left" }
   | { readonly kind: "failed"; readonly reason: string };
+
+export type ModelChoices<T> = ChoiceList<T>;
+
+/** A receipt belongs to this browser page. Pending, accepted and running are not success. */
+export interface CommandReceipt {
+  readonly id: string;
+  readonly text: string;
+  readonly issuedAt: number;
+  readonly state: "pending" | "accepted" | "running" | "ok" | "failed";
+  readonly resultText?: string;
+  readonly resultFormat?: "markdown";
+  readonly resultFolded?: { readonly sections: readonly Readonly<FoldedMarkdownSection>[]; readonly footer?: string };
+  readonly settledAt?: number;
+}
+
+export interface CommandChoice {
+  readonly requestId: string;
+  readonly title: string;
+  readonly options: readonly Readonly<CommandOption>[];
+}
+
+export type CommandAnswer =
+  | { readonly kind: "answered" | "left" | "gone" | "invalidOption" }
+  | { readonly kind: "refused" | "unconfirmed"; readonly reason: string };
+
+/** The particular tree opened by /tree. Mutations require this tree and this visit to still be current. */
+export interface ConversationTree {
+  readonly nodes: readonly Readonly<SessionTreeNode>[];
+  readonly activeLeafId: string | null;
+  readonly activePathIds: readonly string[];
+  readonly defaultSelectionId?: string;
+  navigate(targetId: string, summary: SessionTreeSummaryChoice): Promise<Readonly<SessionTreeNavigateResult>>;
+  fork(entryId: string): Promise<{ readonly cancelled: true } | { readonly cancelled: false; readonly sessionId: string }>;
+  /** False if the tree has already closed or the visit ended. */
+  abort(): Promise<boolean>;
+  close(): void;
+}
 
 /** Applied means the session answered, not proof a preference was saved. Never automatically replay an unconfirmed change. */
 export type ModelChoiceResult =
@@ -261,6 +302,11 @@ export type ConversationTakeBackResult = "withdrawnHere" | "sentToMachine" | "no
  */
 export interface ConversationVisit {
   snapshot(): ConversationSnapshot | undefined;
+  listCommands(): Promise<ChoiceList<Readonly<SlashCommand>>>;
+  answerCommand(requestId: string, value: string): Promise<CommandAnswer>;
+  cancelCommand(requestId: string): "cancelled" | "gone" | "left";
+  /** Read on conversation changes. Absent unless a command opened a tree. */
+  tree(): ConversationTree | undefined;
   /** The machine's full catalog, including each model's enabled state. */
   modelCatalog(): Promise<ModelChoices<ConversationModel>>;
   /** Ask again when the model changes. The machine owns the level names. */

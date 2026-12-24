@@ -1,4 +1,4 @@
-import type { AuthProviderOption, CommandOption, CommandResult, Machine, MachineHealth, MachineRuntime, OAuthFlowState, PendingExtensionDialog, PiWebStatusResponse, Project, SessionActivity, SessionInfo, SessionModelCatalogEntry, SessionStatus, SessionTreeSnapshot, TerminalCommandRun, Workspace } from "./api";
+import type { AuthProviderOption, CommandOption, Machine, MachineHealth, MachineRuntime, OAuthFlowState, PendingExtensionDialog, PiWebStatusResponse, Project, SessionActivity, SessionInfo, SessionModelCatalogEntry, SessionStatus, SessionTreeSnapshot, TerminalCommandRun, Workspace } from "./api";
 import type { ChatLine } from "./components/shared";
 import type { ModelPickerMode } from "./components/ModelPicker";
 import type { CommandLedgerEntry } from "./commandLedger";
@@ -137,7 +137,6 @@ export interface AppState {
   sessionActivities: Record<string, SessionActivity>;
   workspacesByProjectId: Record<string, Workspace[]>;
   workspaceDeletionRuns: Record<string, TerminalCommandRun>;
-  commandDialog: Extract<CommandResult, { type: "select" }> | undefined;
   treeDialog: SessionTreeSnapshot | undefined;
   modelDialog: { title: string; options: CommandOption[]; catalog: SessionModelCatalogEntry[]; selectedValue?: string; query?: string; mode?: ModelPickerMode } | undefined;
   thinkingDialog: { title: string; options: CommandOption[]; selectedValue?: string } | undefined;
@@ -198,7 +197,6 @@ export type MachinesLoadState = "unloaded" | "loading" | "loaded";
 export type WorkspaceScopedStateReset = Pick<AppState,
   | "sessions"
   | "sessionsLoad"
-  | "commandLedger"
   | "startingSessionCount"
   | "treeDialog"
   | "selectedTerminalId"
@@ -210,7 +208,6 @@ export function resetWorkspaceScopedState(): WorkspaceScopedStateReset {
     sessions: [],
     // The workspace is being left; the next list is not loaded, not empty.
     sessionsLoad: "unloaded",
-    commandLedger: [],
     startingSessionCount: 0,
     treeDialog: undefined,
     selectedTerminalId: undefined,
@@ -284,7 +281,6 @@ export function initialAppState(): AppState {
     sessionActivities: {},
     workspacesByProjectId: {},
     workspaceDeletionRuns: {},
-    commandDialog: undefined,
     treeDialog: undefined,
     modelDialog: undefined,
     thinkingDialog: undefined,

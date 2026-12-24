@@ -58,7 +58,6 @@ import { setAccessGateOn } from "../accessGate";
 import { LOCAL_MACHINE_ID, machineSessionKey, machineWorkspaceKey } from "../machineKeys";
 import { askConfirmation, confirmationText, type ConfirmRequest } from "../confirmDialog";
 import { modifiedMs, sessionRowKind, sessionSections, withProjectGone, type SessionSectionDefinition } from "../sessionOrder";
-import { commandsForSession } from "../commandLedger";
 import { routedWorkspaceTool } from "../routedWorkspaceTool";
 import { shownWorkspacePanel, workspacePanelHoldsCanvas, workspacePanelMayHoldCanvas } from "../workspacePanelCanvas";
 import { sessionCleanupPreviewForSelectedProjects, sessionCleanupRequestKey, sessionCleanupSummary } from "../sessionCleanupUi";
@@ -1021,7 +1020,8 @@ export class PiWebApp extends LitElement {
     }
     const state = this.state;
     if (state.actionPaletteOpen) { this.setState({ actionPaletteOpen: false }); return; }
-    if (state.commandDialog !== undefined) { this.sessions.cancelCommand(); return; }
+    const choice = this.conversations.display()?.view.commandChoice;
+    if (choice !== undefined) { this.sessions.cancelCommand(choice.requestId); return; }
     if (state.modelDialog !== undefined) { this.setState({ modelDialog: undefined }); return; }
     if (state.thinkingDialog !== undefined) { this.setState({ thinkingDialog: undefined }); return; }
     if (state.themeDialog !== undefined) { this.setState({ themeDialog: undefined }); return; }
@@ -3434,7 +3434,7 @@ export class PiWebApp extends LitElement {
       || this.contextSheetOpen
       || this.goToSheetOpen
       || this.state.actionPaletteOpen
-      || this.state.commandDialog !== undefined
+      || this.conversations.display()?.view.commandChoice !== undefined
       || this.state.modelDialog !== undefined
       || this.state.thinkingDialog !== undefined
       || this.state.themeDialog !== undefined
@@ -5582,6 +5582,16 @@ export class PiWebApp extends LitElement {
     });
   }
 
+  private renderCommandChoice() {
+    const current = this.conversations.display();
+    const choice = current?.view.commandChoice;
+    if (choice === undefined || current === undefined) return null;
+    const active = () => this.conversations.current() === current.handle;
+    return html`<command-picker ?abovedialog=${this.settingsOpen} .title=${choice.title} .options=${choice.options}
+      .onPick=${(value: string) => { if (active()) void this.sessions.respondToCommand(choice.requestId, value); }}
+      .onCancel=${() => { if (active()) this.sessions.cancelCommand(choice.requestId); }}></command-picker>`;
+  }
+
   private currentModelValue(): string | undefined {
     const provider = this.state.status?.model?.provider;
     const id = this.state.status?.model?.id;
@@ -5928,7 +5938,7 @@ export class PiWebApp extends LitElement {
         .onDialogKey=${handle.key}
         .onDialogLine=${handle.line}
         .onDialogWidth=${handle.resize}
-        .pendingDialogs=${view.pendingDialogs} .commandLedger=${commandsForSession(state.commandLedger, machineSessionKey(selectedMachineId(state), session.id))} .onAnswerDialog=${handle.answer} .onCancelDialog=${handle.cancel} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${handle.delivery.clearQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${(id: string, queued: QueuedSessionMessage | undefined) => this.takeBack(handle.delivery, id, queued)} .onLoadMore=${() => this.withChatPrependTransition(() => handle.earlier())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${(text: string) => this.sendFromRenderer(handle.delivery, text)} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginHost.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string, renderer: object) => this.conversations.current() === handle ? this.pluginSessions.ofRenderer(pluginId, renderer) : undefined} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
+        .pendingDialogs=${view.pendingDialogs} .commandLedger=${view.commandReceipts} .onAnswerDialog=${handle.answer} .onCancelDialog=${handle.cancel} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${handle.delivery.clearQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${(id: string, queued: QueuedSessionMessage | undefined) => this.takeBack(handle.delivery, id, queued)} .onLoadMore=${() => this.withChatPrependTransition(() => handle.earlier())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${(text: string) => this.sendFromRenderer(handle.delivery, text)} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginHost.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string, renderer: object) => this.conversations.current() === handle ? this.pluginSessions.ofRenderer(pluginId, renderer) : undefined} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
     `;
   }
 
@@ -6348,7 +6358,7 @@ export class PiWebApp extends LitElement {
             ${state.selectedSession.archived === true ? this.renderArchivedComposerSlot(state.selectedSession) : html`<prompt-editor .rowedMessageIds=${rowedClientMessageIds(state.messages, state.status?.queuedMessages ?? [])} .sessionId=${state.selectedSession.id} .cwd=${composerCwd(state)} .sessionPrompts=${this.sessionPromptsFor(state)} .machineId=${selectedMachineId(state)} .projectId=${state.selectedWorkspace?.projectId} .workspaceId=${state.selectedWorkspace?.id} .canSteer=${state.status?.isStreaming === true} .isCompacting=${state.status?.isCompacting === true} .canStop=${isSessionActive(state.status, state.activity)} .status=${state.status} .statusArrival=${state.statusArrival} .availableThinkingLevels=${state.availableThinkingLevels} .sending=${state.sendingPrompts[state.selectedSession.id] === true}  .onLocalCommand=${this.handleLocalCommand} .delivery=${this.conversations.current()?.delivery} .onSelectModel=${this.handleSelectModel} .onSelectThinking=${this.handleSelectThinking} .composerContributions=${this.plugins.getComposerContributions(selectedMachineId(state))} .onPluginNotice=${(message: string) => { this.setState(noticePatch(noticeForReader(message))); }}></prompt-editor>`}
             ${this.renderStatusBar(state)}
             ${this.fileDropFrame === undefined ? nothing : html`<div class="file-drop-frame" style=${this.fileDropFrame} aria-hidden="true"><span>Drop files to attach</span></div>`}
-            ${state.commandDialog !== undefined ? html`<command-picker ?abovedialog=${this.settingsOpen} .title=${state.commandDialog.title} .options=${state.commandDialog.options} .onPick=${(value: string) => this.sessions.respondToCommand(state.commandDialog?.requestId ?? "", value)} .onCancel=${() => { this.sessions.cancelCommand(); }}></command-picker>` : null}
+            ${this.renderCommandChoice()}
             ${state.modelDialog !== undefined ? html`<model-picker ?abovedialog=${this.settingsOpen} title=${state.modelDialog.title} .options=${state.modelDialog.options} .catalog=${state.modelDialog.catalog} .selectedValue=${state.modelDialog.selectedValue} .onPick=${(value: string) => { void this.pickModel(value); }} .onToggleEnabled=${this.handleToggleModelEnabled} .initialQuery=${state.modelDialog.query ?? ""} .initialMode=${state.modelDialog.mode ?? "enabled"} .onCancel=${() => { this.setState({ modelDialog: undefined }); }}></model-picker>` : null}
             ${state.thinkingDialog !== undefined ? html`<command-picker ?abovedialog=${this.settingsOpen} title=${state.thinkingDialog.title} .options=${state.thinkingDialog.options} .selectedValue=${state.thinkingDialog.selectedValue} .onPick=${(value: string) => { void this.pickThinking(value); }} .onCancel=${() => { this.setState({ thinkingDialog: undefined }); }}></command-picker>` : null}
           ` : this.renderNoSession()}

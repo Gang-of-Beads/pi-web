@@ -51,6 +51,16 @@ To start a session, use `client.place.read()` and its change subscription. Selec
 
 Call `stopWatching()` when the list leaves your view and `client.dispose()` when your application leaves the page. Create only one active client per page. Do not start it inside the official application: that page already owns a client. A new mount needs a new client. Stop using the previous client after disposal: existing visits are inert, opening a session returns `superseded`, starting a conversation throws, and a refresh can reject with `AbortError`. Disposal itself is safe to repeat. The session daemon keeps running.
 
+## Commands and choices
+
+`await visit.listCommands()` returns the machine's built-ins, extensions, skills and prompts. Only an `answered` result has `value`. The application owns filtering, sorting and presentation.
+
+Use `visit.send({ text: "/fork" })` just as you would send a typed line. A `written` result gives a `clientMessageId`. For a built-in command, look for this `id` in `visit.snapshot()?.commandReceipts` on each conversation change. `pending`, `accepted` and `running` are not completion. Read the result text or folded markdown on `ok`, and the reason on `failed`. These receipts belong to the page, not to the saved transcript. Ordinary prompts and skills appear in the conversation instead.
+
+When `commandChoice` is present, show its `title` and `options`. Pass the offered **value**, not the label, to `await visit.answerCommand(requestId, value)`, or dismiss with `visit.cancelCommand(requestId)`. A consumed question is `gone`. Do not replay an `unconfirmed` answer. Check the current visit again: a fork may have opened a different session. Multiple questions wait on their own receipts.
+
+`/tree` opens `visit.tree()` instead of leaving a receipt. Read its nodes and active path, then call `navigate(entryId, { mode: "none" })`, `fork(entryId)`, `abort()` or `close()` on that tree. A closed or replaced tree cannot navigate, and its `abort()` returns `false` without affecting another session. Navigation and fork can reject; do not assume a failed response means the operation can safely be repeated.
+
 ## Models, thinking and usage
 
 Read `visit.snapshot()?.status` on each conversation change. It gives the current `model`, `thinkingLevel`, session token counts (including cache reads and writes), `cost` and, when available, `contextUsage`. No status means the machine has not answered yet. A `null` token count or percentage in `contextUsage` means the estimate is unknown, not zero.

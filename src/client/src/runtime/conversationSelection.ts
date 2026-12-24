@@ -1,5 +1,6 @@
 import type { ExtensionDialogAnswer, SessionInfo } from "../../../shared/apiTypes";
 import { composerCwd, type AppState } from "../appState";
+import { commandsForSession, firstCommandChoice } from "../commandLedger";
 import { isCachedNewSessionInfo } from "../cachedNewSessions";
 import type { SessionController } from "../controllers/sessionController";
 import { selectedMachineId } from "../controllers/types";
@@ -13,7 +14,7 @@ import { notifyAll } from "./notifyAll";
 const INPUTS = [
   "selectedMachine", "selectedWorkspace", "selectedSession", "messages", "messagePageStart", "messagePageEnd",
   "messagePageTotal", "newerPendingCount", "pageReadEnd", "isOpeningSession", "transcriptSync", "transcriptFailed",
-  "sendingPrompts", "status", "statusArrival", "statusReadFailed", "activity", "pendingDialogs", "availableThinkingLevels",
+  "commandLedger", "treeDialog", "sendingPrompts", "status", "statusArrival", "statusReadFailed", "activity", "pendingDialogs", "availableThinkingLevels",
 ] as const satisfies readonly (keyof AppState)[];
 
 type Inputs = Pick<AppState, typeof INPUTS[number]>;
@@ -21,6 +22,7 @@ type Actions = DeliveryActions & Pick<SessionController, "loadEarlierMessages" |
 
 function conversationView(state: Inputs, session: SessionInfo) {
   const machineId = selectedMachineId(state);
+  const key = machineSessionKey(machineId, session.id);
   const workspace = sessionLocationVerdict(session.cwd, state.selectedWorkspace?.path) === "described" ? state.selectedWorkspace : undefined;
   return {
     machineId,
@@ -44,6 +46,8 @@ function conversationView(state: Inputs, session: SessionInfo) {
     statusArrival: state.statusArrival,
     statusReadFailed: state.statusReadFailed,
     activity: state.activity?.sessionId === session.id ? state.activity : undefined,
+    commandReceipts: commandsForSession(state.commandLedger, key),
+    commandChoice: session.archived === true || isPendingStartSessionInfo(session) ? undefined : firstCommandChoice(state.commandLedger, key)?.choice,
     pendingDialogs: state.pendingDialogs,
     thinkingLevels: state.availableThinkingLevels,
   } as const;
@@ -64,10 +68,12 @@ interface ConversationHandle {
 
 type View = ReturnType<typeof conversationView>;
 type Row = View["messages"][number];
+type Receipt = View["commandReceipts"][number];
 
 /** Detach only rows that changed. The controller replaces rows rather than mutating published parts. */
 class SnapshotCache {
   private readonly rows = new WeakMap<Row, Row>();
+  private readonly receipts = new WeakMap<Receipt, Receipt>();
   private detached: Row[] | undefined;
   private value: View | undefined;
 
@@ -78,7 +84,7 @@ class SnapshotCache {
 
   read(state: Inputs, session: SessionInfo): View {
     if (this.value !== undefined) return this.value;
-    const { messages, ...metadata } = conversationView(state, session);
+    const { messages, commandReceipts, ...metadata } = conversationView(state, session);
     if (this.detached === undefined) {
       this.detached = messages.map((row) => {
         const cached = this.rows.get(row);
@@ -89,7 +95,15 @@ class SnapshotCache {
       });
       Object.freeze(this.detached);
     }
-    this.value = Object.freeze({ ...deepFrozen(structuredClone(metadata)), messages: this.detached });
+    const commands = commandReceipts.map(row => {
+      const cached = this.receipts.get(row);
+      if (cached !== undefined) return cached;
+      const copy = deepFrozen(structuredClone(row));
+      this.receipts.set(row, copy);
+      return copy;
+    });
+    Object.freeze(commands);
+    this.value = Object.freeze({ ...deepFrozen(structuredClone(metadata)), messages: this.detached, commandReceipts: commands });
     return this.value;
   }
 }
