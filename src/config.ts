@@ -6,7 +6,8 @@ import type { PiWebConfigValues, PiWebDeprecatedAgentInput, PiWebListTilesConfig
 import { isPiWebPluginId, piWebPluginIdPattern } from "./shared/pluginIds.js";
 import { isRecord } from "./shared/unknownValues.js";
 import { isPluginModelGrant } from "./shared/pluginModelGrant.js";
-import { hasServerSettings, isPluginServerSettings, parseServerSettingsUpdates, preservePluginServerSettings } from "./shared/pluginConfigPrivacy.js";
+import { GATEWAY_SETTINGS_KEYS } from "./shared/settingsKeys.js";
+import { hasServerSettings, isJsonSettingsObject, parseServerSettingsUpdates, preservePluginServerSettings } from "./shared/pluginConfigPrivacy.js";
 
 /**
  * A config file or request that does not say what PI WEB accepts. The type is what answers a
@@ -231,8 +232,7 @@ export function resolveEffectivePiWebConfig(loaded: LoadedPiWebConfig, options: 
  * and `accessTokenConfig`), so a save keeps them as the file holds them.
  */
 const SAVED_CONFIG_KEYS: ReadonlySet<string> = new Set([
-  "host", "port", "allowedHosts", "shortcuts", "plugins", "pathAccess", "uploads", "maxUploadBytes",
-  "logging", "listTiles", "askUser", "respectProjectTrust", "environmentFacts", "piBuiltInExtensions", "agent", "updateCommand", "autoUpdate", "autoUpdatePackages", "updates",
+  ...GATEWAY_SETTINGS_KEYS, "askUser", "respectProjectTrust",
 ]);
 
 export function savePiWebConfig(config: PiWebConfig, options: LoadOptions = {}, serverSettingsUpdates?: PiWebServerSettingsUpdates): LoadedPiWebConfig {
@@ -719,7 +719,7 @@ function parsePlugins(value: unknown, path: string): NonNullable<PiWebConfigValu
     const settings = config["settings"];
     if (settings !== undefined && !isRecord(settings)) throw new PiWebConfigError(`PI WEB config plugin settings must be objects: ${path}`);
     const serverSettings = config["serverSettings"];
-    if (serverSettings !== undefined && !isPluginServerSettings(serverSettings)) throw new PiWebConfigError(`PI WEB config plugin serverSettings must be JSON objects: ${path}`);
+    if (serverSettings !== undefined && !isJsonSettingsObject(serverSettings)) throw new PiWebConfigError(`PI WEB config plugin serverSettings must be JSON objects: ${path}`);
     if (config["models"] !== undefined && !isPluginModelGrant(config["models"])) throw new PiWebConfigError(`PI WEB config plugin models must be a list of provider/model-id names: ${path}`);
     return [pluginId, config];
   }));

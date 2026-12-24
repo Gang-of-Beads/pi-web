@@ -8,6 +8,8 @@ import { notifyAll } from "../runtime/notifyAll";
 import { claimClientPage } from "../runtime/pageOwner";
 import { ClientConversations } from "./conversations";
 import { ClientPlaces } from "./places";
+import { projectActions } from "./projects";
+import { clientSettings } from "./settings";
 import { ClientSessionMarks } from "./sessionMarks";
 
 /** A browser application, not the plugin host, owns the lifetime of the connection. */
@@ -59,6 +61,8 @@ function startClient(signal: AbortSignal, dispose: () => void): PiWebClient {
   });
   const marks = new ClientSessionMarks(client, signal);
   const places = new ClientPlaces(client);
+  const projects = projectActions(client, places.api, signal);
+  const settings = clientSettings(id => client.directory.membership(id) === "listed", signal);
   const conversations = new ClientConversations(client);
   const notices = new ClientNotices(client, signal);
   const fleet = clientFleet(client, signal);
@@ -86,7 +90,7 @@ function startClient(signal: AbortSignal, dispose: () => void): PiWebClient {
     if (!signal.aborted) await client.projects.loadProjects();
   });
   const ready = Promise.race([initial, closed]);
-  return Object.freeze({ ready, fleet, sessions: marks.api, place: places.api, conversation: conversations.api, notices: notices.api, dispose });
+  return Object.freeze({ ready, fleet, projects, settings, sessions: marks.api, place: places.api, conversation: conversations.api, notices: notices.api, dispose });
 }
 
 function clientFleet(client: ClientRuntime, signal: AbortSignal): Fleet {

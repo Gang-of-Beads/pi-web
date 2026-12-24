@@ -8,6 +8,7 @@ import { describeError } from "../notice";
 import { isPendingStartSessionInfo } from "../sessionPersistence";
 import { sessionLocationVerdict } from "../sessionLocationVerdict";
 import type { ClientRuntime } from "../runtime/clientRuntime";
+import { changeFailure, nonblank } from "./operation";
 
 type Action = "archive" | "restore" | "deleteArchived";
 type Client = Pick<ClientRuntime, "state" | "directory" | "sessionBoards" | "sessions" | "sessionUnread" | "pins">;
@@ -48,7 +49,7 @@ export function sessionActions(client: Client, signal: AbortSignal): Omit<Sessio
     try {
       return await action(known);
     } catch (error) {
-      return { kind: "unconfirmed", reason: describeError(error) };
+      return changeFailure(error);
     }
   }
 
@@ -74,17 +75,10 @@ export function sessionActions(client: Client, signal: AbortSignal): Omit<Sessio
   });
 
   const copy = (target: SessionTarget, cwd?: string): Promise<SessionCopy> => onSession(target, async ({ session, machineId }): Promise<SessionCopy> => {
-    if (cwd !== undefined && !cwd.trim()) return unavailable;
-    try {
-      const result = await sessions.copySession(session, machineId, cwd);
-      if (result.cancelled) return { kind: "cancelled" };
-      refresh(machineId);
-      return { kind: "done", sessionId: result.session.id };
-    } catch (error) {
-      const reason = describeError(error);
-      const failure = failedAnswer([session.id], error, reason);
-      return failure.refused.length > 0 ? { kind: "refused", reason } : { kind: "unconfirmed", reason };
-    }
+    const result = await sessions.copySession(session, machineId, cwd);
+    if (result.cancelled) return { kind: "cancelled" };
+    refresh(machineId);
+    return { kind: "done", sessionId: result.session.id };
   });
 
   return {
@@ -113,15 +107,15 @@ export function sessionActions(client: Client, signal: AbortSignal): Omit<Sessio
       return present === pinned ? done : { kind: "unconfirmed", reason: "The pin list did not confirm the requested change." } as const;
     }),
     rename: (target, name) => onSession(target, async ({ session, machineId }) => {
-      if (session.archived === true || !name.trim()) return unavailable;
-      const changed = await sessions.renameSession(session, name, machineId);
+      if (session.archived === true || !nonblank(name)) return unavailable;
+      await sessions.changeSessionName(session, name, machineId);
       refresh(machineId);
-      return changed ? done : { kind: "unconfirmed", reason: "The session name was not confirmed." } as const;
+      return done;
     }),
     archive: target => change(target, "archive"),
     restore: target => change(target, "restore"),
     deleteArchived: target => change(target, "deleteArchived"),
     continueInNewSession: target => copy(target),
-    continueInFolder: (target, cwd) => copy(target, cwd),
+    continueInFolder: (target, cwd) => nonblank(cwd) ? copy(target, cwd) : Promise.resolve(unavailable),
   };
 }

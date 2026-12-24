@@ -21,14 +21,15 @@ export function registerProjectRenameRoutes(app: FastifyInstance, renames: Proje
     `${prefix}/projects/:projectId`,
     { bodyLimit: PROJECT_RENAME_REQUEST_BODY_MAX_BYTES },
     async (request, reply) => {
-      let name: string;
+      let body: ReturnType<typeof parseProjectRenameRequest>;
       try {
-        name = parseProjectRenameRequest(request.body).name;
+        body = parseProjectRenameRequest(request.body);
       } catch (error) {
         return reply.code(400).send({ error: errorMessage(error) });
       }
       try {
-        return await renames.rename(request.params.projectId, name);
+        if ("move" in body) return await renames.rename(request.params.projectId, body.move.name, body.move.from);
+        return await renames.rename(request.params.projectId, body.name);
       } catch (error) {
         return renameFailed(reply, error);
       }

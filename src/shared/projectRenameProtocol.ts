@@ -92,9 +92,8 @@ export interface ProjectRenamePreview {
   readonly name?: ProjectRenameNameCheck;
 }
 
-export interface ProjectRenameRequest {
-  readonly name: string;
-}
+/** A checked move omits the legacy top-level name so older hops refuse rather than discard the expected source. */
+export type ProjectRenameRequest = { readonly name: string } | { readonly move: { readonly from: string; readonly name: string } };
 
 /** The renamed project, and the folder move every path inside it followed. */
 export interface ProjectRenameResult {
@@ -105,9 +104,14 @@ export interface ProjectRenameResult {
 
 export function parseProjectRenameRequest(value: unknown): ProjectRenameRequest {
   if (!isRecord(value)) throw new Error("Project rename request must be an object");
-  const name = value["name"];
+  const move = value["move"];
+  if (move !== undefined && (!isRecord(move) || value["name"] !== undefined)) throw new Error("Invalid checked project move");
+  const name = move === undefined ? value["name"] : move["name"];
   if (typeof name !== "string" || name.length > PROJECT_RENAME_NAME_MAX_LENGTH * 4) throw new Error("Project rename request needs a name");
-  return { name };
+  if (move === undefined) return { name };
+  const from = move["from"];
+  if (typeof from !== "string" || from === "") throw new Error("Project move needs a source folder");
+  return { move: { from, name } };
 }
 
 const UNIVERSAL_PROBLEM_WORDS: Readonly<Record<Exclude<ProjectRenameNameProblem, "taken">, string>> = {

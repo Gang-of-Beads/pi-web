@@ -51,6 +51,22 @@ To start a session, use `client.place.read()` and its change subscription. Selec
 
 Call `stopWatching()` when the list leaves your view and `client.dispose()` when your application leaves the page. Create only one active client per page. Do not start it inside the official application: that page already owns a client. A new mount needs a new client. Stop using the previous client after disposal: existing visits are inert, opening a session returns `superseded`, starting a conversation throws, and a refresh can reject with `AbortError`. Disposal itself is safe to repeat. The session daemon keeps running.
 
+## Projects and workspaces
+
+`client.projects.browse(machineId, { path })` uses the target machine's folder browser. `add(machineId, path, "existing")` registers a folder. Use `"create"` only to create a missing folder. Adding neither opens nor trusts it. Read the listing from `client.place`, then call `place.openProject(id)` if you want to select it.
+
+Use the actual `Project` and `Workspace` objects from the **current** `client.place.read()` result, not copies. A replaced listing invalidates old controls. `close(project)` removes a listing, not its files. `reorder(projects)` takes the whole list. `setPinned(project, pinned)` requires fresh machine pins. `trust(workspace)` reads the current decision; `setTrust(workspace, trusted)` changes it on the machine.
+
+`previewMove(project, name)` previews a real directory rename. Show the name check and blockers to the reader. Only call the returned `commit()` after the reader approves the move. A machine that cannot check the previous path refuses the move. The move can also change paths for nested projects, workspaces and sessions. A moved selection is cleared. Read the new place before navigating.
+
+When a non-main workspace offers `removal`, show the provider's confirmation before calling `removeWorkspace(workspace)`. A `done` response here means a **run** was created, not that its work succeeded. Check its status in `removals(project)` and call `refreshWorkspaces(project)` after it succeeds. The provider precondition stays private.
+
+## Settings
+
+Read `await client.settings.read("gateway")` for this server, or `await client.settings.read({ machineId })` for settings kept by a machine. The two scopes differ even on the local machine. An answer with `kind: "done"` carries a frozen snapshot in `value`. `config` is what was saved; `effectiveConfig` includes overrides. The snapshot's `save(patch)` updates the named top-level keys, not individual nested members. Keep the parts you are not changing within a key. A plugin patch keeps unrelated plugins and the fields it does not name on the edited plugin. Use the returned snapshot for the next edit. Local machine and gateway saves share a file, so wait for one save to finish before starting the other. A preflight read detects an already changed configuration; it is not a lock against concurrent edits on another device.
+
+The dialog timeout is file-only. Private plugin settings never appear in Core settings. Machines without a confirmed preservation protocol are read-only. Use `client.settings.shareTheme(theme)` for the gateway's shared theme or pass `null` to stop sharing. Core does not reload the application for you. A refused or unconfirmed change is not a success: check the reason and re-read before acting again.
+
 ## Session lists and actions
 
 Subscribe to `client.sessions.onDidChangeMarks(machineId, listener)` beside the fleet board. Read `client.sessions.marks(machineId)` for the current pins and unread completions. Release the subscription when the list leaves the screen. You can also call `refreshMarks(machineId)` for a single read. Missing information is not an empty set. `pins.fresh` and `unread.status` distinguish a current answer from an older one. A machine without project pins omits `pins.projects`.
@@ -121,4 +137,4 @@ Returned messages may include `attachments` and a `shortfall` in `onDidReceiveWo
 
 ## Scope
 
-Core does not supply settings, a model picker, terminal panes, custom dialog renderers or the default application's plugin host. The public types shipped with the entry describe the available operations; fields not declared there are not a contract.
+Core does not supply a settings dialog, a model picker, terminal panes, custom dialog renderers or the default application's plugin host. The public types shipped with the entry describe the available operations; fields not declared there are not a contract.

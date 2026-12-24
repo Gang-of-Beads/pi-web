@@ -187,6 +187,14 @@ export class ProjectController {
     if (words !== undefined) this.setState(errorNoticePatch(new Error(words)));
   }
 
+  /** Add to the listing only. Whether adding a project also opens it belongs to the application. */
+  async registerProject(path: string, create: boolean | undefined, machineId: string): Promise<Project> {
+    const project = await this.api.addProject(path.trim(), undefined, create, machineId);
+    this.listings.update(machineId, listed => withAddedProject(listed, project));
+    if (selectedMachineId(this.getState()) === machineId) this.setState({ projects: withAddedProject(this.getState().projects, project) });
+    return project;
+  }
+
   /**
    * Add a project, reporting failure to the caller rather than to the global
    * banner: the dialog stays open on failure, and a message rendered behind it
@@ -196,10 +204,8 @@ export class ProjectController {
     if (path.trim() === "") return undefined;
     let project: Project;
     try {
-      project = await this.api.addProject(path.trim(), undefined, create, machineId);
-      this.listings.update(machineId, (listed) => withAddedProject(listed, project));
+      project = await this.registerProject(path, create, machineId);
       if (selectedMachineId(this.getState()) !== machineId) return undefined;
-      this.setState({ projects: withAddedProject(this.getState().projects, project) });
       await this.workspaces.selectProject(project);
     } catch (error) {
       return addProjectFailureMessage(error);
@@ -227,6 +233,10 @@ export class ProjectController {
 
   /** The projects in the order the reader dragged them into (R11): on the page at once, then the machine's answer. */
   async reorderProjects(order: readonly string[]): Promise<void> {
+    await this.saveOrder(order).catch(() => undefined);
+  }
+
+  async saveOrder(order: readonly string[]): Promise<void> {
     const machineId = selectedMachineId(this.getState());
     const before = this.getState().projects.map((project) => project.id);
     this.listings.update(machineId, (listed) => orderedById(listed, order));
@@ -237,9 +247,11 @@ export class ProjectController {
       this.listings.update(machineId, () => answered);
       this.setState({ projects: answered });
     } catch (error) {
-      if (selectedMachineId(this.getState()) !== machineId) return;
-      this.listings.update(machineId, (listed) => orderedById(listed, before));
-      this.setState({ projects: orderedById(this.getState().projects, before), ...errorNoticePatch(error) });
+      if (selectedMachineId(this.getState()) === machineId) {
+        this.listings.update(machineId, (listed) => orderedById(listed, before));
+        this.setState({ projects: orderedById(this.getState().projects, before), ...errorNoticePatch(error) });
+      }
+      throw error;
     }
   }
 

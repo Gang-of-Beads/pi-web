@@ -58,7 +58,7 @@ import { sendRefusedForGood } from "../messageLifecycle";
 import { isRequestTimeout } from "../api/requestDeadline";
 import { isSessionActive } from "../../../shared/activity";
 import type { ExtensionEditorTextMode, SessionStartupProgressEvent } from "../../../shared/apiTypes";
-import { failedAnswer, mergedAnswers, withoutArchive, type InstantAnswer } from "../instantActions";
+import { failedAnswer, InstantRefusal, mergedAnswers, withoutArchive, type InstantAnswer } from "../instantActions";
 import { InMemorySessionSelectionMemory, markSessionsArchived, selectPreferredSession, type SessionSelectionMemory, isOpenableSession } from "./sessionSelection"
 import { selectedMachineId, type GetState, type SetState, type UpdateUrl } from "./types";
 import { TrailingRefreshCoordinator } from "./trailingRefreshCoordinator";
@@ -4128,21 +4128,29 @@ export class SessionController {
    */
   /** Rename a session, showing the name at once and taking it back when the machine refuses; whether the machine took it. */
   async renameSession(session: SessionInfo, name: string, machineId = selectedMachineId(this.getState())): Promise<boolean> {
+    if (name.trim() === "") return false;
+    try {
+      await this.changeSessionName(session, name, machineId);
+      return true;
+    } catch (error) {
+      if (!this.disposed && selectedMachineId(this.getState()) === machineId) this.failedFor(session, error);
+      else if (!this.disposed) this.setState(errorNoticePatch(error));
+      return false;
+    }
+  }
+
+  async changeSessionName(session: SessionInfo, name: string, machineId: string): Promise<void> {
     const trimmed = name.trim();
-    if (trimmed === "") return false;
-    const previous = session.name;
+    if (trimmed === "") throw new InstantRefusal("Enter a session name.");
     const selected = () => !this.disposed && selectedMachineId(this.getState()) === machineId;
     if (selected()) this.applySessionName(session.id, trimmed);
     try {
       const result = await this.api.runCommand({ id: session.id, cwd: session.cwd }, `/name ${trimmed}`, machineId);
-      if (result.type === "unsupported") throw new Error(result.message);
-      return result.type === "done";
+      if (result.type === "unsupported") throw new InstantRefusal(result.message);
+      if (result.type !== "done") throw new Error("The machine did not confirm the session name.");
     } catch (error) {
-      if (selected()) {
-        this.applySessionName(session.id, previous);
-        this.failedFor(session, error);
-      } else if (!this.disposed) this.setState(errorNoticePatch(error));
-      return false;
+      if (selected()) this.applySessionName(session.id, session.name);
+      throw error;
     }
   }
 

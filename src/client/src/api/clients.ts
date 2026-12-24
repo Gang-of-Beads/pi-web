@@ -83,7 +83,7 @@ import {
   parseOperationOutcomes,
 } from "./parsers";
 import { messagePath } from "./urls";
-import type { ModelChoiceScope, OperationBatch } from "../../../shared/apiTypes";
+import { ROUTE_MISSING_CODE, type ModelChoiceScope, type OperationBatch } from "../../../shared/apiTypes";
 import type { StaleProcess } from "../versionSkew";
 
 const machinePrefix = (machineId = "local") => `api/machines/${encodeURIComponent(machineId)}`;
@@ -164,7 +164,7 @@ export function pluginsPath(machineId?: string): string {
 }
 
 export const configApi = {
-  config: (machineId?: string) => request(configPath(machineId), parsePiWebConfigResponse),
+  config: (machineId?: string, signal?: AbortSignal) => request(configPath(machineId), parsePiWebConfigResponse, { signal: signal ?? null }),
   saveConfig: (config: PiWebConfigValues, machineId?: string) => request(configPath(machineId), parsePiWebConfigResponse, { method: "PUT", body: JSON.stringify({ config }) }),
   /** The gateway's shared theme alone; null stops sharing. */
   saveSharedTheme: (theme: PiWebSharedThemeConfig | null) => request("api/config/theme", parsePiWebConfigResponse, { method: "PUT", body: JSON.stringify({ theme }) }),
@@ -310,7 +310,7 @@ export const projectsApi = {
   projectFolder: (folder: ProjectFolderListingRequest, machineId = "local", init?: RequestInit) => request(projectFolderPath(machineId, folder), parseProjectFolderListing, init),
   /** What renaming the project's folder would meet, and what is wrong with `name` when one is asked about. */
   renamePreview: (projectId: string, name: string | undefined, machineId = "local", init?: RequestInit) => request(projectRenamePath(projectId, machineId, name), parseProjectRenameView, init),
-  renameProject: (projectId: string, name: string, machineId = "local") => requestAllowing(PROJECT_RENAME_TIMEOUT_MS, projectRenamePath(projectId, machineId), parseProjectRenameResult, { method: "POST", body: JSON.stringify({ name }) }),
+  renameProject: (projectId: string, name: string, machineId = "local", from?: string) => requestAllowing(PROJECT_RENAME_TIMEOUT_MS, projectRenamePath(projectId, machineId), parseProjectRenameResult, { method: "POST", body: JSON.stringify(from === undefined ? { name } : { move: { from, name } }) }),
 };
 
 function projectRenamePath(projectId: string, machineId: string, name?: string): string {
@@ -457,7 +457,7 @@ export const sessionsApi = {
       return await request(sessionPath(session, "continue-in-folder", machineId), parseSessionInfo, { method: "POST", body: sessionBody(session, { targetCwd }) });
     } catch (error) {
       if (error instanceof HttpError && error.status === 404 && /^Route POST:.*\/continue-in-folder not found$/i.test(error.message)) {
-        throw new Error("This machine's session daemon cannot continue a session in another folder yet. Update PI WEB there and restart its session daemon.", { cause: error });
+        throw new HttpError("This machine's session daemon cannot continue a session in another folder yet. Update PI WEB there and restart its session daemon.", 404, machineId, undefined, ROUTE_MISSING_CODE);
       }
       throw error;
     }
@@ -537,7 +537,7 @@ type SessionForkEndpoint = "tree/fork" | "continue";
 
 const SESSION_FORK_ROUTES: Readonly<Record<SessionForkEndpoint, { missing: RegExp; unavailable: () => Error }>> = {
   "tree/fork": { missing: /^Route POST:.*\/tree\/fork not found$/i, unavailable: () => new SessionTreeForkUnavailableError() },
-  continue: { missing: /^Route POST:.*\/continue not found$/i, unavailable: () => new Error("This machine's session daemon cannot continue a session in a new one yet. Update PI WEB there and restart its session daemon.") },
+  continue: { missing: /^Route POST:.*\/continue not found$/i, unavailable: () => new HttpError("This machine's session daemon cannot continue a session in a new one yet. Update PI WEB there and restart its session daemon.", 404, undefined, undefined, ROUTE_MISSING_CODE) },
 };
 
 async function requestSessionFork(session: SessionRef, endpoint: SessionForkEndpoint, fields: Record<string, unknown>, machineId: string): Promise<SessionTreeForkResult> {

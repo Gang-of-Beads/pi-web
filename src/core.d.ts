@@ -1,7 +1,7 @@
 /** Browser-only client for an application that owns its page, routes and interaction. */
-import type { CommandOption, FoldedMarkdownSection, ModelChoiceScope, PromptAttachment, SessionModel, SessionModelCatalogEntry, SessionStatus, SessionTreeNavigateResult, SessionTreeNode, SessionTreeSummaryChoice, SessionUnreadSummary, SlashCommand } from "./shared/apiTypes.js";
+import type { CommandOption, FoldedMarkdownSection, ModelChoiceScope, PiWebConfigValues, PiWebSharedThemeConfig, PromptAttachment, SessionModel, SessionModelCatalogEntry, SessionStatus, SessionTreeNavigateResult, SessionTreeNode, SessionTreeSummaryChoice, SessionUnreadSummary, SlashCommand, WorkspaceTrustResponse } from "./shared/apiTypes.js";
 export type { ModelChoiceScope } from "./shared/apiTypes.js";
-import type { FleetMachinesSnapshot, FleetOpenResult, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
+import type { FleetMachinesSnapshot, FleetOpenResult, FleetSession, FleetSessionsSnapshot, ProjectFolderListing, ProjectFolderListingRequest, TerminalCommandRunStatus, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 export type { FleetCoverage, FleetMachine, FleetMachinesSnapshot, FleetOpenResult, FleetReachability, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 
 /**
@@ -15,7 +15,9 @@ export interface PiWebClient {
   readonly ready: Promise<void>;
   readonly fleet: Fleet;
   readonly sessions: Sessions;
+  readonly settings: Settings;
   readonly place: Place;
+  readonly projects: Projects;
   readonly conversation: Conversation;
   readonly notices: Notices;
   /** Release browser resources and end visits. Does not stop work running on a machine. */
@@ -54,12 +56,13 @@ export interface SessionMarks {
   };
 }
 
-export type SessionChange =
-  | { readonly kind: "done" }
+export type ChangeFailure =
   | { readonly kind: "unavailable" | "unsupported" | "left" }
   | { readonly kind: "refused" | "unconfirmed"; readonly reason: string };
 
-export type SessionCopy = Exclude<SessionChange, { kind: "done" }> | { readonly kind: "cancelled" } | { readonly kind: "done"; readonly sessionId: string };
+export type SessionChange = { readonly kind: "done" } | ChangeFailure;
+export type ChangeResult<T> = { readonly kind: "done"; readonly value: T } | ChangeFailure;
+export type SessionCopy = ChangeFailure | { readonly kind: "cancelled" } | { readonly kind: "done"; readonly sessionId: string };
 
 export interface Sessions {
   marks(machineId: string): SessionMarks;
@@ -79,6 +82,30 @@ export interface Sessions {
   continueInFolder(target: SessionTarget, cwd: string): Promise<SessionCopy>;
 }
 
+/** The gateway and a machine, including the local machine, have different settings scopes. */
+export type SettingsTarget = "gateway" | { readonly machineId: string };
+
+/** Private server settings are never read or written by this interface. */
+export type SettingsValues = Omit<PiWebConfigValues, "plugins"> & {
+  plugins?: Record<string, { enabled?: boolean; settings?: Record<string, unknown>; models?: string[]; serverSettings?: never; [key: string]: unknown }>;
+};
+
+export interface SettingsSnapshot {
+  readonly target: SettingsTarget;
+  readonly config: Readonly<SettingsValues>;
+  readonly effectiveConfig: Readonly<SettingsValues>;
+  readonly exists: boolean;
+  readonly writable: boolean;
+  /** Save once against this snapshot. A successful save returns the new snapshot. */
+  save(patch: Omit<SettingsValues, "theme" | "extensionDialogsTimeoutMs">): Promise<ChangeResult<SettingsSnapshot>>;
+}
+
+export interface Settings {
+  read(target: SettingsTarget): Promise<ChangeResult<SettingsSnapshot>>;
+  /** Applies to this gateway. Null stops sharing the theme across browsers. */
+  shareTheme(theme: PiWebSharedThemeConfig | null): Promise<ChangeResult<SettingsSnapshot>>;
+}
+
 export interface Workspace {
   readonly id: string;
   readonly projectId: string;
@@ -96,6 +123,44 @@ export interface Project {
   readonly id: string;
   readonly name: string;
   readonly path: string;
+}
+
+/** A move of the project folder, not a change of display label. A preview is good for one submission. */
+export interface ProjectMove {
+  readonly parentPath: string;
+  readonly folderName: string;
+  readonly proposedName: string;
+  readonly blockers: readonly { readonly label: string; readonly clears: boolean }[];
+  readonly renaming: boolean;
+  readonly nameProblem?: string;
+  commit(): Promise<ChangeResult<Project>>;
+}
+
+export interface RemovalRun {
+  readonly id: string;
+  readonly machineId: string;
+  readonly projectId: string;
+  readonly workspaceId: string;
+  readonly terminalId: string;
+  readonly status: TerminalCommandRunStatus;
+  readonly exitCode?: number;
+}
+
+/** Use project and workspace objects from the current place snapshot, not reconstructed ids. */
+export interface Projects {
+  browse(machineId: string, folder: ProjectFolderListingRequest): Promise<ChangeResult<ProjectFolderListing>>;
+  add(machineId: string, path: string, mode: "existing" | "create"): Promise<ChangeResult<Project>>;
+  /** Remove from the list without deleting the folder. */
+  close(project: Project): Promise<ChangeResult<void>>;
+  reorder(projects: readonly Project[]): Promise<ChangeResult<void>>;
+  previewMove(project: Project, name: string): Promise<ChangeResult<ProjectMove>>;
+  setPinned(project: Project, pinned: boolean): Promise<ChangeResult<void>>;
+  trust(workspace: Workspace): Promise<ChangeResult<Readonly<WorkspaceTrustResponse>>>;
+  setTrust(workspace: Workspace, trusted: boolean): Promise<ChangeResult<Readonly<WorkspaceTrustResponse>>>;
+  /** Show removal.confirmation first. A run may still be queued. */
+  removeWorkspace(workspace: Workspace): Promise<ChangeResult<RemovalRun>>;
+  removals(project: Project): Promise<ChangeResult<readonly RemovalRun[]>>;
+  refreshWorkspaces(project: Project): Promise<ChangeResult<void>>;
 }
 
 /**
