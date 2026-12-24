@@ -31,7 +31,6 @@ import { composerCwd, type AppState, type ProjectsLoadState } from "../appState"
 import { renderArchivedStrip } from "./archivedStrip";
 import { sessionWorkSettled } from "../sessionWorkSettled";
 import type { SessionStateBadgeKind } from "./activityBadge";
-import { isSessionActive } from "../../../shared/activity";
 import { pageCommandOf, type PageCommandName } from "../../../shared/builtinSlashCommands";
 import { lastReplyText } from "../chatMessages";
 import { PI_WEB_CAPABILITIES, supportsPiWebCapability } from "../../../shared/capabilities";
@@ -49,9 +48,8 @@ import { KeyboardShortcutDispatcher } from "../keyboardShortcuts";
 import { selectedMachineId } from "../controllers/types";
 import { placeSessionId, targetInScope, targetUnanswered, type ScopedSessionTarget } from "../sessionTarget";
 import { sessionTargetView, type SessionTargetNames } from "../sessionTargetView";
-import { sentPromptOf, type SentPrompt } from "../resendMessage";
+import type { SentPrompt } from "../resendMessage";
 import { sentImageAttachments } from "../sentImages";
-import { deferredImagePath } from "../api/urls";
 import { keyboardInset, visualViewportOffsetLeft, visualViewportOffsetTop } from "../appShell/keyboardInset";
 import { fixedContainingBox } from "../fixedContainingBox";
 import { setAccessGateOn } from "../accessGate";
@@ -111,7 +109,7 @@ import { canDeleteWorkspace, isWorkspaceDeletionPending, isWorkspaceDeletionRunP
 import "./SessionCleanupDialog";
 import { transcriptView } from "../ui/transcriptView";
 import type { ChatView } from "./ChatView";
-import "./PromptEditor";
+import { composerView } from "../ui/composerView";
 import type { PromptEditor } from "./PromptEditor";
 import "./StatusBar";
 import { modelCommandChoice, modelOptions, type ModelPickerMode } from "../ui/pickers";
@@ -383,8 +381,6 @@ function machinePinView(machineId: string, answered: MachinePins): { machineId: 
  */
 const UNKNOWN_YET: WorkspacePanelEmptyState = { kind: "unknown" };
 const EMPTY_STATE_MAP: ReadonlyMap<string, SessionStateBadgeKind> = new Map();
-/** How much of a session's own history to offer the composer's picker. */
-const PROMPT_HISTORY_PROP_LIMIT = 50;
 /** A tap is a person waiting: probe the sockets, but not on every finger down. */
 const INTERACTION_LIVENESS_THROTTLE_MS = 2_000;
 
@@ -425,12 +421,10 @@ const PANEL_EDGE_COLUMNS_WIDTH_PX = 2;
 import { deliveredClientMessageIds } from "../userMessageRegister";
 import { recoverQueue, type ConversationDelivery } from "../runtime/conversationDelivery";
 import { attachmentShortfallNote, type AttachmentShortfall } from "../returnedAttachments";
-import type { PromptHistoryEntry } from "../promptHistory";
 import { returnedWordsNotice, returnWordsToSavedDraft } from "../returnedWords";
 import { renamedSessionId } from "../composerScope";
 import { fleetReportFromHere, runFleetFromHere, type FleetFanOutApi } from "../fleetFanOut";
 import { FLEET_STATUS_READING, type FleetStatusRead } from "../fleetMachineOffer";
-import { rowedClientMessageIds } from "../messageDelivery";
 import { OfferedPages, openSessionStanding } from "../plugins/offeredPages";
 import { ActiveTerminals } from "../runtime/activeTerminals";
 import { runPluginAction } from "../plugins/runPluginAction";
@@ -5922,34 +5916,19 @@ export class PiWebApp extends LitElement {
     });
   }
 
-  private sessionPromptsMemo: { source: ChatLine[]; prompts: PromptHistoryEntry[] } | undefined;
-  /**
-   * The session's own user messages as history, newest first - the history a fresh browser has none
-   * of locally: words alone once each, and a message with images with them, an image read from
-   * history by the address its bytes are fetched from when the entry is recalled (r158). Memoized on
-   * the messages reference because the transcript changes on every streaming delta.
-   */
-  private sessionPromptsFor(state: AppState): PromptHistoryEntry[] {
-    if (this.sessionPromptsMemo?.source === state.messages) return this.sessionPromptsMemo.prompts;
-    const session = state.selectedSession;
-    const machineId = selectedMachineId(state);
-    const prompts: PromptHistoryEntry[] = [];
-    const seen = new Set<string>();
-    for (let index = state.messages.length - 1; index >= 0 && prompts.length < PROMPT_HISTORY_PROP_LIMIT; index -= 1) {
-      const line = state.messages[index];
-      if (line?.role !== "user" || line.meta?.echo === true) continue;
-      const trimmed = (line.parts.find((part) => part.type === "text")?.text ?? "").trim();
-      const images = sentPromptOf(line, (ref) => (session === undefined ? undefined : deferredImagePath(session, ref, machineId)))?.images ?? [];
-      if (images.length > 0) {
-        prompts.push({ text: trimmed, attachments: { kept: "transcript", images } });
-        continue;
-      }
-      if (trimmed === "" || seen.has(trimmed)) continue;
-      seen.add(trimmed);
-      prompts.push({ text: trimmed });
-    }
-    this.sessionPromptsMemo = { source: state.messages, prompts };
-    return prompts;
+  private renderComposer(state: AppState, session: SessionInfo) {
+    if (session.archived === true) return this.renderArchivedComposerSlot(session);
+    const conversation = this.conversations.display();
+    if (conversation?.view.machineId !== selectedMachineId(state) || conversation.view.sessionId !== session.id) return nothing;
+    return composerView(conversation.view, {
+      location: { cwd: composerCwd(state), projectId: state.selectedWorkspace?.projectId, workspaceId: state.selectedWorkspace?.id },
+      delivery: conversation.handle.delivery,
+      onLocalCommand: this.handleLocalCommand,
+      onSelectModel: this.handleSelectModel,
+      onSelectThinking: this.handleSelectThinking,
+      composerContributions: this.plugins.getComposerContributions(conversation.view.machineId),
+      onPluginNotice: message => { this.setState(noticePatch(noticeForReader(message))); },
+    });
   }
 
   private renderStatusBar(state: AppState) {
@@ -6335,7 +6314,7 @@ export class PiWebApp extends LitElement {
           <div class="mobile-navigation-panel">${this.appShell.isMobileNavigationLayout ? this.renderNavigatePage(false) : null}</div>
           ${state.selectedSession ? html`
             ${this.renderChatView(state, state.selectedSession)}
-            ${state.selectedSession.archived === true ? this.renderArchivedComposerSlot(state.selectedSession) : html`<prompt-editor .rowedMessageIds=${rowedClientMessageIds(state.messages, state.status?.queuedMessages ?? [])} .sessionId=${state.selectedSession.id} .cwd=${composerCwd(state)} .sessionPrompts=${this.sessionPromptsFor(state)} .machineId=${selectedMachineId(state)} .projectId=${state.selectedWorkspace?.projectId} .workspaceId=${state.selectedWorkspace?.id} .canSteer=${state.status?.isStreaming === true} .isCompacting=${state.status?.isCompacting === true} .canStop=${isSessionActive(state.status, state.activity)} .status=${state.status} .statusArrival=${state.statusArrival} .availableThinkingLevels=${state.availableThinkingLevels} .sending=${state.sendingPrompts[state.selectedSession.id] === true}  .onLocalCommand=${this.handleLocalCommand} .delivery=${this.conversations.current()?.delivery} .onSelectModel=${this.handleSelectModel} .onSelectThinking=${this.handleSelectThinking} .composerContributions=${this.plugins.getComposerContributions(selectedMachineId(state))} .onPluginNotice=${(message: string) => { this.setState(noticePatch(noticeForReader(message))); }}></prompt-editor>`}
+            ${this.renderComposer(state, state.selectedSession)}
             ${this.renderStatusBar(state)}
             ${this.fileDropFrame === undefined ? nothing : html`<div class="file-drop-frame" style=${this.fileDropFrame} aria-hidden="true"><span>Drop files to attach</span></div>`}
             ${this.renderCommandChoice()}

@@ -1,3 +1,4 @@
+import { isSessionActive } from "../../../shared/activity";
 import type { ExtensionDialogAnswer, SessionInfo } from "../../../shared/apiTypes";
 import { composerCwd, type AppState } from "../appState";
 import { commandsForSession, firstCommandChoice } from "../commandLedger";
@@ -24,9 +25,12 @@ function conversationView(state: Inputs, session: SessionInfo) {
   const machineId = selectedMachineId(state);
   const key = machineSessionKey(machineId, session.id);
   const workspace = sessionLocationVerdict(session.cwd, state.selectedWorkspace?.path) === "described" ? state.selectedWorkspace : undefined;
+  const status = state.status?.sessionId === session.id ? state.status : undefined;
+  const activity = state.activity?.sessionId === session.id ? state.activity : undefined;
   return {
     machineId,
     sessionId: session.id,
+    active: isSessionActive(status, activity),
     cwd: session.cwd,
     workspaceId: workspace?.id,
     projectId: workspace?.projectId,
@@ -42,10 +46,10 @@ function conversationView(state: Inputs, session: SessionInfo) {
     reading: state.pageReadEnd,
     sync: state.transcriptSync?.key === machineSessionKey(machineId, session.id) ? state.transcriptSync : undefined,
     transcriptFailed: state.transcriptFailed,
-    status: state.status?.sessionId === session.id ? state.status : undefined,
+    status,
     statusArrival: state.statusArrival,
     statusReadFailed: state.statusReadFailed,
-    activity: state.activity?.sessionId === session.id ? state.activity : undefined,
+    activity,
     commandReceipts: commandsForSession(state.commandLedger, key),
     commandChoice: session.archived === true || isPendingStartSessionInfo(session) ? undefined : firstCommandChoice(state.commandLedger, key)?.choice,
     pendingDialogs: state.pendingDialogs,

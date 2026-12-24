@@ -45,7 +45,7 @@ export function isResendableLine(line: Pick<ChatLine, "role" | "parts">): boolea
  * A skill comes back as the `/skill:<name>` the reader typed, ahead of its words,
  * so sending it again runs the skill again rather than only its arguments.
  */
-export function sentPromptOf(line: Pick<ChatLine, "role" | "parts">, pathOf: (ref: DeferredImageRef) => string | undefined): SentPrompt | undefined {
+export function sentPromptOf(line: { readonly role: ChatLine["role"]; readonly parts: readonly ChatPart[] }, pathOf: (ref: DeferredImageRef) => string | undefined): SentPrompt | undefined {
   if (line.role !== "user") return undefined;
 
   const textParts: string[] = [];

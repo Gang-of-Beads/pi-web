@@ -88,5 +88,5 @@ export function currentComposerScope(scope: ComposerScope): ComposerScope {
 export function draftStorageKey(machineId: unknown, sessionId: unknown): string | undefined {
   if (typeof machineId !== "string" || machineId === "") return undefined;
   if (typeof sessionId !== "string" || sessionId === "") return undefined;
-  return machineSessionKey(machineId, sessionId);
+  return machineSessionKey(machineId, renamedSessionId(machineId, sessionId));
 }

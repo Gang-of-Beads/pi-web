@@ -23,6 +23,31 @@ function showConversation(host: HTMLElement, visit: ConversationVisit) {
 
 An ended visit clears its rows. To show a different conversation, assign its visit to the same element. Remove the element to stop following the visit without closing it. Set `onFocusComposer` or `onQuoteSelection` to connect your own editor. The application handles command choices separately. Use one copy of the UI kit: the transcript registers `pi-web-transcript`, `chat-view` and its rendering elements in the browser's custom element registry.
 
+## Write a message
+
+Mount the native editor for the same visit as the transcript. The editor follows the draft, pending messages and status for that visit. It does not open another session. Remove it when you no longer need the editor. An archived or ended visit has no editable composer.
+
+```ts
+import type { ConversationVisit } from "@gang-of-beads/pi-web/core";
+import { Composer } from "@gang-of-beads/pi-web/ui/composer";
+import "@gang-of-beads/pi-web/ui/tokens.css";
+
+function writeHere(host: HTMLElement, visit: ConversationVisit) {
+  const composer = new Composer();
+  composer.className = "pi-web";
+  composer.visit = visit;
+  composer.attachmentDelivery = "inline";
+  host.append(composer);
+  return composer;
+}
+```
+
+Choose `"inline"` for supported images or `"folder"` to save files in the session folder. Without a choice, text still works, but a message with attachments stays in the editor. An unsupported inline file never falls back to a folder write. Only one editor can hold the draft. When a second one reports a conflict, remove it and remount it after the first releases the draft.
+
+Set `onSelectModel` and `onSelectThinking` to open your own selectors. These controls are disabled without handlers. `onLocalCommand(text)` should return `true` only when your application handled that text and wants it cleared. A page command that nobody handles stays in the editor. Connect a transcript's `onFocusComposer` to `composer.focusInput()` and its `onQuoteSelection` to `composer.pasteText(text)`. Both methods return `false` when the editor is not ready. The composer registers `pi-web-composer`, `prompt-editor` and its child controls.
+
+Use the package imports rather than copying individual JavaScript files. The entries share modules so the editor and Core see the same pending messages, drafts and attachments. Importing Core alone does not load the editor.
+
 ## Show a choice
 
 Import the pickers entry once. It registers `command-picker`, `model-picker` and `modal-surface`. Do not register other elements under these names or load another copy on the page. The optional stylesheet gives a container with class `pi-web` the same spacing, touch sizes and light and dark colours as PI WEB. It does not style your document body. Load it through your bundler or serve the CSS file yourself.

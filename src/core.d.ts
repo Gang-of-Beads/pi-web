@@ -231,6 +231,10 @@ export interface ConversationSnapshot {
   /** The rows in hand, oldest first. */
   readonly messages: readonly ConversationRow[];
   readonly sending: boolean;
+  /** The visit has work that can be stopped, excluding session startup. */
+  readonly active: boolean;
+  readonly statusArrival: "on-its-way" | "none";
+  readonly thinkingLevels: readonly string[];
   readonly reading: "earlier" | "newer" | undefined;
   readonly newerCount: number;
   readonly activity: Frozen<SessionActivity> | undefined;
@@ -416,10 +420,12 @@ export interface ConversationDraft {
   read(): string;
   /** Replace the draft. `left`: the visit is over and nothing was written. `notStored`: this browser could not keep it. */
   write(text: string): ConversationDraftWrite;
-  /** Claim held files once for the application. Does not send them or clear the text. */
+  /** Claim the live editor for this visit. Return false to leave an offer to the saved draft. Release on unmount. */
+  attach(receive: (words: ConversationWords) => boolean): (() => void) | undefined;
+  /** Claim held files once when no editor owns the draft. Does not send them or clear the text. */
   takeAttachments(): Promise<
     | { readonly kind: "taken"; readonly attachments: readonly ConversationAttachment[] }
-    | { readonly kind: "unreadable" | "left" }
+    | { readonly kind: "unreadable" | "left" | "inUse" }
   >;
   /** Called after another hand than this `write` changed the draft: a page or a plugin wrote it, it was sent, words came back. It may also be called with the draft unchanged: read it again. Returns the unsubscribe. */
   onDidChange(listener: () => void): () => void;
@@ -439,6 +445,8 @@ export interface ConversationWords {
   readonly machineId: string;
   readonly sessionId: string;
   readonly reason: "returned" | "insert" | "replace";
+  /** Why a message came back, when the machine provided a reason. */
+  readonly notice?: string;
   readonly text: string;
   /** Files returned with a message, when the browser still has them. */
   readonly attachments?: readonly ConversationAttachment[];

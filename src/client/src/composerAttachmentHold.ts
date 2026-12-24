@@ -1,3 +1,4 @@
+import { notifyAll } from "./runtime/notifyAll";
 import { loadComposerAttachments, saveComposerAttachments } from "./composerAttachmentStore";
 import type { CapturedAttachment } from "./promptAttachmentCapture";
 
@@ -22,6 +23,19 @@ const reads = new Map<string, Promise<readonly CapturedAttachment[] | undefined>
 const readable = new Set<string>();
 const movedTo = new Map<string, string>();
 
+interface Arrival {
+  key: string;
+  files: readonly CapturedAttachment[];
+  position: "before" | "after";
+}
+const listeners = new Set<(arrival: Arrival) => void>();
+
+/** Only additions from outside the mounted editor are announced. Its own mirrored hold must never echo back as a new attachment. */
+export function onComposerFiles(listener: (arrival: Arrival) => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 /** Hold a session's unsent attachments, replacing what was held for it; none clears the hold. */
 export function holdComposerAttachments(key: string, attachments: readonly CapturedAttachment[]): void {
   const target = forwarded(key);
@@ -32,8 +46,10 @@ export function holdComposerAttachments(key: string, attachments: readonly Captu
 
 /** Add to a session's hold: a file that finished reading after the reader left the session. */
 export function addToHeldComposerAttachments(key: string, attachments: readonly CapturedAttachment[]): void {
+  if (attachments.length === 0) return;
   const target = forwarded(key);
   holdComposerAttachments(target, [...(held.get(target) ?? []), ...attachments]);
+  notifyAll<Arrival>(listeners, { key: target, files: attachments, position: "after" }, "composer files");
 }
 
 /** Hand a session's held attachments to the composer switching to it and clear the entry; the composer's next update holds them again. */
@@ -62,6 +78,7 @@ export function restoreHeldComposerAttachments(key: string): Promise<readonly Ca
     const target = forwarded(key);
     if (target !== key) saveComposerAttachments(key, []);
     holdComposerAttachments(target, [...stored, ...(held.get(target) ?? [])]);
+    if (stored.length > 0) notifyAll<Arrival>(listeners, { key: target, files: stored, position: "before" }, "composer files");
     return stored;
   });
   reads.set(key, read);

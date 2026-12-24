@@ -29,12 +29,14 @@ export function frozenAttachments(files: readonly ConversationAttachment[]): rea
 }
 
 /** The visit can end or its pending session can get a permanent id during the IndexedDB read. */
-export async function takeDraftAttachments(currentKey: () => string | undefined): ReturnType<ConversationDraft["takeAttachments"]> {
+export async function takeDraftAttachments(currentKey: () => string | undefined, inUse: () => boolean): ReturnType<ConversationDraft["takeAttachments"]> {
   const key = currentKey();
   if (key === undefined) return { kind: "left" };
+  if (inUse()) return { kind: "inUse" };
   const stored = await restoreHeldComposerAttachments(key).catch(() => undefined);
   const current = currentKey();
   if (current === undefined) return { kind: "left" };
+  if (inUse()) return { kind: "inUse" };
   if (stored === undefined) return { kind: "unreadable" };
   const attachments = takeHeldComposerAttachments(current);
   if (attachments.length > 0) holdComposerAttachments(current, []);

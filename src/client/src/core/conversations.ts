@@ -80,6 +80,7 @@ export class ClientConversations {
   private readonly visits = new WeakMap<Handle, ConversationVisit>();
   private readonly readers = new WeakMap<Handle, Set<HistoryReader>>();
   private readonly wordListeners = new Set<(words: ConversationWords) => void>();
+  private readonly editors = new WeakMap<Handle, (words: ConversationWords) => boolean>();
   /** Who follows the draft of each visit; only the visit on screen is ever told. */
   private readonly draftFollowers = new WeakMap<Handle, Set<() => void>>();
   /** True while this frontend's own `draft.write` is being stored: its followers know those words already. */
@@ -125,8 +126,10 @@ export class ClientConversations {
       notifyAll(this.wordListeners, Object.freeze({ machineId: scope.machineId, sessionId: scope.sessionId, reason, text }), "conversation words");
       return;
     }
-    const key = this.followedDraft();
-    if (key === undefined || key !== machineSessionKey(scope.machineId, renamedSessionId(scope.machineId, scope.sessionId))) return;
+    const editor = this.editorFor(scope);
+    if (editor !== undefined && this.handTo(editor, Object.freeze({ ...scope, reason, text }))) return;
+    const key = machineSessionKey(scope.machineId, renamedSessionId(scope.machineId, scope.sessionId));
+    if (editor === undefined && key !== this.followedDraft()) return;
     if (saveDraft(key, reason === "replace" ? text : withDictatedText(loadDraft(key), text))) return;
     this.client.setState(noticePatch(noticeForReader("This browser could not store the draft, so the text offered to it was not kept.")));
   }
@@ -135,15 +138,20 @@ export class ClientConversations {
   returned(returnScope: Scope, words: ReturnedWords): void {
     const scope = { machineId: returnScope.machineId, sessionId: renamedSessionId(returnScope.machineId, returnScope.sessionId) };
     const note = words.notice ?? attachmentShortfallNote(words.shortfall);
-    if (this.wordListeners.size > 0) {
+    const editor = this.editorFor(scope);
+    if (this.wordListeners.size > 0 || editor !== undefined) {
       const result: ConversationWords = Object.freeze({
         ...scope, reason: "returned", text: words.text,
+        ...(words.notice === undefined ? {} : { notice: words.notice }),
         ...(words.attachments.length > 0 ? { attachments: frozenAttachments(words.attachments) } : {}),
         ...(words.shortfall === undefined ? {} : { shortfall: Object.freeze({ ...words.shortfall }) }),
       });
-      notifyAll(this.wordListeners, result, "conversation words");
-      if (note !== undefined) this.client.setState(noticePatch(noticeForReader(note)));
-      return;
+      const application = this.wordListeners.size > 0;
+      if (application) notifyAll(this.wordListeners, result, "conversation words");
+      if (application || (editor !== undefined && this.handTo(editor, result))) {
+        if (note !== undefined) this.client.setState(noticePatch(noticeForReader(note)));
+        return;
+      }
     }
     const key = machineSessionKey(scope.machineId, scope.sessionId);
     if (words.attachments.length > 0) void restoreHeldComposerAttachments(key).catch(() => undefined);
@@ -181,19 +189,45 @@ export class ClientConversations {
     if (followers !== undefined) notifyAll(followers, undefined, "conversation draft");
   }
 
+  private editorFor(scope: Scope) {
+    const handle = this.client.conversations.current();
+    if (handle === undefined || this.draftKey(handle) !== machineSessionKey(scope.machineId, renamedSessionId(scope.machineId, scope.sessionId))) return undefined;
+    return this.editors.get(handle);
+  }
+
+  private handTo(receive: (words: ConversationWords) => boolean, words: ConversationWords): boolean {
+    try {
+      const accepted: unknown = receive(words);
+      return accepted === true;
+    } catch (error) {
+      console.error("A draft editor refused the words", error);
+      return false;
+    }
+  }
+
   private draft(handle: Handle): ConversationDraft {
     return Object.freeze({
       read: () => {
         const key = this.draftKey(handle);
         return key === undefined ? "" : loadDraft(key);
       },
-      takeAttachments: () => takeDraftAttachments(() => this.draftKey(handle)),
+      attach: (receive: (words: ConversationWords) => boolean) => {
+        if (typeof receive !== "function" || this.editors.has(handle) || handle.snapshot()?.archived !== false) return undefined;
+        const sink = (words: ConversationWords) => receive(words);
+        this.editors.set(handle, sink);
+        return () => { if (this.editors.get(handle) === sink) this.editors.delete(handle); };
+      },
+      takeAttachments: () => takeDraftAttachments(() => this.draftKey(handle), () => this.editors.has(handle)),
       write: (text: string) => {
         const key = this.draftKey(handle);
         if (key === undefined) return "left" as const;
         this.writingDraft = true;
         try {
-          return saveDraft(key, text) ? "written" as const : "notStored" as const;
+          if (!saveDraft(key, text)) return "notStored" as const;
+          const editor = this.editors.get(handle);
+          const view = handle.snapshot();
+          if (editor !== undefined && view !== undefined) this.handTo(editor, Object.freeze({ machineId: view.machineId, sessionId: view.sessionId, reason: "replace", text }));
+          return "written" as const;
         } finally {
           this.writingDraft = false;
         }

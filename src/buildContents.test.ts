@@ -71,6 +71,8 @@ describe("production build contents", () => {
         writeFixtureManifest(fixtureRoot),
         writeFile(join(fixtureUi, "pickers.js"), "export {};\n", "utf8"),
         writeFile(join(fixtureUi, "pickers.d.ts"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "composer.js"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "composer.d.ts"), "export {};\n", "utf8"),
         writeFile(join(fixtureUi, "transcript.js"), "export {};\n", "utf8"),
         writeFile(join(fixtureUi, "transcript.d.ts"), "export {};\n", "utf8"),
         writeFile(join(fixtureRoot, "dist", "transcript.d.ts"), "export {};\n", "utf8"),
@@ -109,6 +111,8 @@ describe("production build contents", () => {
           "dist/core.d.ts",
           "dist/ui/pickers.js",
           "dist/ui/pickers.d.ts",
+          "dist/ui/composer.js",
+          "dist/ui/composer.d.ts",
           "dist/ui/transcript.js",
           "dist/ui/transcript.d.ts",
           "dist/transcript.d.ts",
@@ -143,6 +147,10 @@ describe("production build contents", () => {
         types: "./dist/ui/pickers.d.ts",
         import: "./dist/ui/pickers.js",
       },
+      "./ui/composer": {
+        types: "./dist/ui/composer.d.ts",
+        import: "./dist/ui/composer.js",
+      },
       "./ui/transcript": {
         types: "./dist/ui/transcript.d.ts",
         import: "./dist/ui/transcript.js",
@@ -165,6 +173,7 @@ describe("production build contents", () => {
       "*": {
         core: ["dist/core.d.ts"],
         "ui/pickers": ["dist/ui/pickers.d.ts"],
+        "ui/composer": ["dist/ui/composer.d.ts"],
         "ui/transcript": ["dist/ui/transcript.d.ts"],
         "ui/tokens.css": ["dist/ui/tokens.css.d.ts"],
         "plugin-api": ["dist/plugin-api.d.ts"],

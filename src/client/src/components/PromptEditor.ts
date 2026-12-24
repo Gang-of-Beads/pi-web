@@ -1,3 +1,4 @@
+import type { ConversationSendResult } from "../../../core.js";
 import type { EditorView } from "@codemirror/view";
 import { renderCrossIcon, renderUpIcon, uiIconStyle } from "./uiIcons.js";
 import * as composerEditor from "./composerEditorSetup";
@@ -25,7 +26,7 @@ import { asksExtensionCompletion, detectPromptCompletionTrigger, fileCompletionI
 import { sessionModelChoice, type SessionModelChoice } from "../sessionModelChoice";
 import { clearDraft, loadDraft, restoresDraftOnFirstRender, savesOutgoingDraft, saveDraft } from "../promptDraftStorage";
 import { composerWriteTarget, currentComposerScope, draftStorageKey, sameComposerScope, takeComposerCarry, type ComposerScope } from "../composerScope";
-import { addToHeldComposerAttachments, holdComposerAttachments, restoreHeldComposerAttachments, takeHeldComposerAttachments } from "../composerAttachmentHold";
+import { addToHeldComposerAttachments, holdComposerAttachments, onComposerFiles, restoreHeldComposerAttachments, takeHeldComposerAttachments } from "../composerAttachmentHold";
 import { forgetPendingPrompt, loadPendingPrompts, OUTBOX_CHANGED_EVENT, type OperationScope, type PendingPrompt } from "../pendingOutbox";
 import { promptAttachmentOf, trackComposerSend, withDictatedText, withoutSent, withoutSentFiles } from "../composerWrites";
 import { historyIndexStep, type HistoryDirection, loadPromptHistory, recallPromptHistoryAttachments, rememberPromptHistory, searchPromptHistory, type PromptHistoryEntry } from "../promptHistory";
@@ -278,12 +279,12 @@ export const promptEditorStyles = css`${unsafeCSS(uiIconStyle)}
      finger can hit: a reach pseudo-element brings the target to the 44px
      floor without redrawing the control, as the message actions do. */
   @media (pointer: coarse) {
-    .icon-button::after { content: ""; position: absolute; inset: calc((var(--pi-control-height-comfort) - var(--pi-control-height-touch, 44px)) / 2); }
+    .actions, .compact-status { gap: max(var(--pi-space-4), calc(var(--pi-control-height-touch) - var(--pi-control-height-comfort))); }
+    .icon-button::after, .select-model::after { content: ""; position: absolute; inset: calc((var(--pi-control-height-comfort) - var(--pi-control-height-touch, 44px)) / 2 - 1px); }
     .attachment-remove { width: 18px; height: 18px; }
     .select-model { position: relative; min-height: var(--pi-control-height-comfort); }
-    .select-model::after { content: ""; position: absolute; inset: calc((var(--pi-control-height-comfort) - var(--pi-control-height-touch, 44px)) / 2); }
     .select-thinking { min-width: var(--pi-control-height-comfort); }
-    .compact-status > button { min-width: var(--pi-control-height-comfort); min-height: var(--pi-control-height-comfort); }
+    .compact-status > button { min-width: var(--pi-control-height-comfort); min-height: var(--pi-control-height-comfort); overflow: visible; }
   }
 
   `;
@@ -293,6 +294,10 @@ function renderModelLabelText(provider: string, model: string): TemplateResult {
 }
 
 type PendingAttachment = CapturedAttachment & { id: string };
+
+export type ComposerDelivery = Pick<ConversationDelivery, "stop" | "takeBack"> & {
+  send(input: Parameters<ConversationDelivery["send"]>[0]): Promise<ConversationSendResult>;
+};
 
 @customElement("prompt-editor")
 export class PromptEditor extends LitElement {
@@ -329,7 +334,7 @@ export class PromptEditor extends LitElement {
   @property({ attribute: false }) onLocalCommand?: (text: string) => boolean;
   /** An operation was written to the outbox: its row shows at once, whatever is still ahead of it. */
   @property({ attribute: false }) onOutgoingWritten?: (record: PendingPrompt) => void;
-  @property({ attribute: false }) delivery?: ConversationDelivery;
+  @property({ attribute: false }) delivery?: ComposerDelivery;
   @property({ attribute: false }) composerContributions: readonly QualifiedComposerContribution[] = [];
   @property({ attribute: false }) onPluginNotice?: (message: string, severity: "info" | "warning" | "error") => void;
   @property({ attribute: false }) onSelectModel?: () => void;
@@ -473,15 +478,22 @@ export class PromptEditor extends LitElement {
     this.pendingPrompts = this.pendingPromptsForSession();
   };
 
+  private releaseFiles: (() => void) | undefined;
+
   override connectedCallback(): void {
     super.connectedCallback();
+    this.releaseFiles ??= onComposerFiles(({ key, files, position }) => {
+      if (!this.hasRenderedOnce || key !== draftStorageKey(this.machineId, this.sessionId)) return;
+      const incoming = files.map(file => this.withAttachmentId(file));
+      this.attachments = position === "before" ? [...incoming, ...this.attachments] : [...this.attachments, ...incoming];
+    });
     if (this.scopeExit.signal.aborted) this.scopeExit = new AbortController();
     this.pendingPrompts = this.pendingPromptsForSession();
     window.addEventListener(OUTBOX_CHANGED_EVENT, this.onOutboxChanged);
   }
 
   protected override updated(changed: PropertyValues) {
-    if (changed.has("attachments")) {
+    if (changed.has("attachments") && this.isConnected) {
       const key = draftStorageKey(this.machineId, this.sessionId);
       if (key !== undefined) holdComposerAttachments(key, this.attachments);
     }
@@ -496,6 +508,8 @@ export class PromptEditor extends LitElement {
 
   override disconnectedCallback(): void {
     this.scopeExit.abort();
+    this.releaseFiles?.();
+    this.releaseFiles = undefined;
     const key = draftStorageKey(this.machineId, this.sessionId);
     if (key !== undefined) holdComposerAttachments(key, this.attachments);
     window.removeEventListener(OUTBOX_CHANGED_EVENT, this.onOutboxChanged);
@@ -683,7 +697,7 @@ export class PromptEditor extends LitElement {
     return html`
       <div class="compact-status" role="group" aria-label="Session status">
         ${this.renderModelButton(sessionModelChoice(status.model))}
-        <button class="select-thinking icon-button" title=${`Thinking level: ${thinkingLevelLabel(status.thinkingLevel)}`} aria-label=${`Thinking level: ${thinkingLevelLabel(status.thinkingLevel)}`} @click=${() => this.onSelectThinking?.()}>${renderThinkingGauge(thinkingGauge(status.thinkingLevel, this.availableThinkingLevels))}</button>
+        <button class="select-thinking icon-button" ?disabled=${this.onSelectThinking === undefined} title=${`Thinking level: ${thinkingLevelLabel(status.thinkingLevel)}`} aria-label=${`Thinking level: ${thinkingLevelLabel(status.thinkingLevel)}`} @click=${() => this.onSelectThinking?.()}>${renderThinkingGauge(thinkingGauge(status.thinkingLevel, this.availableThinkingLevels))}</button>
       </div>
     `;
   }
@@ -710,12 +724,12 @@ export class PromptEditor extends LitElement {
 
   private renderModelButton(choice: SessionModelChoice) {
     if (choice.kind === "not-configured") {
-      return html`<button class="select-model select-model-not-configured" title="Select model: no model is configured" aria-label="Model not configured. Select a model" @click=${() => this.onSelectModel?.()}>Not configured</button>`;
+      return html`<button class="select-model select-model-not-configured" ?disabled=${this.onSelectModel === undefined} title="Select model: no model is configured" aria-label="Model not configured. Select a model" @click=${() => this.onSelectModel?.()}>Not configured</button>`;
     }
     const { provider, id: model } = choice;
     const prefix = provider === "" ? "" : `${provider}/`;
     const minimumProvider = minimumReadableProviderPrefix(provider);
-    return html`<button class="select-model" title=${`Select model: ${prefix}${model}`} aria-label=${`${prefix}${model}`} @click=${() => this.onSelectModel?.()}><span class="select-model-label" data-mode=${this.modelLabel.mode}><span class="select-model-natural" aria-hidden="true">${renderModelLabelText(provider, model)}</span><span class="select-model-minimum-label" aria-hidden="true">${minimumProvider === "" ? nothing : renderModelLabelText(minimumProvider, model)}</span><span class="select-model-visible-label">${renderModelLabelText(this.modelLabel.providerCaption(provider, model), model)}</span></span></button>`;
+    return html`<button class="select-model" ?disabled=${this.onSelectModel === undefined} title=${`Select model: ${prefix}${model}`} aria-label=${`${prefix}${model}`} @click=${() => this.onSelectModel?.()}><span class="select-model-label" data-mode=${this.modelLabel.mode}><span class="select-model-natural" aria-hidden="true">${renderModelLabelText(provider, model)}</span><span class="select-model-minimum-label" aria-hidden="true">${minimumProvider === "" ? nothing : renderModelLabelText(minimumProvider, model)}</span><span class="select-model-visible-label">${renderModelLabelText(this.modelLabel.providerCaption(provider, model), model)}</span></span></button>`;
   }
 
   private pendingRevealTimer: ReturnType<typeof setTimeout> | undefined;
@@ -917,7 +931,8 @@ export class PromptEditor extends LitElement {
   private async addAttachmentFiles(files: File[]) {
     this.attachmentError = undefined;
     this.attachingCount += 1;
-    const scopeKey = machineSessionKey(this.machineId, this.sessionId ?? "");
+    const scope = this.composerScope();
+    const lifetime = this.scopeExit.signal;
     const capture = capturePromptAttachments(files, readBlobAsBase64);
     this.attachingSettled = this.attachingSettled
       .then(async () => { await capture; })
@@ -930,8 +945,9 @@ export class PromptEditor extends LitElement {
     }
     // Capture is async: after a session switch the result belongs to the
     // session it was attached in, not the composer now showing another.
-    if (machineSessionKey(this.machineId, this.sessionId ?? "") !== scopeKey) {
-      addToHeldComposerAttachments(scopeKey, captured.attachments);
+    if (lifetime.aborted || !sameComposerScope(currentComposerScope(scope), this.composerScope())) {
+      const key = draftStorageKey(scope.machineId, scope.sessionId);
+      if (key !== undefined) addToHeldComposerAttachments(key, captured.attachments);
       return;
     }
     const { attachments, error } = captured;
@@ -941,12 +957,11 @@ export class PromptEditor extends LitElement {
     if (error !== undefined) this.attachmentError = error;
   }
 
-  /** Put back what this browser kept of the session's attachments (D2), once per page, before anything attached since. */
+  /** Wait for a pending restore even if a draft reader started it before this editor mounted. */
   private restoreAttachments(key: string): void {
-    void restoreHeldComposerAttachments(key).then((stored) => {
-      if (stored === undefined || stored.length === 0 || draftStorageKey(this.machineId, this.sessionId) !== key) return;
-      this.attachments = [...stored.map((attachment) => this.withAttachmentId(attachment)), ...this.attachments];
-    });
+    this.attachingCount += 1;
+    const restore = restoreHeldComposerAttachments(key).finally(() => { this.attachingCount -= 1; });
+    this.attachingSettled = Promise.all([this.attachingSettled, restore]).then(() => undefined, () => undefined);
   }
 
   /** A fresh id from this composer: held attachments may come from an earlier composer whose ids collide. */
@@ -1004,7 +1019,7 @@ export class PromptEditor extends LitElement {
   }
 
   private composerScope(): ComposerScope {
-    return { machineId: this.machineId, sessionId: this.sessionId };
+    return currentComposerScope({ machineId: this.machineId, sessionId: this.sessionId });
   }
 
   /** Whether this composer is drawn and shows `scope`'s session, under its current id. */
@@ -1470,7 +1485,7 @@ export class PromptEditor extends LitElement {
     return key === "" ? [] : loadPendingPrompts(key);
   }
 
-  private async takeBackMessage(delivery: ConversationDelivery, prompt: PendingPrompt): Promise<void> {
+  private async takeBackMessage(delivery: ComposerDelivery, prompt: PendingPrompt): Promise<void> {
     const result = await delivery.takeBack(prompt.clientMessageId, { text: prompt.text, kind: prompt.behavior, attachments: prompt.attachments, imageCount: prompt.attachmentRef?.count });
     if (result === "notWritten" && delivery === this.delivery) this.onPluginNotice?.("This browser could not store the take-back, so the message was not taken back.", "error");
   }
@@ -1538,6 +1553,10 @@ export class PromptEditor extends LitElement {
       const receipt = this.delivery === undefined
         ? await submit(scope, input, (record) => { this.onOutgoingWritten?.(record); })
         : await this.delivery.send(input);
+      if (receipt.kind === "invalidFiles" || receipt.kind === "pageCommand") {
+        if (this.outboxKey() === key) this.onPluginNotice?.(receipt.kind === "invalidFiles" ? receipt.reason : `This application does not handle /${receipt.command}.`, "error");
+        return "notStored";
+      }
       if (receipt.kind !== "written") {
         if (receipt.kind === "notStored" && this.outboxKey() === key) this.noticeWriteRefused();
         return receipt.kind;

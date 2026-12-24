@@ -63,6 +63,12 @@ Use the actual `Project` and `Workspace` objects from the **current** `client.pl
 
 When a non-main workspace offers `removal`, show the provider's confirmation before calling `removeWorkspace(workspace)`. A `done` response here means a **run** was created, not that its work succeeded. Check its status in `removals(project)` and call `refreshWorkspaces(project)` after it succeeds. The provider precondition stays private.
 
+## Connect an editor
+
+Use the [optional composer](ui-kit.md#write-a-message) or handle the visit's draft yourself. A live editor can call `visit.draft.attach(receive)`. It returns a release function, or `undefined` when the draft is already in use or is not editable. While the editor owns the draft, `takeAttachments()` returns `inUse`. Release the editor before handing the draft to another one.
+
+Return `true` from `receive(words)` only after accepting the words and any attachments. Otherwise Core falls back to the saved draft. A call to `visit.draft.write()` also offers the stored replacement to the editor. If the application already subscribed to `conversation.onDidReceiveWords`, that listener still takes responsibility for placing returned words and extension offers, including ones for other sessions.
+
 ## Follow a transcript
 
 Read `visit.snapshot()` after subscribing with `visit.onDidChange`. The last notification after leaving reports no snapshot. Release your subscription when you stop drawing the visit. Opening it again gives you a new visit. A notification does not mean a person has read the rows.

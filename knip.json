@@ -5,6 +5,7 @@
     "src/client/src/core/client.ts",
     "src/client/src/ui/pickers.ts",
     "src/client/src/ui/transcript.ts",
+    "src/client/src/ui/composer.ts",
     "src/plugin-api.ts",
     "src/server-plugin-api.ts",
     "extensions/pi-web.ts",
