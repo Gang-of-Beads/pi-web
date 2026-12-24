@@ -94,7 +94,7 @@ import type { GoToDestination } from "./appShell/AppGoToSheet";
 import { PanelCollapseController, mainViewClass, workspacePanelTakesSpace } from "../appShell/panelCollapseController";
 import { cornerKeyBars, goToAction, KEYS_AT_CORNER, leadingKeyOf, navigateGridKey, type CornerKeyBars, type GoToAction, type NavigateGridKey } from "../appShell/cornerKeys";
 import { PanelResizeController, type PanelResizeConstraints, type ResizablePanelSide } from "../appShell/panelResizeController";
-import { readRoute, resolveAppRoute, resolveWorkspacePanelRouteValue, writeRoute, type AppRoute, type ParsedAppRoute } from "../route";
+import { pageAddress, pendingPageId, readRoute, resolveAppRoute, resolveWorkspacePanelRouteValue, writeRoute, type AppRoute, type ParsedAppRoute } from "../route";
 import { readSettingsOpen, readSettingsSection, writeSettingsOpen, writeSettingsSection, type SettingsReveal, type SettingsSection } from "../settingsRoute";
 import { clearMachineAccessRoute, readMachineAccessRequestId } from "../machineAccessRoute";
 import { machineAccessApi } from "../api/machineAccess";
@@ -118,7 +118,7 @@ import "./AuthDialog";
 import { deepActiveElement, hasRenderedModal, isForegroundModalContent, onModalPresenceChange } from "./modalLayerRegistry";
 import { InstallAppOfferGate } from "../installAppOfferGate";
 import "./WorkspacePanel";
-import type { WorkspacePanelEmptyState } from "./WorkspacePanel";
+import type { PageChoice, WorkspacePanelEmptyState } from "./WorkspacePanel";
 import "./appShell/AppContextBar";
 import "./appShell/AppNavigatePage";
 import type { AppNavigatePage, NavigateKind } from "./appShell/AppNavigatePage";
@@ -2035,7 +2035,9 @@ export class PiWebApp extends LitElement {
   private async refreshCurrentWorkspaceSurface(): Promise<void> {
     const workspace = this.state.selectedWorkspace;
     const tool = this.state.mainView !== "chat" && this.state.mainView !== "navigation" ? this.state.mainView : this.state.workspaceTool;
-    const resolved = this.plugins.resolveWorkspacePanelRouteId(tool, selectedMachineId(this.state));
+    const route = this.pageRoute(tool);
+    if (route !== undefined && (route.global || route.id === undefined)) return;
+    const resolved = route?.id;
     if (resolved !== undefined && resolved === this.workspaceTerminalPage() && workspace !== undefined) await this.refreshActiveTerminals(workspace);
     else await this.invalidateWorkspacePanels(resolved);
   }
@@ -2401,8 +2403,11 @@ export class PiWebApp extends LitElement {
   }
 
   private async refreshRestoredWorkspaceTool(tool: QualifiedContributionId | undefined): Promise<void> {
-    if (tool === undefined || tool === this.workspaceTerminalPage()) return;
-    await this.invalidateWorkspacePanels(tool);
+    if (tool === undefined) return;
+    const route = this.pageRoute(tool);
+    if (route?.global === true || (route !== undefined && route.id === undefined)) return;
+    const resolved = route?.id ?? tool;
+    if (resolved !== this.workspaceTerminalPage()) await this.invalidateWorkspacePanels(resolved);
   }
 
   private resolveRestoredMainView(view: AppState["mainView"] | undefined): AppState["mainView"] | undefined {
@@ -2415,10 +2420,17 @@ export class PiWebApp extends LitElement {
     return this.plugins.resolveWorkspacePanelRouteId(WORKSPACE_TERMINAL_SLOT, selectedMachineId(this.state));
   }
 
-  /** A route's page: a project page, else a global page, on the selected machine. */
+  /** A stored provider can be loaded but unavailable in this folder. Keep its choice instead of falling through to the first panel. */
+  private pageRoute(value: string = this.state.workspaceTool) {
+    const route = this.plugins.resolvePageRoute(pageAddress(value), selectedMachineId(this.state));
+    if (route?.kind !== "alias" || route.global || route.id === undefined || route.choice.preferred === "") return route;
+    return this.visibleWorkspacePanels().some(panel => panel.id === route.id) ? route : { ...route, id: undefined };
+  }
+
   private resolvePageRouteId(value: string): QualifiedContributionId | undefined {
-    const machineId = selectedMachineId(this.state);
-    return this.plugins.resolveWorkspacePanelRouteId(value, machineId) ?? this.plugins.resolveGlobalPanelRouteId(value, machineId);
+    const route = this.pageRoute(value);
+    if (route?.kind === "alias" && (route.candidates.length > 1 || route.choice.preferred !== "")) return pendingPageId(route.choice.name);
+    return route?.id;
   }
 
   private async withChatScrollTransition(action: () => Promise<void>, shouldComplete: () => boolean = () => true) {
@@ -2432,7 +2444,7 @@ export class PiWebApp extends LitElement {
     await nextFrame();
     if (!shouldComplete()) return;
     this.chatView?.restoreScrollPosition();
-    if (this.shouldAutoFocusPrompt()) this.promptEditor?.focusInput();
+    if (this.shadowRoot?.activeElement?.localName !== "workspace-panel" && this.shouldAutoFocusPrompt()) this.promptEditor?.focusInput();
   }
 
   private shouldAutoFocusPrompt(): boolean {
@@ -2887,9 +2899,43 @@ export class PiWebApp extends LitElement {
   }
 
   private refreshSelectedWorkspaceTool(tool: QualifiedContributionId): void {
-    const resolved = this.plugins.resolveWorkspacePanelRouteId(tool, selectedMachineId(this.state));
-    if (resolved === undefined || resolved === this.workspaceTerminalPage()) return;
-    void this.invalidateWorkspacePanels(resolved);
+    const route = this.pageRoute(tool);
+    if (route?.id === undefined || route.global || route.id === this.workspaceTerminalPage()) return;
+    void this.invalidateWorkspacePanels(route.id);
+  }
+
+  /** Do not apply an old button to a new machine, visit, route, or a replacement activation with the same id. */
+  private pageChoice(): PageChoice | undefined {
+    const route = this.pageRoute();
+    if (route?.kind !== "alias" || route.id !== undefined) return undefined;
+    const { choice, candidates } = route;
+    const target = () => this.state.selectedWorkspace === undefined
+      ? machineTarget(this.state) : workspaceTargetKey(this.state, this.state.selectedWorkspace);
+    const key = target();
+    const { selectedProject, workspaceTool } = this.state;
+    const visit = this.conversations.current();
+    const available = (id: string) => {
+      const candidate = candidates.find(item => item.id === id);
+      return candidate !== undefined && (candidate.global || this.visibleWorkspacePanels().some(panel => panel === candidate.panel));
+    };
+    return {
+      name: choice.name,
+      preferred: choice.preferred,
+      options: choice.providers.map(({ id, label }) => ({ id, label, available: available(id) })),
+      choose: id => {
+        const state = this.state;
+        if (!this.isConnected || state.workspaceTool !== workspaceTool || target() !== key
+          || state.selectedProject?.id !== selectedProject?.id || this.conversations.current() !== visit) return undefined;
+        const active = this.pageRoute();
+        const original = candidates.find(item => item.id === id);
+        if (active?.kind !== "alias" || active.id !== undefined || original === undefined || !available(id)
+          || !active.candidates.some(item => item.panel === original.panel)) return undefined;
+        active.choice.choose(id);
+        this.requestUpdate();
+        if (!original.global) this.refreshSelectedWorkspaceTool(original.panel.id);
+        return original.panel.id;
+      },
+    };
   }
 
   private renderWorkspacePanel() {
@@ -2903,6 +2949,7 @@ export class PiWebApp extends LitElement {
         .panelContext=${panelContext}
         .emptyState=${emptyState}
         .tool=${this.shownWorkspaceToolId()}
+        .pageChoice=${this.pageChoice()}
         .panels=${this.visibleWorkspacePanels()}
         .globalPanels=${this.activeGlobalPanels()}
         .globalContext=${this.globalPages.page()}
@@ -3657,6 +3704,7 @@ export class PiWebApp extends LitElement {
 
   /** A page's name by its id, for the bar that names it. */
   private pageTitleOf(id: string | undefined): string {
+    if (id === undefined) return this.pageRoute()?.kind === "alias" ? "Choose a page" : "";
     return [...this.visibleWorkspacePanels(), ...this.activeGlobalPanels()].find((panel) => panel.id === id)?.title ?? "";
   }
 
@@ -4585,6 +4633,8 @@ export class PiWebApp extends LitElement {
   }
 
   private shownWorkspacePanel(): QualifiedWorkspacePanelContribution | undefined {
+    const route = this.pageRoute();
+    if (route?.kind === "alias" && route.id === undefined) return undefined;
     return shownWorkspacePanel(this.visibleWorkspacePanels(), this.shownWorkspaceToolId());
   }
 
@@ -4594,7 +4644,7 @@ export class PiWebApp extends LitElement {
    * that claims it is loaded, so every comparison against page ids reads it through here.
    */
   private shownWorkspaceToolId(): QualifiedContributionId {
-    return this.resolvePageRouteId(this.state.workspaceTool) ?? this.state.workspaceTool;
+    return this.pageRoute()?.id ?? this.state.workspaceTool;
   }
 
   /** The request alone never decides it: see `workspacePanelCanvas.ts`. */
@@ -4620,12 +4670,14 @@ export class PiWebApp extends LitElement {
 
   /** Whether `id` is a global page of the machine on screen; another machine's page id is not. */
   private isGlobalPage(id: string): boolean {
-    return this.activeGlobalPanels().some((panel) => panel.id === id);
+    return this.pageRoute(id)?.global === true;
   }
 
   /** The right-hand column has a page to show: a workspace's, or a chosen global page. One predicate for the column and its edge control. */
   private workspaceColumnHasContent(): boolean {
-    return this.state.selectedWorkspace !== undefined || this.isGlobalPage(this.state.workspaceTool);
+    if (this.state.selectedWorkspace !== undefined) return true;
+    const route = this.pageRoute();
+    return route?.global === true || (route?.kind === "alias" && route.id === undefined);
   }
 
   /** What this app answers for a global page: the home-folder terminal it has on screen (kept in the tab), where it shows one, what it says of a command that did not run, and its Settings. */
@@ -4689,17 +4741,22 @@ export class PiWebApp extends LitElement {
   private currentGoToScope(): GoToScope {
     const mobile = this.appShell.isMobileNavigationLayout;
     const view = this.displayMainView();
-    const shownPageId = mobile ? (view === "chat" || view === "navigation" ? undefined : view) : this.shownWorkspaceToolId();
+    const showsPage = !mobile || (view !== "chat" && view !== "navigation");
     return goToScope({
       workspaceProjectId: this.state.selectedWorkspace?.projectId,
       openedFrom: this.goToOpenedFrom,
       sessionOnScreen: this.hasChatSubject() && (!mobile || view === "chat"),
-      shownPage: this.shownPageKind(shownPageId),
+      shownPage: showsPage ? this.shownPageKind() : undefined,
     });
   }
 
-  private shownPageKind(id: string | undefined): ShownPageKind {
-    if (id === undefined) return undefined;
+  private shownPageKind(): ShownPageKind {
+    const id = this.shownPageId();
+    if (id === undefined) {
+      const route = this.pageRoute();
+      if (route?.kind !== "alias") return undefined;
+      return route.choice.position === "Global route" ? "global" : "project";
+    }
     if (this.isGlobalPage(id)) return "global";
     return this.state.selectedWorkspace === undefined ? undefined : "project";
   }
@@ -6224,11 +6281,13 @@ export class PiWebApp extends LitElement {
   private activeSurfaceLabel(): string {
     const view = this.displayMainView();
     if (view === "chat" || view === "navigation") return "";
-    return this.pageTitleOf(view);
+    return this.pageTitleOf(this.shownPageId());
   }
 
   /** The pages a scope offers, as Go to's lines (scopePages). */
   private shellToolTabs(scope: GoToScope): ShellToolTab[] {
+    const view = this.displayMainView();
+    const selected = this.columnGoTo() || (view !== "chat" && view !== "navigation") ? this.shownPageId() : undefined;
     return scopePages(scope, this.visibleWorkspacePanels(), this.visibleGlobalPanels()).map((panel) => {
       const badge = this.offeredPages.badge(panel.id);
       const usableBadge = badge === "" ? undefined : badge;
@@ -6237,7 +6296,7 @@ export class PiWebApp extends LitElement {
         label: panel.title,
         icon: panel.icon ?? renderPluginIcon(),
         ...(usableBadge === undefined ? {} : { badge: usableBadge }),
-        selected: (this.columnGoTo() ? this.shownPageId() : this.state.mainView) === panel.id,
+        selected: selected === panel.id,
       };
     });
   }

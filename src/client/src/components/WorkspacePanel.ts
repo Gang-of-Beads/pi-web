@@ -7,6 +7,13 @@ import { shownWorkspacePanel } from "../workspacePanelCanvas";
 import { MachineListPresenceController } from "./appShell/machineListPresenceController";
 import { interactiveSurfaceStyles, pageScrollerStyles, workspacePanelStyles } from "./shared";
 
+export interface PageChoice {
+  readonly name: string;
+  readonly preferred: string;
+  readonly options: readonly { id: string; label: string; available: boolean }[];
+  choose(id: string): QualifiedContributionId | undefined;
+}
+
 /**
  * What the panel says with no workspace to show. `unknown` says nothing: the
  * data it would describe has not answered yet, and absence is not negation
@@ -41,6 +48,7 @@ export class WorkspacePanel extends LitElement {
   @property({ attribute: false }) workspace: Workspace | undefined;
   @property({ attribute: false }) panelContext: WorkspacePanelContext | undefined;
   @property({ attribute: false }) emptyState: WorkspacePanelEmptyState | undefined;
+  @property({ attribute: false }) pageChoice?: PageChoice;
   @property() tool: QualifiedContributionId = "core:workspace.files";
   @property({ attribute: false }) panels: QualifiedWorkspacePanelContribution[] = [];
   @property({ attribute: false }) globalPanels: QualifiedGlobalPanelContribution[] = [];
@@ -51,6 +59,7 @@ export class WorkspacePanel extends LitElement {
   @property({ type: Boolean }) behindPage = false;
   @property({ attribute: false }) onShownPageChange: (page: ShownPage | undefined) => void = () => undefined;
   private onScreen = false;
+  private focusChosenPage: { name: string; id: QualifiedContributionId } | undefined;
 
   /**
    * The controller answers what only a look can tell (tab, rectangle, modal layers); `covered` and
@@ -87,10 +96,23 @@ export class WorkspacePanel extends LitElement {
    * puts on the page's toolbar behind a dialog the page opened.
    */
   override updated(changed: PropertyValues<this>): void {
+    const pending = this.focusChosenPage;
+    if (pending !== undefined && this.pageChoice?.name !== pending.name) {
+      this.focusChosenPage = undefined;
+      if (this.pageChoice === undefined && this.tool === pending.id) this.focusAfterChoice();
+    }
     if (!this.covered && !changed.has("covered")) return;
     for (const child of this.renderRoot.children) {
       if (child.tagName !== "SLOT" && child.tagName !== "STYLE") child.toggleAttribute("inert", this.covered);
     }
+  }
+
+  private focusAfterChoice(): void {
+    if (!this.onScreen || this.covered || this.behindPage || document.activeElement !== document.body) return;
+    const content = this.renderRoot.querySelector<HTMLElement>(".panel-content");
+    if (content === null) return;
+    content.tabIndex = -1;
+    content.focus({ preventScroll: true });
   }
 
   private reportShownPage(): void {
@@ -105,6 +127,7 @@ export class WorkspacePanel extends LitElement {
   }
 
   private drawnPage(): DrawnPage | undefined {
+    if (this.pageChoice !== undefined) return undefined;
     const globalPanel = this.globalPanels.find((panel) => panel.id === this.tool);
     const globalContext = this.globalContext;
     if (globalPanel !== undefined && globalContext !== undefined) return { kind: "global", panel: globalPanel, context: globalContext };
@@ -115,6 +138,7 @@ export class WorkspacePanel extends LitElement {
   }
 
   private renderPage() {
+    if (this.pageChoice !== undefined) return this.renderChoice(this.pageChoice);
     const page = this.drawnPage();
     if (page?.kind === "global") return this.renderGlobalPanel(page.context, page.panel);
     if (page?.kind === "workspace") return html`
@@ -140,6 +164,26 @@ export class WorkspacePanel extends LitElement {
     });
   }
 
+  private renderChoice(choice: PageChoice) {
+    return html`<div class="panel-content page-scroller">
+      <section class="empty-state page-choice" aria-label="Choose a page">
+        <h2>Choose a page</h2>
+        <p>${choice.preferred === ""
+          ? html`Several plugins can open <strong>${choice.name}</strong>.`
+          : html`The saved page for <strong>${choice.name}</strong>, ${choice.preferred}, is not available here.`}</p>
+        ${choice.options.length === 0 ? null : html`<p>Your choice applies to this machine in this browser.</p>`}
+        ${choice.options.map(option => html`<button type="button" ?disabled=${!option.available}
+          @click=${(event: MouseEvent) => {
+            const button = event.currentTarget;
+            if (!(button instanceof HTMLButtonElement) || !button.isConnected || button.disabled || this.pageChoice?.name !== choice.name) return;
+            const keyboard = event.detail === 0 && button.matches(":focus-visible");
+            const id = choice.choose(option.id);
+            this.focusChosenPage = keyboard && id !== undefined ? { name: choice.name, id } : undefined;
+          }}>${option.label}${option.available ? "" : " — needs a matching workspace"}</button>`)}
+      </section>
+    </div>`;
+  }
+
   private renderGlobalPanel(context: GlobalPanelContext, panel: QualifiedGlobalPanelContribution): TemplateResult {
     return html`
       ${renderToolbarRow(panel.title, panel.toolbar?.(context))}
@@ -161,7 +205,11 @@ export class WorkspacePanel extends LitElement {
     `;
   }
 
-  static override styles = [interactiveSurfaceStyles, workspacePanelStyles, pageScrollerStyles, css`:host { position: relative; }`];
+  static override styles = [interactiveSurfaceStyles, workspacePanelStyles, pageScrollerStyles, css`
+    :host { position: relative; }
+    .page-choice { overflow-wrap: anywhere; grid-template-columns: minmax(0, 1fr); }
+    .page-choice button { min-height: var(--pi-control-height-touch); white-space: normal; overflow-wrap: anywhere; }
+  `];
 }
 
 /** A page's controls row, or none for a page without controls or whose plugin's `toolbar` failed. */

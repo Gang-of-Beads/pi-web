@@ -32,8 +32,8 @@ const PROVIDER_VERDICT_WORDS: Readonly<Record<ProviderVerdict["why"], (using: st
   basic: () => "Showing PI WEB's own content, as you chose.",
   undecided: (_using, basicOffered) => basicOffered
     ? "Several plugins draw this. PI WEB's own content shows until you choose one."
-    : "Several pages answer to this address. It opens none of them until you choose one.",
-  away: (using, basicOffered) => `${using} is not loaded. ${basicOffered ? "PI WEB's own content shows" : "The address opens nothing"} until it returns or you choose again.`,
+    : "Several pages answer to this address. Choose one here or when opening the link.",
+  away: (using, basicOffered) => `${using} is not loaded. ${basicOffered ? "PI WEB's own content shows" : "The link offers a choice"} until it returns or you choose again.`,
 };
 
 @customElement("settings-plugins-panel")

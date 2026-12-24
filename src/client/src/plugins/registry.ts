@@ -1,6 +1,7 @@
 import { html, svg } from "lit";
 import { browserLocalStorage } from "../browserLocalStorage";
-import { ProviderChoices, type ProviderChoice, type ProviderPosition } from "./providerChoices";
+import { pageRoute, type PageRoute } from "./pageRoutes";
+import { ProviderChoices, type ProviderChoice, type ProviderPosition, type ProviderOption } from "./providerChoices";
 import { requirePluginBackendRevision } from "../../../shared/pluginBackendProtocol";
 import { pluginsPath } from "../api/clients";
 import type { PiWebUpdateModes, PluginFleet } from "../../../shared/pluginApiTypes";
@@ -441,16 +442,33 @@ export class PluginRegistry {
       }
       return [...claims]
         .filter(([name]) => !entries.some((entry) => entry.id === name))
-        .map(([name, group]) => this.choices.describe(machineId, position, name, group.map((entry) => ({ id: providerId(entry), label: `${this.pluginNames.get(entry.pluginId)?.name ?? entry.pluginId} (${providerId(entry)})` }))))
+        .map(([name, group]) => this.choices.describe(machineId, position, name, group.map(entry => this.providerOption(entry))))
         .filter((choice) => choice.providers.length > 1 || choice.preferred !== "");
     };
+    const workspace = this.workspacePanels.filter(active);
+    const global = this.getActiveGlobalPanels(machineId);
+    const names = new Set([...workspace, ...global].flatMap(panel => panel.routeAliases ?? []));
+    const routes = [...names].flatMap(name => {
+      const route = pageRoute(name, machineId, workspace, global, this.choices, panel => this.providerOption(panel));
+      if (route?.kind !== "alias") return [];
+      return route.choice.providers.length > 1 || route.choice.preferred !== "" ? [route.choice] : [];
+    });
     return [
       ...places("Message", this.messageRenderers.filter(active), (entry) => [entry.tag]),
       ...places("Tool", this.toolRenderers.filter(active), (entry) => [entry.toolName]),
       ...places("Code", this.codeFenceRenderers.filter(active), (entry) => [entry.language]),
-      ...places("Workspace route", this.workspacePanels.filter(active), (entry) => entry.routeAliases ?? []),
-      ...places("Global route", this.getActiveGlobalPanels(machineId), (entry) => entry.routeAliases ?? []),
+      ...routes,
     ].sort((left, right) => left.position.localeCompare(right.position) || left.name.localeCompare(right.name));
+  }
+
+  private providerOption(entry: ProviderSource): ProviderOption {
+    const id = providerId(entry);
+    return { id, label: `${this.pluginNames.get(entry.pluginId)?.name ?? entry.pluginId} (${id})` };
+  }
+
+  resolvePageRoute(name: string, machineId: string): PageRoute | undefined {
+    const workspace = this.workspacePanels.filter(panel => this.isContributionActive(panel.pluginId, panel.machineId, machineId, panel.sourcePluginId));
+    return pageRoute(name, machineId, workspace, this.getActiveGlobalPanels(machineId), this.choices, panel => this.providerOption(panel));
   }
 
   /** The renderer that claims a fence language, or undefined - the plain code block stays. */

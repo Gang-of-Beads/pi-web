@@ -95,7 +95,9 @@ Restarting the session daemon may interrupt running sessions. Look at active wor
 
 ### When two plugins draw the same thing
 
-Two plugins can each offer to draw the same message type, tool or code language, or answer the same page address. Both stay on. PI WEB shows its own content there, and the address opens neither page, until you pick one under **Display choices** in **Settings → PI WEB Plugins**. That section appears only when there is something to decide. The choice applies to the selected machine in this browser. If the chosen plugin is turned off or removed, PI WEB's own content returns (a page address opens nothing) and the choice is kept for when the plugin comes back. **Automatic** clears it.
+If several plugins answer the same page link, PI WEB asks which page to open in the panel itself. Each button shows the plugin name and the full page ID. Choose one to open it without leaving the current session. PI WEB remembers the choice for this machine in this browser. A page's own ID always opens that page.
+
+To change the choice later, go to **Settings → PI WEB Plugins → Display choices**. **Automatic** clears it. The same settings cover plugins that offer to draw the same message type, tool or code language. PI WEB uses its own display for those until you choose. If a chosen plugin goes away, PI WEB keeps the preference rather than silently switching to a different plugin.
 
 ### Building a separate application
 

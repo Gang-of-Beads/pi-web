@@ -15,7 +15,7 @@ import { PersistentValueMap, parseStoredString, type KeyValueStorage } from "../
  * copy and the gateway's copy of one package share: the choice is for the plugin, whichever copy
  * serves the machine today.
  */
-export type ProviderPosition = "Message" | "Tool" | "Code" | "Workspace route" | "Global route";
+export type ProviderPosition = "Message" | "Tool" | "Code" | "Workspace route" | "Global route" | "Page route";
 
 /** The stored choice for "the host's own content, whoever claims this". Never a provider's id: those are `plugin:local`. */
 export const BASIC_DISPLAY = "basic";
@@ -58,6 +58,7 @@ const BASIC_OFFERED: Readonly<Record<ProviderPosition, boolean>> = {
   Code: true,
   "Workspace route": false,
   "Global route": false,
+  "Page route": false,
 };
 
 function placeKey(machineId: string, position: ProviderPosition, name: string): string {
