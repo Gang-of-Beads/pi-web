@@ -2091,23 +2091,11 @@ export class SessionController {
   /**
    * Continue a session in a new one (owner, 2026-10-08, ask c74272fa): the daemon forks it at its
    * newest entry, so the new session carries the whole history and the source stays as it is. The
-   * new session joins the listed sessions of its machine; the caller opens it. undefined when the
+   * new session joins the list when it belongs to the displayed folder. The caller opens it. Undefined when the
    * fork did not happen: a failed request sets an error notice, and a fork cancelled by a session hook returns silently.
    */
   async continueInNewSession(session: SessionInfo, machineId: string): Promise<SessionInfo | undefined> {
-    let result: SessionTreeForkResult;
-    try {
-      result = await this.api.continueInNewSession(session, machineId);
-    } catch (error) {
-      this.setState(errorNoticePatch(error));
-      return undefined;
-    }
-    if (result.cancelled) return undefined;
-    const forked = result.session;
-    if (result.promptDraft !== undefined) saveDraft(machineSessionKey(machineId, forked.id), result.promptDraft);
-    this.transcripts.discard(machineSessionKey(machineId, session.id));
-    if (selectedMachineId(this.getState()) === machineId) this.setState({ sessions: [forked, ...this.getState().sessions.filter((candidate) => candidate.id !== forked.id)] });
-    return forked;
+    return this.continueSession(session, machineId);
   }
 
   /**
@@ -2117,15 +2105,33 @@ export class SessionController {
    * open. undefined when the machine refused, which a notice says.
    */
   async continueInFolder(session: SessionInfo, machineId: string, targetCwd: string): Promise<SessionInfo | undefined> {
+    return this.continueSession(session, machineId, targetCwd);
+  }
+
+  private async continueSession(session: SessionInfo, machineId: string, targetCwd?: string): Promise<SessionInfo | undefined> {
     try {
-      const copied = await this.api.continueInFolder(session, targetCwd, machineId);
-      const state = this.getState();
-      if (selectedMachineId(state) === machineId && sessionLocationVerdict(copied.cwd, state.selectedWorkspace?.path) === "described") this.setState({ sessions: [copied, ...state.sessions.filter((candidate) => candidate.id !== copied.id)] });
-      return copied;
+      const result = await this.copySession(session, machineId, targetCwd);
+      return result.cancelled ? undefined : result.session;
     } catch (error) {
-      this.setState(errorNoticePatch(error));
+      if (!this.disposed) this.setState(errorNoticePatch(error));
       return undefined;
     }
+  }
+
+  /** Share the actual result with headless callers: a cancelled fork is not an unanswered request. */
+  async copySession(session: SessionInfo, machineId: string, targetCwd?: string): Promise<SessionTreeForkResult> {
+    const result: SessionTreeForkResult = targetCwd === undefined
+      ? await this.api.continueInNewSession(session, machineId)
+      : { cancelled: false, session: await this.api.continueInFolder(session, targetCwd, machineId) };
+    if (result.cancelled) return result;
+    const copied = result.session;
+    if (result.promptDraft !== undefined) saveDraft(machineSessionKey(machineId, copied.id), result.promptDraft);
+    if (targetCwd === undefined) this.transcripts.discard(machineSessionKey(machineId, session.id));
+    const state = this.getState();
+    if (!this.disposed && selectedMachineId(state) === machineId && sessionLocationVerdict(copied.cwd, state.selectedWorkspace?.path) === "described") {
+      this.setState({ sessions: [copied, ...state.sessions.filter(candidate => candidate.id !== copied.id)] });
+    }
+    return result;
   }
 
   /** Abort a tree navigation; the abort empties the queue too, and what it held is answered for the composer. */
@@ -4125,13 +4131,17 @@ export class SessionController {
     const trimmed = name.trim();
     if (trimmed === "") return false;
     const previous = session.name;
-    this.applySessionName(session.id, trimmed);
+    const selected = () => !this.disposed && selectedMachineId(this.getState()) === machineId;
+    if (selected()) this.applySessionName(session.id, trimmed);
     try {
-      await this.api.runCommand({ id: session.id, cwd: session.cwd }, `/name ${trimmed}`, machineId);
-      return true;
+      const result = await this.api.runCommand({ id: session.id, cwd: session.cwd }, `/name ${trimmed}`, machineId);
+      if (result.type === "unsupported") throw new Error(result.message);
+      return result.type === "done";
     } catch (error) {
-      this.applySessionName(session.id, previous);
-      this.failedFor(session, error);
+      if (selected()) {
+        this.applySessionName(session.id, previous);
+        this.failedFor(session, error);
+      } else if (!this.disposed) this.setState(errorNoticePatch(error));
       return false;
     }
   }

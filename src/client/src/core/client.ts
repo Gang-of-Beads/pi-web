@@ -8,6 +8,7 @@ import { notifyAll } from "../runtime/notifyAll";
 import { claimClientPage } from "../runtime/pageOwner";
 import { ClientConversations } from "./conversations";
 import { ClientPlaces } from "./places";
+import { ClientSessionMarks } from "./sessionMarks";
 
 /** A browser application, not the plugin host, owns the lifetime of the connection. */
 export function createPiWebClient(): PiWebClient {
@@ -31,6 +32,13 @@ function startClient(signal: AbortSignal, dispose: () => void): PiWebClient {
   const client: ClientRuntime = new ClientRuntime({
     visible,
     opensPreferredSession: () => false,
+    unreadChanged: id => { marks.changed(id); },
+    pinsChanged: id => { marks.changed(id); },
+    fleetMachinesChanged: () => { marks.rosterChanged(); },
+    machineKeepsChanged: (id, event) => { marks.announcement(id, event); },
+    realtimeFirstOpen: id => { void marks.reconnect(id); },
+    activityFirstOpen: id => { void marks.reconnect(id); },
+    rereadAnnounced: id => [marks.reconnect(id)],
     changed: () => {
       places.changed();
       notices.changed();
@@ -49,6 +57,7 @@ function startClient(signal: AbortSignal, dispose: () => void): PiWebClient {
       client.dispose();
     }, { once: true });
   });
+  const marks = new ClientSessionMarks(client, signal);
   const places = new ClientPlaces(client);
   const conversations = new ClientConversations(client);
   const notices = new ClientNotices(client, signal);
@@ -66,6 +75,7 @@ function startClient(signal: AbortSignal, dispose: () => void): PiWebClient {
   document.addEventListener("visibilitychange", () => {
     if (!visible()) return;
     client.shown();
+    marks.resume();
     client.checkLiveness();
     void Promise.all([client.sessions.catchUp(), client.sessions.verifyUnansweredSends()]).catch((error: unknown) => {
       console.warn("Failed to catch up after the page came back", error);
@@ -76,7 +86,7 @@ function startClient(signal: AbortSignal, dispose: () => void): PiWebClient {
     if (!signal.aborted) await client.projects.loadProjects();
   });
   const ready = Promise.race([initial, closed]);
-  return Object.freeze({ ready, fleet, place: places.api, conversation: conversations.api, notices: notices.api, dispose });
+  return Object.freeze({ ready, fleet, sessions: marks.api, place: places.api, conversation: conversations.api, notices: notices.api, dispose });
 }
 
 function clientFleet(client: ClientRuntime, signal: AbortSignal): Fleet {

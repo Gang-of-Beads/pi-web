@@ -1,7 +1,7 @@
 /** Browser-only client for an application that owns its page, routes and interaction. */
-import type { CommandOption, FoldedMarkdownSection, ModelChoiceScope, PromptAttachment, SessionModel, SessionModelCatalogEntry, SessionStatus, SessionTreeNavigateResult, SessionTreeNode, SessionTreeSummaryChoice, SlashCommand } from "./shared/apiTypes.js";
+import type { CommandOption, FoldedMarkdownSection, ModelChoiceScope, PromptAttachment, SessionModel, SessionModelCatalogEntry, SessionStatus, SessionTreeNavigateResult, SessionTreeNode, SessionTreeSummaryChoice, SessionUnreadSummary, SlashCommand } from "./shared/apiTypes.js";
 export type { ModelChoiceScope } from "./shared/apiTypes.js";
-import type { FleetMachinesSnapshot, FleetOpenResult, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
+import type { FleetMachinesSnapshot, FleetOpenResult, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 export type { FleetCoverage, FleetMachine, FleetMachinesSnapshot, FleetOpenResult, FleetReachability, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 
 /**
@@ -14,6 +14,7 @@ export interface PiWebClient {
   /** Initial machine and project reads have settled, or the client has closed. Check loaded state and notices, not array length. */
   readonly ready: Promise<void>;
   readonly fleet: Fleet;
+  readonly sessions: Sessions;
   readonly place: Place;
   readonly conversation: Conversation;
   readonly notices: Notices;
@@ -30,6 +31,52 @@ export interface Fleet {
   refreshSessions(machineId: string): Promise<void>;
   /** Resolve the target on that machine. A superseded open never redirects a newer visit. */
   openSession(target: { readonly machineId: string; readonly sessionId: string }): Promise<FleetOpenResult>;
+}
+
+/** Actions require a live board row or open visit with the same machine, session and working directory. */
+export type SessionTarget = Pick<FleetSession, "machineId" | "sessionId" | "cwd">;
+
+export interface SessionMarks {
+  readonly machineId: string;
+  /** No snapshot is unknown, not an empty set. */
+  readonly unread?: {
+    readonly status: "loading" | "fresh" | "stale";
+    readonly catalogId: string;
+    readonly catalogRevision: number;
+    readonly sessions: readonly Readonly<SessionUnreadSummary>[];
+  };
+  readonly pins?: {
+    readonly fresh: boolean;
+    readonly global: readonly string[];
+    /** Absent when this machine does not keep pins per project. */
+    readonly projects?: readonly { readonly projectId: string; readonly sessionIds: readonly string[] }[];
+    readonly pinnedProjects?: readonly string[];
+  };
+}
+
+export type SessionChange =
+  | { readonly kind: "done" }
+  | { readonly kind: "unavailable" | "unsupported" | "left" }
+  | { readonly kind: "refused" | "unconfirmed"; readonly reason: string };
+
+export type SessionCopy = Exclude<SessionChange, { kind: "done" }> | { readonly kind: "cancelled" } | { readonly kind: "done"; readonly sessionId: string };
+
+export interface Sessions {
+  marks(machineId: string): SessionMarks;
+  onDidChangeMarks(machineId: string, listener: (marks: SessionMarks) => void): () => void;
+  refreshMarks(machineId: string): Promise<void>;
+  /** The application decides when the reader actually saw a conversation. */
+  markRead(target: SessionTarget): Promise<SessionChange>;
+  /** Omit projectId for machine-wide pins. This never falls back from a project pin to a global pin. */
+  setPinned(target: SessionTarget, pinned: boolean, projectId?: string): Promise<SessionChange>;
+  rename(target: SessionTarget, name: string): Promise<SessionChange>;
+  archive(target: SessionTarget): Promise<SessionChange>;
+  restore(target: SessionTarget): Promise<SessionChange>;
+  /** Permanent. Ask the reader before calling; Core supplies no confirmation or undo UI. */
+  deleteArchived(target: SessionTarget): Promise<SessionChange>;
+  /** Make a new session without changing the current selection. */
+  continueInNewSession(target: SessionTarget): Promise<SessionCopy>;
+  continueInFolder(target: SessionTarget, cwd: string): Promise<SessionCopy>;
 }
 
 export interface Workspace {

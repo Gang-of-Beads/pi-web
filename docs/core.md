@@ -51,6 +51,14 @@ To start a session, use `client.place.read()` and its change subscription. Selec
 
 Call `stopWatching()` when the list leaves your view and `client.dispose()` when your application leaves the page. Create only one active client per page. Do not start it inside the official application: that page already owns a client. A new mount needs a new client. Stop using the previous client after disposal: existing visits are inert, opening a session returns `superseded`, starting a conversation throws, and a refresh can reject with `AbortError`. Disposal itself is safe to repeat. The session daemon keeps running.
 
+## Session lists and actions
+
+Subscribe to `client.sessions.onDidChangeMarks(machineId, listener)` beside the fleet board. Read `client.sessions.marks(machineId)` for the current pins and unread completions. Release the subscription when the list leaves the screen. You can also call `refreshMarks(machineId)` for a single read. Missing information is not an empty set. `pins.fresh` and `unread.status` distinguish a current answer from an older one. A machine without project pins omits `pins.projects`.
+
+Pass a live fleet row or the current conversation snapshot as the target: it names the machine, session and working directory. A row shown only from browser memory is not actionable. Opening does not mark a session read. Wait for a fresh unread catalog to mark read, and fresh pins before changing a project pin. When your application actually shows a conversation, call `markRead(target)`. Use `setPinned(target, true)` for the machine or supply the project id as the third argument for that project alone.
+
+The same `client.sessions` object provides `rename`, `archive`, `restore`, `continueInNewSession` and `continueInFolder`. A successful continuation returns a `sessionId` without moving the reader. A hook can cancel it (`cancelled`). Supply an absolute path on the same machine to `continueInFolder`. Deleting the open session leaves no session selected; the application decides what comes next. `deleteArchived` is permanent: get confirmation in the application **before** calling it. The official application keeps its own Undo window. Check `kind`: `done` confirms the change; `unavailable`, `unsupported` and `left` mean there was no suitable target or capability. On `refused` or `unconfirmed`, read `reason` and the current board before deciding whether to try again.
+
 ## Commands and choices
 
 `await visit.listCommands()` returns the machine's built-ins, extensions, skills and prompts. Only an `answered` result has `value`. The application owns filtering, sorting and presentation.

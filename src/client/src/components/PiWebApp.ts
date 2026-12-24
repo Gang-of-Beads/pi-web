@@ -61,7 +61,6 @@ import { modifiedMs, sessionRowKind, sessionSections, withProjectGone, type Sess
 import { routedWorkspaceTool } from "../routedWorkspaceTool";
 import { shownWorkspacePanel, workspacePanelHoldsCanvas, workspacePanelMayHoldCanvas } from "../workspacePanelCanvas";
 import { sessionCleanupPreviewForSelectedProjects, sessionCleanupRequestKey, sessionCleanupSummary } from "../sessionCleanupUi";
-import { SessionUnreadController } from "../sessionUnread";
 import { heldOpenSessionIn, nextOpenRowHold, type OpenRow } from "../openRowHold";
 import { projectFolderFlag } from "../projectFolder";
 import { projectTrustActions } from "../projectTrustActions";
@@ -506,16 +505,7 @@ export class PiWebApp extends LitElement {
 
   /** Where the reader is going: one counter for every navigation, and the tapped item's pending state (D8). */
   private readonly navigation = this.client.navigation;
-  private readonly sessionUnread = new SessionUnreadController({
-    onChange: (machineId) => {
-      if (selectedMachineId(this.state) !== machineId) return;
-      this.syncUnreadSessionIds();
-      this.syncSelectedSessionReadState();
-    },
-    onBackgroundError: (operation, machineId, error) => {
-      console.warn(`Failed to ${operation} session unread state for ${machineId}`, error);
-    },
-  });
+  private readonly sessionUnread = this.client.sessionUnread;
   /** The interrupted markers and the machine they were read from: a late read
    * for a machine the user has already left must not adopt here. */
   /** Adopted markers per machine: adopting B's must not evict A's, whose
@@ -773,17 +763,8 @@ export class PiWebApp extends LitElement {
    * moves, so machine A's pins can never mark or act on machine B's rows.
    */
   @state() private pinCache: { machineId: string; ids: ReadonlySet<string>; projects?: ReadonlyMap<string, ReadonlySet<string>>; pinnedProjects?: ReadonlySet<string> } | undefined;
-  private pinReadsInFlight = new Set<string>();
   private pinsAdopted = new Set<string>();
   private projectPinsAdopted = new Set<string>();
-  /**
-   * Each machine's last answer. The page shows one machine's pins at a time; browsing another and
-   * coming back used to rebuild the view from this browser alone, without the machine's project
-   * pins and pinned projects, and no read followed (the machine was already adopted), so a project
-   * pinned after coming back was written to this browser only.
-   */
-  private readonly machinePinAnswers = new Map<string, MachinePins>();
-
   private get pinnedSessionIds(): ReadonlySet<string> {
     return this.pinnedSessionIdsFor(selectedMachineId(this.state));
   }
@@ -802,7 +783,7 @@ export class PiWebApp extends LitElement {
       void this.ensureMachinePins(machineId);
       return cached.ids;
     }
-    const known = this.machinePinAnswers.get(machineId);
+    const known = this.client.pins.known(machineId);
     const view = known === undefined ? { machineId, ids: readPinnedSessionIds(machineId) } : machinePinView(machineId, known);
     this.pinCache = view;
     void this.ensureMachinePins(machineId);
@@ -825,41 +806,24 @@ export class PiWebApp extends LitElement {
    * old, 7-8 reads a minute with the git panel open and nothing happening
    * (P5 slice a). A machine whose last read failed is retried on the next render.
    */
-  private readonly pinsStale = new Set<string>();
-
   private async ensureMachinePins(machineId: string): Promise<void> {
-    if (this.pinReadsInFlight.has(machineId)) return;
-    if (this.pinsAdopted.has(machineId) && !this.pinsStale.has(machineId)) return;
     if (this.socketKeptRead(machineId) === "await-open") return;
-    this.pinReadsInFlight.add(machineId);
-    this.pinsStale.delete(machineId);
-    try {
-      const local = readPinnedSessionIds(machineId);
-      const answered = this.pinsAdopted.has(machineId) || local.size === 0 || pinsHandedOver("sessions", machineId)
-        ? await sessionPinsApi.pins(machineId)
-        : await sessionPinsApi.adopt([...local], machineId);
-      this.pinsAdopted.add(machineId);
-      markPinsHandedOver("sessions", machineId);
-      this.applyMachinePins(machineId, await this.adoptLocalProjectPins(machineId, answered));
-    } catch {
-      // The machine could not answer: the local set keeps standing in, and the
-      // next read tries again. A pin is never invented or silently dropped.
-      this.pinReadsInFlight.delete(machineId);
-      this.pinsStale.add(machineId);
-      return;
-    }
-    this.pinReadsInFlight.delete(machineId);
-    if (this.pinsStale.has(machineId)) void this.ensureMachinePins(machineId);
+    await this.client.pins.ensure(machineId);
   }
 
-  /**
-   * The machine said its pins changed, or what it said while the page was away is unknown: read
-   * them once more. A read already on its way may have been answered before the change, so the
-   * mark stays and one more read follows it; a burst of changes during a read costs one.
-   */
   private refreshMachinePins(machineId: string): void {
-    this.pinsStale.add(machineId);
+    this.client.pins.invalidate(machineId);
     void this.ensureMachinePins(machineId);
+  }
+
+  private async readMachinePins(machineId: string): Promise<MachinePins> {
+    const local = readPinnedSessionIds(machineId);
+    const answered = this.pinsAdopted.has(machineId) || local.size === 0 || pinsHandedOver("sessions", machineId)
+      ? await sessionPinsApi.pins(machineId)
+      : await sessionPinsApi.adopt([...local], machineId);
+    this.pinsAdopted.add(machineId);
+    markPinsHandedOver("sessions", machineId);
+    return this.adoptLocalProjectPins(machineId, answered);
   }
 
   /**
@@ -878,7 +842,6 @@ export class PiWebApp extends LitElement {
   private applyMachinePins(machineId: string, answered: MachinePins): void {
     writePinnedSessionIds(machineId, new Set(answered.global));
     if (answered.pinnedProjects !== undefined) writePinnedProjectIds(machineId, new Set(answered.pinnedProjects));
-    this.machinePinAnswers.set(machineId, answered);
     if (this.pinCache?.machineId === machineId) this.pinCache = machinePinView(machineId, answered);
     this.requestUpdate();
   }
@@ -1803,6 +1766,13 @@ export class PiWebApp extends LitElement {
       updateUrl: (options) => { this.updateUrl(options); },
       urlSessionId: () => readRoute().sessionId,
       readFence: (key, side) => this.chatView?.readingFence(key, side),
+      unreadChanged: machineId => {
+        if (selectedMachineId(this.state) !== machineId) return;
+        this.syncUnreadSessionIds();
+        this.syncSelectedSessionReadState();
+      },
+      readPins: id => this.readMachinePins(id),
+      pinsChanged: (id, answer) => { if (answer !== undefined) this.applyMachinePins(id, answer); },
       replacePromptEditorText: async ({ machineId, sessionId, text, mode }) => {
         await this.updateComplete;
         if (selectedMachineId(this.state) !== machineId || this.state.selectedSession?.id !== sessionId) return;
@@ -3352,8 +3322,7 @@ export class PiWebApp extends LitElement {
     const cached = this.pinCache;
     if (cached?.machineId === machineId && cached.pinnedProjects !== undefined) {
       this.pinCache = { ...cached, pinnedProjects: ids };
-      write(machineId)
-        .then((answered) => { this.applyMachinePins(machineId, answered); })
+      void this.client.pins.write(machineId, () => write(machineId))
         .catch(() => { this.refreshMachinePins(machineId); });
       return;
     }
@@ -3370,8 +3339,7 @@ export class PiWebApp extends LitElement {
     this.pinCache = { machineId, ids };
     writePinnedSessionIds(machineId, ids);
     this.requestUpdate();
-    void sessionPinsApi.setPinned(session.id, ids.has(session.id), machineId)
-      .then((answered) => { this.applyMachinePins(machineId, answered); })
+    void this.client.pins.write(machineId, () => sessionPinsApi.setPinned(session.id, ids.has(session.id), machineId))
       .catch((error: unknown) => { this.setState(errorNoticePatch(error)); });
   }
 
@@ -3393,8 +3361,7 @@ export class PiWebApp extends LitElement {
     }
     this.requestUpdate();
     const projectId = projectPins === undefined ? undefined : scopeProjectId;
-    void sessionPinsApi.setOrder(order, machineId, projectId)
-      .then((answered) => { this.applyMachinePins(machineId, answered); })
+    void this.client.pins.write(machineId, () => sessionPinsApi.setOrder(order, machineId, projectId))
       .catch((error: unknown) => { this.setState(errorNoticePatch(error)); });
   }
 
@@ -3408,8 +3375,7 @@ export class PiWebApp extends LitElement {
     const next = togglePinnedSessionId(current, session.id);
     this.pinCache = { ...cached, projects: new Map([...projects, [projectId, next]]) };
     this.requestUpdate();
-    void sessionPinsApi.setProjectPinned(session.id, projectId, next.has(session.id), machineId)
-      .then((answered) => { this.applyMachinePins(machineId, answered); })
+    void this.client.pins.write(machineId, () => sessionPinsApi.setProjectPinned(session.id, projectId, next.has(session.id), machineId))
       .catch((error: unknown) => { this.setState(errorNoticePatch(error)); });
   }
 
@@ -4346,7 +4312,7 @@ export class PiWebApp extends LitElement {
    * here, which runs on every render (an unreachable machine was asked again on each one).
    */
   private stillPinnedElsewhere(machineId: string, pinnedElsewhere: readonly SessionInfo[]): readonly SessionInfo[] {
-    const answered = this.machinePinAnswers.get(machineId);
+    const answered = this.client.pins.known(machineId);
     if (answered === undefined) return pinnedElsewhere;
     const ids = machinePinView(machineId, answered).ids;
     return pinnedElsewhere.filter((session) => ids.has(session.id));

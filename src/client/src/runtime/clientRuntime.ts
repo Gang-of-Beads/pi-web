@@ -25,6 +25,9 @@ import { browserBoardMemory } from "../sync/boardMemory";
 import { boardEventOf, boardSessionsOf } from "../sync/sessionBoard";
 import { oneRowPerIdentity } from "../transcriptInvariant";
 import { ConversationSelection } from "./conversationSelection";
+import { SessionPins } from "./sessionPins";
+import type { MachinePins } from "../api/clients";
+import { SessionUnreadController } from "../sessionUnread";
 import { ChatTranscriptStore, type ReadFence } from "../chatTranscriptStore";
 import type { RestoreWords } from "./conversationDelivery";
 import { FleetDirectory, type FleetRoster } from "./fleetDirectory";
@@ -74,6 +77,9 @@ export interface ClientPorts extends Pick<SessionControllerDependencies, "replac
   /** Something a reader may be looking at changed: the state, a pending open, a reachability answer, a channel's value. Draw again. */
   changed?(): void;
   readFence?: ReadFence;
+  unreadChanged?(machineId: string): void;
+  readPins?: (machineId: string) => Promise<MachinePins>;
+  pinsChanged?(machineId: string, pins: MachinePins | undefined): void;
   /** Whether the page is in view; a hidden page leaves its sockets alone until it returns. Omitted, the page counts as always in view and its sockets are asked while hidden too. */
   visible?(): boolean;
   /** With `urlSessionId`, for an owner that names the open session in an address; omitted, a late placement corrects no address because there is none. */
@@ -223,6 +229,11 @@ export class ClientRuntime {
     knownProjects: (machineId) => machineId === selectedMachineId(this.state) && this.state.projectsLoad === "loaded" ? this.state.projects : undefined,
     memory: browserBoardMemory(),
   });
+  readonly sessionUnread = new SessionUnreadController({
+    onChange: id => { this.ports.unreadChanged?.(id); },
+    onBackgroundError: (operation, id, error) => { console.warn(`Failed to ${operation} session unread state for ${id}`, error); },
+  });
+  readonly pins = new SessionPins((id, answer) => { this.ports.pinsChanged?.(id, answer); }, this.ports.readPins);
   readonly realtime = new RealtimeSocket();
   readonly machineProbes = new MachineProbeController(() => {
     this.scheduleRosterChange();
@@ -283,6 +294,10 @@ export class ClientRuntime {
     this.sessionBus.changed();
     this.conversations.changed(previous);
     if (patch.machines !== undefined) {
+      const listed = new Set(patch.machines.map(machine => machine.id));
+      if (this.state.machinesLoad !== "loaded") listed.add(selectedMachineId(this.state));
+      this.pins.retainMachines(listed);
+      this.sessionUnread.retainMachines(listed);
       setDirectMachines(directMachinesOf(patch.machines));
       this.machineProbes.reconcile();
     }
@@ -387,6 +402,8 @@ export class ClientRuntime {
     this.directory.dispose();
     this.machineProbes.dispose();
     this.sessionBoards.dispose();
+    this.pins.dispose();
+    this.sessionUnread.retainMachines(new Set());
     this.sessions.stopOutbox();
   }
 
