@@ -89,15 +89,21 @@ export async function resolveSessionModelOptions(input: ResolveSessionModelOptio
 export async function refreshScopedModelsFromSettings(input: {
   settingsManager: Pick<SettingsManager, "getEnabledModels">;
   modelRuntime: ModelRuntime;
-  scopedModels: readonly { model: { provider: string; id: string } }[];
+  scopedModels: readonly { model: { provider: string; id: string }; thinkingLevel?: ThinkingLevel | undefined }[];
   setScopedModels: (models: ScopedModel[]) => void;
 }): Promise<void> {
   const patterns = input.settingsManager.getEnabledModels();
-  if (patterns === undefined || patterns.length === 0) return;
+  if (patterns === undefined || patterns.length === 0) {
+    if (input.scopedModels.length > 0) input.setScopedModels([]);
+    return;
+  }
   const resolved = await resolveModelScopeWithDiagnostics([...patterns], input.modelRuntime);
-  const current = input.scopedModels.map((scoped) => modelScopeId(scoped.model));
-  const next = resolved.scopedModels.map((scoped) => modelScopeId(scoped.model));
-  if (current.length === next.length && current.every((id, index) => id === next[index])) return;
+  const current = input.scopedModels;
+  const next = resolved.scopedModels;
+  if (current.length === next.length && current.every((entry, index) => {
+    const fresh = next[index];
+    return fresh !== undefined && modelScopeId(entry.model) === modelScopeId(fresh.model) && entry.thinkingLevel === fresh.thinkingLevel;
+  })) return;
   input.setScopedModels(resolved.scopedModels);
 }
 

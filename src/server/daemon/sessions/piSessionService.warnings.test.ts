@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { type AgentSessionRuntimeDiagnostic, type ResourceDiagnostic } from "@earendil-works/pi-coding-agent";
 import { anthropicSubscriptionWarning, collectRuntimeWarnings, dismissSessionWarning, type RuntimeWarningSources } from "./piSessionService.js";
-import { testModel } from "./piSessionService.testSupport.js";
+import { testModel, testSettingsManager } from "./piSessionService.testSupport.js";
 import type { PiAgentSession } from "./piSessionService.js";
 import type { SessionWarning } from "../../../shared/apiTypes.js";
 
@@ -102,10 +102,9 @@ function subscriptionSession(options: {
   return {
     model: options.provider === undefined ? undefined : anthropicModel(options.provider),
     settingsManager: {
+      ...testSettingsManager(),
       getWarnings: () => (options.anthropicExtraUsage === undefined ? {} : { anthropicExtraUsage: options.anthropicExtraUsage }),
       setWarnings: () => undefined,
-      getEnabledModels: () => undefined,
-      setEnabledModels: () => undefined, setModelThinkingLevel: () => undefined, reload: () => Promise.resolve(), flush: () => Promise.resolve(), drainErrors: () => [],
     },
   };
 }
@@ -195,10 +194,9 @@ describe("dismissSessionWarning", () => {
     const calls: { anthropicExtraUsage?: boolean }[] = [];
     dismissSessionWarning({
       settingsManager: {
+        ...testSettingsManager(),
         getWarnings: () => ({}),
         setWarnings: (warnings) => { calls.push(warnings); },
-        getEnabledModels: () => undefined,
-        setEnabledModels: () => undefined, setModelThinkingLevel: () => undefined, reload: () => Promise.resolve(), flush: () => Promise.resolve(), drainErrors: () => [],
       },
     }, "anthropicExtraUsage");
 
@@ -209,10 +207,9 @@ describe("dismissSessionWarning", () => {
     const calls: { anthropicExtraUsage?: boolean }[] = [];
     dismissSessionWarning({
       settingsManager: {
+        ...testSettingsManager(),
         getWarnings: () => ({ anthropicExtraUsage: true }),
         setWarnings: (warnings) => { calls.push(warnings); },
-        getEnabledModels: () => undefined,
-        setEnabledModels: () => undefined, setModelThinkingLevel: () => undefined, reload: () => Promise.resolve(), flush: () => Promise.resolve(), drainErrors: () => [],
       },
     }, "anthropicExtraUsage");
 
@@ -223,10 +220,9 @@ describe("dismissSessionWarning", () => {
     let called = false;
     expect(() => { dismissSessionWarning({
       settingsManager: {
+        ...testSettingsManager(),
         getWarnings: () => ({}),
         setWarnings: () => { called = true; },
-        getEnabledModels: () => undefined,
-        setEnabledModels: () => undefined, setModelThinkingLevel: () => undefined, reload: () => Promise.resolve(), flush: () => Promise.resolve(), drainErrors: () => [],
       },
     }, "somethingElse"); }).toThrow("Unknown session warning dismiss id: somethingElse");
     expect(called).toBe(false);

@@ -156,7 +156,8 @@ import { DECLARABLE_SCREENS, refusedDeclarationSummary } from "./declaredScreen.
 import { readInteractiveCard } from "../../../shared/interactiveCardReader.js";
 import { dialogAnswerText } from "../../../shared/dialogAnswerText.js";
 import { SessionUnreadStore, type SessionUnreadMutation } from "./sessionUnreadStore.js";
-import { applyEnabledModelToggle, catalogWithEnabledFirst, liveScopedModelIds, modelScopeId, persistedEnabledModelPatterns, refreshScopedModelsFromSettings, resolveEnabledModelIds, resolveSessionModelOptions, type EnabledModelCatalogEntry } from "./sessionModelScope.js";
+import { resolveSessionModelOptions, type EnabledModelCatalogEntry } from "./sessionModelScope.js";
+import { ModelPreferences } from "./modelPreferences.js";
 import { deferImages, findDeferredImage, toolCallOwner } from "./deferredImages.js";
 import { boundToolResultText } from "./toolResultBounds.js";
 import { SessionNotFoundError } from "./sessionErrors.js";
@@ -755,6 +756,9 @@ export interface PiAgentSession {
     getWarnings(): { anthropicExtraUsage?: boolean };
     setWarnings(warnings: { anthropicExtraUsage?: boolean }): void;
     getEnabledModels(): string[] | undefined;
+    getGlobalSettings(): { enabledModels?: string[] };
+    isProjectTrusted?(): boolean;
+    setDefaultModelAndProvider(provider: string, modelId: string): void;
     setEnabledModels(patterns: string[] | undefined): void;
     /** pi's per-model thinking level (`modelThinkingLevels`), which a new session or a switch to that model starts on. */
     setModelThinkingLevel(provider: string, modelId: string, level: ClientThinkingLevel): void;
@@ -1585,8 +1589,7 @@ export class PiSessionService implements SessionRouteService {
   private readonly deferredSubsessionNotifications = new WeakMap<PiAgentSession, DeferredSubsessionNotification[]>();
   private readonly deferredGeneratedSessionNames = new WeakMap<PiAgentSession, string>();
   private readonly arrivalChains = new Map<string, Promise<unknown>>();
-  /** Thinking-level saves, one at a time: pi writes `modelThinkingLevels` whole. */
-  private thinkingLevelSaves: Promise<void> = Promise.resolve();
+  private readonly modelPreferences: ModelPreferences;
   private readonly handoffChains = new Map<string, Promise<unknown>>();
   private readonly handing = new Set<string>();
   private readonly handingCommands = new Set<string>();
@@ -1731,6 +1734,7 @@ export class PiSessionService implements SessionRouteService {
     this.folderHolds = deps.folderHolds ?? new FolderHolds();
     this.archiveStore = deps.archiveStore ?? new SessionArchiveStore();
     this.agentDir = deps.agentDir;
+    this.modelPreferences = new ModelPreferences(this.agentDir);
     this.sessionManager = deps.sessionManager;
     this.modelRuntime = deps.modelRuntime;
     this.spawnTargets = deps.spawnTargets;
@@ -2235,50 +2239,6 @@ export class PiSessionService implements SessionRouteService {
   }
 
   /**
-   * Re-resolve this session's `enabledModels` patterns against the catalog the
-   * caller just refreshed: a provider that publishes new models through
-   * `refreshModels` reaches sessions that are already open, and models it
-   * dropped stop being offered. The selected model is left alone, even when it
-   * drops out of the scope.
-   */
-  private async refreshSessionScope(session: PiAgentSession): Promise<void> {
-    await refreshScopedModelsFromSettings({
-      settingsManager: session.settingsManager,
-      modelRuntime: session.modelRuntime,
-      scopedModels: session.scopedModels,
-      setScopedModels: (models) => { session.setScopedModels(models); },
-    });
-  }
-
-  /**
-   * The models a session may pick from: its scoped set when model-scoped,
-   * otherwise the runtime's available snapshot. Refreshes the runtime catalog
-   * first so callers see newly configured providers and models. The refresh
-   * stays local (`allowNetwork: false`); network refreshes belong to the
-   * bounded background catalog refresher, not this request path.
-   */
-  private async sessionModelCandidates(session: PiAgentSession): Promise<readonly AgentModel[]> {
-    await session.modelRuntime.refresh({ allowNetwork: false });
-    await this.refreshSessionScope(session);
-    return session.scopedModels.length > 0
-      ? session.scopedModels.map((scoped) => scoped.model)
-      : session.modelRuntime.getAvailableSnapshot();
-  }
-
-  /**
-   * The session machine's full available catalog with per-model enabled state,
-   * ordered enabled-first the way the All-models picker lists it. Reads the
-   * snapshot after every refresh so the rows and the enabled-id resolution
-   * describe the same catalog.
-   */
-  private async enabledModelCatalog(session: PiAgentSession): Promise<EnabledModelCatalogEntry<AgentModel>[]> {
-    await session.modelRuntime.refresh({ allowNetwork: false });
-    await this.refreshSessionScope(session);
-    const enabledIds = await resolveEnabledModelIds(sessionScopeSource(session));
-    return catalogWithEnabledFirst(session.modelRuntime.getAvailableSnapshot(), enabledIds);
-  }
-
-  /**
    * Resolve a strict `provider/model-id` spec from a spawn tool against the
    * *spawning* session's model runtime, using the same candidates
    * {@link setModel} offers plus a direct runtime lookup as fallback. Unknown
@@ -2288,7 +2248,7 @@ export class PiSessionService implements SessionRouteService {
   private async resolveSpawnModel(spawningRef: PiSessionRef, modelSpec: string): Promise<AgentModel> {
     const session = await this.getOrOpen(spawningRef);
     const parsed = parseModelSpec(modelSpec);
-    const candidates = await this.sessionModelCandidates(session);
+    const candidates = await this.modelPreferences.candidates(session);
     const model = parsed === undefined
       ? undefined
       : candidates.find((candidate) => candidate.provider === parsed.provider && candidate.id === parsed.modelId)
@@ -3263,88 +3223,66 @@ export class PiSessionService implements SessionRouteService {
    */
   async availableModels(ref: PiSessionRef): Promise<ClientSessionModel[]> {
     const session = await this.getOrOpen(ref);
-    const models = await this.sessionModelCandidates(session);
+    const models = await this.modelPreferences.candidates(session);
     return models.map(modelToClientModel);
   }
 
   async modelCatalog(ref: PiSessionRef): Promise<ClientSessionModelCatalogEntry[]> {
     const session = await this.getOrOpen(ref);
-    return (await this.enabledModelCatalog(session)).map(catalogEntryToClientModel);
+    return (await this.modelPreferences.catalog(session)).map(catalogEntryToClientModel);
   }
 
-  /**
-   * Add/remove one model to/from pi's `enabledModels` scope, the way pi's own
-   * models selector does: the checkbox edit applies to the effective enabled
-   * ids (live scope, else configured patterns, else all), persists through the
-   * session's `SettingsManager` with pi's "everything enabled" → `undefined`
-   * normalization, and updates the live session's cycling scope so the change
-   * takes effect without a session restart. Scope is selection UX only — never
-   * an authorization boundary. Returns the updated full catalog.
-   */
   async setModelEnabled(ref: PiSessionRef, provider: string, modelId: string, enabled: boolean): Promise<ClientSessionModelCatalogEntry[]> {
     await this.assertWritable(ref);
     const session = await this.getOrOpen(ref);
-    this.assertTreeNavigationInactive(session, "change enabled models");
+    const check = this.modelGuard(session);
+    const choice = this.modelPreferences.nextChoice();
     await session.modelRuntime.refresh({ allowNetwork: false });
-    const currentIds = await resolveEnabledModelIds(sessionScopeSource(session));
-    const available = session.modelRuntime.getAvailableSnapshot();
-    const availableIds = available.map(modelScopeId);
-    const targetId = `${provider}/${modelId}`;
-    if (!availableIds.includes(targetId)) throw new Error(`Model not found: ${targetId}`);
-    const nextIds = applyEnabledModelToggle(currentIds, availableIds, targetId, enabled);
-    this.assertTreeNavigationInactive(session, "change enabled models");
-    if (nextIds !== currentIds) {
-      // Decide the live scope before writing so a failure cannot leave the
-      // persisted patterns and the session scope disagreeing about the edit.
-      const scopeIds = liveScopedModelIds(nextIds, availableIds);
-      const modelsById = new Map(available.map((model) => [modelScopeId(model), model]));
-      // nextIds holds canonical `provider/id` keys plus possibly stale patterns
-      // that matched nothing on this same catalog, so exact lookup resolves the
-      // scope exactly the way pi's resolver would (unknown ids drop out).
-      const scoped = scopeIds === null
-        ? []
-        : scopeIds.flatMap((id) => {
-          const model = modelsById.get(id);
-          return model === undefined ? [] : [{ model }];
-        });
-      session.settingsManager.setEnabledModels(persistedEnabledModelPatterns(nextIds, availableIds));
-      session.setScopedModels(scoped);
-    }
-    // Respond from a fresh post-edit read (settings + live scope) so the
-    // response is exactly what GET models/catalog returns after the edit,
-    // including pi's normalizations (re-enabling everything collapses the
-    // scope, and an emptied list reads back as "all enabled").
-    return (await this.enabledModelCatalog(session)).map(catalogEntryToClientModel);
+    await this.modelPreferences.update(session, check, { choice, kind: "toggle", id: `${provider}/${modelId}`, enabled });
+    return (await this.modelPreferences.catalog(session)).map(catalogEntryToClientModel);
   }
 
-  /**
-   * A remembered switch, saved as pi's default model (owner, 2026-10-06): the next new session
-   * starts on the model last switched to, and existing sessions keep the model their own file
-   * records. pi's "set as default" does the same, and with an enabled-model scope adds the model
-   * to it, since a new session only starts on a default inside its scope. The provider is kept as
-   * chosen, whatever registered it: rewriting it to another, machine-wide choice made every other
-   * session follow, and a concurrent switch could fail an unrelated session with a 401.
-   */
   async setModel(ref: PiSessionRef, provider: string, modelId: string, scope: ModelChoiceScope = "remember"): Promise<ClientSessionStatus> {
     await this.assertWritable(ref);
     const session = await this.getOrOpen(ref);
-    this.assertTreeNavigationInactive(session, "change models");
-    const candidates = await this.sessionModelCandidates(session);
-    this.assertTreeNavigationInactive(session, "change models");
-    const model = candidates.find((candidate) => candidate.provider === provider && candidate.id === modelId)
-      ?? session.modelRuntime.getModel(provider, modelId);
+    const check = this.modelGuard(session);
+    const choice = this.modelPreferences.nextChoice();
+    await session.modelRuntime.refresh({ allowNetwork: false });
+    const model = session.modelRuntime.getModel(provider, modelId);
     if (model === undefined) throw new Error(`Model not found: ${provider}/${modelId}`);
+    if (scope === "remember") await this.modelPreferences.prepare(session, check);
+    check();
     await this.runSessionEntryMutation(session, "change models", async () => {
-      if (scope === "remember") {
-        session.settingsManager.drainErrors();
-        await session.settingsManager.reload();
-      }
-      await session.setModel(model, { persist: scope === "remember" });
+      await session.setModel(model, { persist: false });
+      if (scope === "remember") await this.rememberModel(session, check, choice, model);
     });
-    if (scope === "remember") await this.reportSettingUnsaved(session, "This session switched models, but the model was not saved as the default for new sessions");
+    check();
     this.publishActivity(session, `model: ${model.id}`, "idle", model.provider);
     this.publishStatus(session);
     return this.positionedStatus(session);
+  }
+
+  private modelGuard(session: PiAgentSession): () => void {
+    const id = session.sessionId;
+    const check = (): void => {
+      this.assertTreeNavigationInactive(session, "change models");
+      if (this.active.get(id)?.runtime.session !== session || session.sessionId !== id || this.archivedRuntimes.has(session)
+        || this.sessionsBeingReplaced.has(session) || this.closingSessions.has(id) || this.tornDownSessions.has(session)) {
+        throw new Error("The session is no longer active.");
+      }
+    };
+    check();
+    return check;
+  }
+
+  private async rememberModel(session: PiAgentSession, check: () => void, choice: number, model: AgentModel): Promise<void> {
+    try {
+      await this.modelPreferences.update(session, check, { choice, kind: "remember", model });
+    } catch (error: unknown) {
+      check();
+      const reason = error instanceof Error ? error.message : String(error);
+      this.events.publish(session.sessionId, { type: "session.error", message: `This session switched models, but the model was not saved as the default for new sessions: ${reason}` });
+    }
   }
 
   /**
@@ -3374,7 +3312,7 @@ export class PiSessionService implements SessionRouteService {
    * and the level saved is the one the session holds when the file is written.
    */
   private rememberThinkingLevel(session: PiAgentSession): Promise<void> {
-    const save = this.thinkingLevelSaves.then(async () => {
+    return this.modelPreferences.serialize(async () => {
       session.settingsManager.drainErrors();
       await session.settingsManager.reload();
       const model = session.model;
@@ -3382,22 +3320,25 @@ export class PiSessionService implements SessionRouteService {
       session.settingsManager.setModelThinkingLevel(model.provider, model.id, session.thinkingLevel);
       await this.reportSettingUnsaved(session, "This session changed its thinking level, but the level was not saved for new sessions on this model");
     });
-    this.thinkingLevelSaves = save.catch(() => undefined);
-    return save;
   }
 
   /** A cycle is a switch too: the model it lands on becomes the default, as setModel's does. */
   async cycleModel(ref: PiSessionRef, direction: "forward" | "backward"): Promise<ClientSessionStatus> {
     await this.assertWritable(ref);
     const session = await this.getOrOpen(ref);
-    const result = await this.runSessionEntryMutation(session, "change models", async () => {
-      session.settingsManager.drainErrors();
-      await session.settingsManager.reload();
-      return session.cycleModel(direction, { persist: true });
+    const check = this.modelGuard(session);
+    const choice = this.modelPreferences.nextChoice();
+    await this.modelPreferences.prepare(session, check);
+    await this.modelPreferences.refreshCycle(session, check);
+    check();
+    const model = await this.runSessionEntryMutation(session, "change models", async () => {
+      const result = await session.cycleModel(direction, { persist: false });
+      if (result === undefined) throw new Error(session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available");
+      await this.rememberModel(session, check, choice, result.model);
+      return result.model;
     });
-    await this.reportSettingUnsaved(session, "This session switched models, but the model was not saved as the default for new sessions");
-    if (result === undefined) throw new Error(session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available");
-    this.publishActivity(session, `model: ${result.model.id}`, "idle", result.model.provider);
+    check();
+    this.publishActivity(session, `model: ${model.id}`, "idle", model.provider);
     this.publishStatus(session);
     return this.statusFromSession(session);
   }
@@ -5558,10 +5499,8 @@ export class PiSessionService implements SessionRouteService {
   /**
    * Take one message back, as a device's numbered take-back with its own identity
    * (docs/design/message-states.md, "Take-back answers"). The runtime has no such operation -
-   * `clearQueue()` empties both lanes and hands them back - so `recallNow` takes the messages pi still
-   * holds back into the inbox, each with its own identity and payload, and recalls the target from
-   * there; the inbox hands the rest again (`recallFromRuntime`). A repeat of the take-back is answered
-   * from the ledger and recalls nothing.
+   * `clearQueue()` empties both lanes - so `recallFromRuntime` withholds the selected object and
+   * returns the others to the inbox. A repeat is answered from the ledger and recalls nothing.
    */
   private takeBackInTurn(ref: PiSessionRef, target: { kind?: QueuedPromptKind; text: string; clientMessageId: string }, sequence: SequencedOperation, takeBackId: string): Promise<boolean> {
     return this.inArrivalOrder(ref.id, async () => {
@@ -7941,11 +7880,6 @@ function modelToClientModel(model: PiAgentSession["model"]): ClientSessionModel 
     ...(reasoning === undefined ? {} : { reasoning }),
     ...(label === undefined || label === "" ? {} : { label }),
   };
-}
-
-/** The scope source pi's enabled-id precedence reads from: live scope, settings patterns, runtime catalog. */
-function sessionScopeSource(session: PiAgentSession): { settingsManager: PiAgentSession["settingsManager"]; modelRuntime: PiAgentSession["modelRuntime"]; scopedModels: PiAgentSession["scopedModels"] } {
-  return { settingsManager: session.settingsManager, modelRuntime: session.modelRuntime, scopedModels: session.scopedModels };
 }
 
 function catalogEntryToClientModel(entry: EnabledModelCatalogEntry<AgentModel>): ClientSessionModelCatalogEntry {

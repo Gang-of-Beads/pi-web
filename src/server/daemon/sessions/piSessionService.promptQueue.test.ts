@@ -635,6 +635,7 @@ describe("PiSessionService prompt, queue, and auth warnings", () => {
       });
       const setSessionModel = vi.fn(() => Promise.resolve());
       const fake = fakeRuntime("models-session", { modelRuntime, setModel: setSessionModel });
+      const remember = vi.spyOn(fake.session.settingsManager, "setDefaultModelAndProvider");
       const service = new PiSessionService(new CapturingSessionEventHub(), {
         agentDir,
         modelRuntime,
@@ -658,7 +659,8 @@ describe("PiSessionService prompt, queue, and auth warnings", () => {
         expect(setSessionModel).toHaveBeenCalledWith(expect.objectContaining({
           provider: "test-local",
           id: "selected-model",
-        }), { persist: true });
+        }), { persist: false });
+        expect(remember).toHaveBeenCalledWith("test-local", "selected-model");
       } finally {
         await service.dispose();
       }

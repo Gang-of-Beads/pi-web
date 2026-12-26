@@ -254,6 +254,21 @@ export function testModel(): NonNullable<PiAgentSession["model"]> {
   return model;
 }
 
+export function testSettingsManager(): PiAgentSession["settingsManager"] {
+  return {
+    getWarnings: () => ({}),
+    setWarnings: () => undefined,
+    getEnabledModels: () => undefined,
+    getGlobalSettings: () => ({}),
+    setDefaultModelAndProvider: () => undefined,
+    setEnabledModels: () => undefined,
+    setModelThinkingLevel: () => undefined,
+    reload: () => Promise.resolve(),
+    flush: () => Promise.resolve(),
+    drainErrors: () => [],
+  };
+}
+
 export function fakeRuntime(sessionId = "session-1", patch: Partial<TestSession> = {}) {
   const tools: { name: string; parameters: unknown }[] = [];
   const promptCalls: { text: string; options: unknown }[] = [];
@@ -294,7 +309,7 @@ export function fakeRuntime(sessionId = "session-1", patch: Partial<TestSession>
     sessionManager: fakeSessionManager("/workspace", {
       getBranch: () => session.messages.map((message) => ({ type: "message", message })),
     }),
-    settingsManager: { getWarnings: () => ({}), setWarnings: () => undefined, getEnabledModels: () => undefined, setEnabledModels: () => undefined, setModelThinkingLevel: () => undefined, reload: () => Promise.resolve(), flush: () => Promise.resolve(), drainErrors: () => [], },
+    settingsManager: testSettingsManager(),
     modelRuntime: testModelRuntime,
     scopedModels: [],
     setScopedModels: () => undefined,
