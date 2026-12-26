@@ -18,7 +18,7 @@ export type PageRetry = { readonly kind: "open" } | HeldPageRetry | { readonly k
  * a re-evaluation from where the reader is (review 9f8186d0: re-applying the scroll rules after a
  * failed jump asked nothing for a reader far from the end, who had to press again).
  */
-export type PageOwed = "newest" | "reevaluate";
+export type PageOwed = "newest" | "newer-edge" | "reevaluate";
 
 export interface HeldPageRetry {
   readonly kind: "held";
@@ -34,9 +34,17 @@ export function holdAfterFailure(retry: PageRetry, owes: PageOwed): HeldPageRetr
   return { kind: "held", failures, waitMs: retryDelayMs(failures - 1, QUIET_WINDOW_MS), owes };
 }
 
-/** What a failed read leaves owed: the newest, while a jump the reader still owns was waiting on it. */
+/** A reader may own a jump or an explicit push beyond a visible answer card. Ordinary prefetch always remeasures. */
 export function owedAfter(state: ViewportState): PageOwed {
-  return state.kind === "awaitingPage" && state.resume.kind === "following" ? "newest" : "reevaluate";
+  if (state.kind !== "awaitingPage") return "reevaluate";
+  if (state.resume.kind === "following") return "newest";
+  return state.pushed === true ? "newer-edge" : "reevaluate";
+}
+
+/** Leaving the edge revokes the push even if the page fails after the reader returns there. */
+export function releasePush(state: ViewportState): ViewportState {
+  if (state.kind !== "awaitingPage" || state.pushed !== true) return state;
+  return { kind: state.kind, want: state.want, resume: state.resume };
 }
 
 /** The reader scrolled during the hold: a jump they made before it is no longer theirs to finish. */

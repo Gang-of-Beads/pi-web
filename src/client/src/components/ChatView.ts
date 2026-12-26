@@ -6,11 +6,11 @@ import { resolveAppUrl } from "../appUrl";
 import type { DeferredImageRef, FoldedMarkdown, SessionRef } from "../../../shared/apiTypes";
 import { showsJumpToBottom } from "../chatScrollPosition";
 import { ScrollFollowGate, TOUCH_SETTLE_MS } from "../scrollFollowGate";
-import { drawnWaitingCards, shownWaitingCards, type ShownWaiting, type WaitingCards } from "../waitingSlotHold";
+import { drawnWaitingCards, shownWaitingCards, type ShownWaiting } from "../waitingSlotHold";
 import { customElement, property, query, state } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
 import { ChatDisclosureController } from "../chatDisclosure";
-import { groupChatMessages, replyBeingWrittenRow, summarizeChatGroup, tryAppendGroupChatMessage, type ChatGroup } from "../chatGroups";
+import { groupChatMessages, replyBeingWrittenRow, summarizeChatGroup, tryAppendGroupChatMessage, unpagedTailIndex, type ChatGroup } from "../chatGroups";
 import { groupEventKey, groupMarkerKey, groupRowKey, positionalRowKey, rowKeys } from "../rowIdentity";
 import { extensionNoticeOf, NOTICE_PREFIX, noticeSegments, type ExtensionNoticePart } from "../extensionNotices";
 import { writeClipboardText } from "../clipboard";
@@ -18,10 +18,10 @@ import { messageCopyText } from "../chatMessages";
 import { followScrollVerdict } from "../followScrollAdoption.js";
 import { pushPastEnd, readerScrollDirection, viewportDecision, followsAfterRowsChange, followsAfterScroll, isRestoring, readerCanTakeOver } from "../chatViewport/viewportDecision.js";
 import type { PageWant, ViewportAction, ViewportEvent, ViewportMetrics, ViewportState } from "../chatViewport/viewportDecision.js";
-import { holdAfterFailure, isHeld, owedAfter, PAGE_RETRY_OPEN, readerMoved, releaseHold, type PageRetry } from "../chatViewport/pageRetry.js";
+import { holdAfterFailure, isHeld, owedAfter, PAGE_RETRY_OPEN, readerMoved, releaseHold, releasePush, type PageRetry } from "../chatViewport/pageRetry.js";
 import { machineSessionKey } from "../machineKeys.js";
-import { anchorAfterReaderScroll, capturePrependScrollAnchor, PREPEND_RESTORE_SETTLE_FRAMES, restorePrependScrollAnchor, type PrependScrollAnchor } from "../chatScrollAnchoring";
-import { doesNotFillViewport, shouldRequestNewerMessages } from "../chatHistoryLoading";
+import { anchorAfterReaderScroll, capturePrependScrollAnchor, captureWaitingAnchor, PREPEND_RESTORE_SETTLE_FRAMES, restorePrependScrollAnchor, type PrependScrollAnchor } from "../chatScrollAnchoring";
+import { doesNotFillViewport } from "../chatHistoryLoading";
 import { bufferedEntry } from "../chatViewport/bufferedEntry";
 import { TRANSCRIPT_SPAN_CAP, type ReadingFence, type TrimSide } from "../chatTranscriptStore";
 import { ChatScrollController, distanceFromScrollBottom, findFirstVisibleArticle, isNearScrollBottom, type ChatAnchorScrollPosition, type ChatScrollRestoreResult } from "../chatScrollPosition";
@@ -31,7 +31,7 @@ import { commandDeliveryPresentation, commandResultLine, type CommandLedgerEntry
 import type { MessageNote } from "../messageNotes";
 import { placeCommands, type CommandPlacement } from "../commandPlacement";
 import { IDENTITY_ZOOM, pinchZoom, panZoom, wheelZoom, type PinchPoint, type PinchStart, type ZoomTransform } from "../imageZoomGesture";
-import { isScrollKey, wheelReachesScroller } from "../readerScrollInput";
+import { isScrollKey, keyReachesScroller, wheelReachesScroller } from "../readerScrollInput";
 
 /** How long after a scroll key, a release, a touch move or focus that moved the transcript up a movement still counts as the reader's. */
 const READER_INPUT_WINDOW_MS = 500;
@@ -49,7 +49,7 @@ import type { QualifiedActivityNoteContribution, QualifiedMessageActionContribut
 import { messageActionRole, renderPluginMessageActions } from "./pluginMessageActions";
 import { askPlugin, askPluginOr } from "../plugins/pluginContainment";
 import { followingIndex, messageRendererView, toolRendererView, type FollowingIndex } from "../plugins/rendererViews";
-import "./ExtensionDialogCard";
+import { ExtensionDialogCard } from "./ExtensionDialogCard";
 import type { ExtensionDialogAnswerCallback, ExtensionDialogCancelCallback, ExtensionDialogKeyCallback, ExtensionDialogLineCallback, ExtensionDialogWidthCallback } from "./ExtensionDialogCard";
 import { deliveryTaken, sessionWorking, takeBackTarget } from "../messageDelivery";
 import { queuedUserLine, registerUserMessages } from "../userMessageRegister";
@@ -780,11 +780,12 @@ export class ChatView extends LitElement {
    * standing finger keeps its place (`waitingSlotHold`). Cleared when the slot
    * empties or the session changes: it belongs to this session only.
    */
-  private drawnWaiting: WaitingCards | undefined;
+  private drawnWaiting: ShownWaiting | undefined;
   private drawnWaitingClearTimer: ReturnType<typeof setTimeout> | undefined;
   private groupedMessagesInput?: ChatLine[];
   private groupedMessagesStart = 0;
   private groupedMessagesCache: ChatGroup[] = [];
+  private unpagedStart: number | undefined;
   /** The row of the reply still being written, found by the render under way before any row is drawn. */
   private replyBeingWritten: ChatLine | undefined;
   private readonly messageMetaCache = new WeakMap<ChatLine, string>();
@@ -931,7 +932,14 @@ export class ChatView extends LitElement {
   private windowRefocusing = false;
 
   private readonly onDocumentKeydown = (event: KeyboardEvent): void => {
-    if (isScrollKey(event)) this.readerInputUntil = Math.max(this.readerInputUntil, Date.now() + READER_INPUT_WINDOW_MS);
+    if (!isScrollKey(event)) return;
+    this.readerInputUntil = Math.max(this.readerInputUntil, Date.now() + READER_INPUT_WINDOW_MS);
+    if (event.defaultPrevented || event.shiftKey || !this.hasNewer || this.drawnWaiting === undefined || this.viewportHidden) return;
+    const chat = this.chat;
+    const path = event.composedPath();
+    if (!chat || !this.isAtBottom() || !keyReachesScroller(path, chat)) return;
+    if (event.key === "End") this.jumpToNewest();
+    else if (event.key === "PageDown" || event.key === "ArrowDown") this.askPastEnd(chat, 1);
   };
 
   /**
@@ -1312,11 +1320,13 @@ export class ChatView extends LitElement {
   }
 
   protected override update(changed: Map<string, unknown>): void {
+    this.drawnWaiting = this.waitingForThisFrame();
+    const waiting = this.waitingAnchorForPage(changed);
     const decision = readingAnchorDecision({
-      prepending: this.isPrependingMessages(changed),
+      prepending: waiting !== undefined || this.isPrependingMessages(changed),
       pinnedToBottom: this.pinnedToBottom,
     });
-    const prependAnchor = decision === "prepend" ? this.capturePrependScrollAnchor() : undefined;
+    const prependAnchor = decision === "prepend" ? waiting ?? this.capturePrependScrollAnchor() : undefined;
     const readingAnchor = decision === "hold-reading-position" && shouldHoldReadingPosition({
       pinnedToBottom: this.pinnedToBottom,
       contentAboveChanged: this.didContentAboveChange(changed),
@@ -1328,6 +1338,14 @@ export class ChatView extends LitElement {
     super.update(changed);
     if (prependAnchor !== undefined) this.restorePrependScrollAnchor(prependAnchor);
     if (readingAnchor !== undefined) this.restoreReadingAnchor(readingAnchor);
+  }
+
+  private waitingAnchorForPage(changed: Map<string, unknown>): PrependScrollAnchor | undefined {
+    if (this.drawnWaiting === undefined || this.pinnedToBottom || !this.chat || changed.has("sessionId") || changed.has("machineId")) return undefined;
+    if (this.viewportState.kind !== "awaitingPage" || this.viewportState.resume.kind !== "holding") return undefined;
+    if (!changed.has("messageStart") && !changed.has("messageEnd")) return undefined;
+    const remaining = new Set(this.drawnWaiting.dialogs.map(({ card }) => card.dialogId));
+    return captureWaitingAnchor(this.chat, card => card instanceof ExtensionDialogCard && card.dialog !== undefined && remaining.has(card.dialog.dialogId));
   }
 
   /** Where the topmost readable row sits, so an update can put it back. */
@@ -1578,7 +1596,9 @@ export class ChatView extends LitElement {
 
   override render() {
     const split = this.transcriptSplit();
+    const previousGroups = this.groupedMessagesCache;
     const groups = this.groupedMessages(split.settled);
+    if (previousGroups !== groups) this.unpagedStart = unpagedTailIndex(groups);
     this.replyBeingWritten = this.replyMayGrow() ? replyBeingWrittenRow(groups, split.settled, this.messageStart) : undefined;
     const pendingStart = this.messageStart + this.messages.length;
     const [settledKeys = [], pendingKeys = []] = rowKeys([{ lines: split.settled, firstIndex: this.messageStart }, { lines: split.pending, firstIndex: pendingStart }]);
@@ -1610,7 +1630,7 @@ export class ChatView extends LitElement {
           ${this.renderPendingMessages(commands, groups.length, pendingRows, pendingStart)}
           ${this.renderRowlessNotes()}
           ${this.renderQueuedMessages()}
-          ${this.renderWaitingForYou()}
+          ${this.drawnWaiting === undefined ? null : this.renderWaitingSlot(this.drawnWaiting)}
         </div>
         ${this.renderJumpToBottom()}
         ${this.renderActivityDock()}
@@ -1967,11 +1987,10 @@ export class ChatView extends LitElement {
    * This is a real row of the layout, not an overlay: the transcript gives up
    * the height, so nothing is covered and no tap is intercepted.
    */
-  private renderWaitingForYou() {
-    const open = { dialogs: this.pendingDialogs };
-    const shown = shownWaitingCards(this.drawnWaiting, open, this.followGate.holdsOrSettling(Date.now()));
-    this.drawnWaiting = drawnWaitingCards(shown);
-    return this.drawnWaiting === undefined ? null : this.renderWaitingSlot(shown);
+  private waitingForThisFrame(): ShownWaiting | undefined {
+    const previous = this.drawnWaiting === undefined ? undefined : drawnWaitingCards(this.drawnWaiting);
+    const shown = shownWaitingCards(previous, { dialogs: this.pendingDialogs }, this.followGate.holdsOrSettling(Date.now()));
+    return shown.dialogs.length === 0 ? undefined : shown;
   }
 
   /**
@@ -2742,7 +2761,11 @@ export class ChatView extends LitElement {
     if (direction === undefined) return;
     this.lastScrollDirection = direction;
     this.lastMoveDirection = direction;
-    this.requestPages("scroll");
+    if (this.drawnWaiting !== undefined && direction === "down" && this.pageRetry.kind === "held") {
+      this.pageRetry = { ...this.pageRetry, owes: "newer-edge" };
+      return;
+    }
+    this.requestPages(this.drawnWaiting === undefined ? "scroll" : "edge");
   }
 
   private onTouchStart(event: TouchEvent) {
@@ -2849,7 +2872,10 @@ export class ChatView extends LitElement {
     const heightChanged = this.didChatHeightChange();
     const wasPinnedToBottom = this.pinnedToBottom;
     const moved = chat.scrollTop !== this.lastScrollTop;
-    if (moved) this.pageRetry = readerMoved(this.pageRetry);
+    if (moved) {
+      this.pageRetry = readerMoved(this.pageRetry);
+      this.viewportState = releasePush(this.viewportState);
+    }
     if (moved && byReader) {
       this.releasePrependHolds();
       this.readerTookTheScroll();
@@ -2902,13 +2928,26 @@ export class ChatView extends LitElement {
     return changed.has("messageStart") || changed.has("hasMore") || changed.has("loadingMore");
   }
 
+  /** A tall form is not a buffer of history. Its position affects prefetch only, never a push past an actual end. */
+  private historyMetrics(chat: HTMLElement): ViewportMetrics {
+    const metrics = scrollMetrics(chat);
+    const live = this.hasMore && !this.hasNewer && this.unpagedStart !== undefined
+      ? chat.querySelector(`:scope > [data-index="${String(this.unpagedStart)}"]`)
+      : undefined;
+    const boundary = live ?? (this.drawnWaiting === undefined ? undefined : chat.querySelector(":scope > .waiting-slot"));
+    const box = boundary?.getBoundingClientRect();
+    if (box !== undefined && box.height > 0) metrics.unpagedTop = box.top - chat.getBoundingClientRect().top;
+    return metrics;
+  }
+
   /** Both ends answer the same event; the frame coalesces a burst of scrolls into one. */
-  private requestPages(trigger: "scroll" | "layout" | "retry"): void {
+  private requestPages(trigger: "scroll" | "layout" | "retry" | "edge"): void {
     const ask = (): void => {
       const chat = this.chat ?? undefined;
       if (chat === undefined) return;
       const direction = trigger === "retry" && this.viewportState.kind === "holding" ? this.lastMoveDirection : this.lastScrollDirection;
-      this.runViewport({ kind: "scrolled", direction, lastMove: this.lastMoveDirection, metrics: scrollMetrics(chat) });
+      const pushed = trigger === "edge";
+      this.runViewport({ kind: "scrolled", direction, lastMove: this.lastMoveDirection, pushed, metrics: pushed ? scrollMetrics(chat) : this.historyMetrics(chat) });
     };
     if (trigger !== "scroll") {
       ask();
@@ -2937,7 +2976,8 @@ export class ChatView extends LitElement {
       this.pageRetry = releaseHold(this.pageRetry);
       this.continuePendingScrollRestore();
       if (owes === "newest") this.runViewport({ kind: "jumpNewest" });
-      this.requestPages(owes === "reevaluate" ? "retry" : "layout");
+      if (owes === "newer-edge" && this.isAtBottom() && this.lastMoveDirection === "down") this.requestPages("edge");
+      else this.requestPages(owes === "newest" ? "layout" : "retry");
     }, held.waitMs);
   }
 
@@ -2979,7 +3019,7 @@ export class ChatView extends LitElement {
   private pageArrived(want: PageWant): void {
     const chat = this.chat ?? undefined;
     if (want === "older" && this.lastScrollDirection === "up") this.lastScrollDirection = "none";
-    this.runViewport({ kind: "pageArrived", want, lastMove: this.lastMoveDirection, metrics: chat === undefined || chat.clientHeight === 0 ? undefined : scrollMetrics(chat) });
+    this.runViewport({ kind: "pageArrived", want, lastMove: this.lastMoveDirection, metrics: chat === undefined || chat.clientHeight === 0 ? undefined : this.historyMetrics(chat) });
   }
 
   private openPages(): void {
@@ -3006,18 +3046,9 @@ export class ChatView extends LitElement {
   }
 
   private startNewerPage(): boolean {
-    const chat = this.chat;
-    if (chat === undefined) return false;
-    if (!shouldRequestNewerMessages({
-      hasNewer: this.hasNewer,
-      loadingNewer: this.newerRequested,
-      canRequest: this.onLoadNewer !== undefined,
-      scrollTop: chat.scrollTop,
-      scrollHeight: chat.scrollHeight,
-      clientHeight: chat.clientHeight,
-    })) return false;
+    if (!this.hasNewer || this.newerRequested || this.onLoadNewer === undefined) return false;
     this.newerRequested = true;
-    this.onLoadNewer?.();
+    this.onLoadNewer();
     return true;
   }
 
@@ -3372,16 +3403,18 @@ export class ChatView extends LitElement {
     const settle = () => {
       const chat = this.chat;
       if (!chat || token !== this.prependRestoreToken) return;
-      if (this.messageStart > windowStart) {
+      const card = target.waitingCard;
+      if (this.messageStart > windowStart || (card !== undefined && (!chat.contains(card) || this.pinnedToBottom))) {
         this.cancelPrependRestore();
         return;
       }
       const moved = this.prependSettleWritten === undefined ? 0 : chat.scrollTop - this.prependSettleWritten;
       if (moved !== 0) target = anchorAfterReaderScroll(target, moved);
       const before = chat.scrollTop;
-      restorePrependScrollAnchor(chat, target, target.markerId === undefined ? undefined : this.scrollMarkerAt(target.markerId));
+      const marker = target.markerId === undefined ? card : this.scrollMarkerAt(target.markerId);
+      restorePrependScrollAnchor(chat, target, marker);
       if (chat.scrollTop !== before) this.lastScrollTop = chat.scrollTop;
-      if (moved !== 0) target = this.capturePrependScrollAnchor() ?? target;
+      if (moved !== 0) target = (card === undefined ? undefined : captureWaitingAnchor(chat)) ?? this.capturePrependScrollAnchor() ?? target;
       this.prependSettleWritten = chat.scrollTop;
       frames += 1;
       if (frames < PREPEND_RESTORE_SETTLE_FRAMES) {

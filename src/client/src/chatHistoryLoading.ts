@@ -19,17 +19,30 @@ export function historyBuffer(side: "top" | "bottom", height: number): number {
   return Math.max(DEFAULT_TOP_THRESHOLD, height * screens);
 }
 
-export function isNearTop(state: { scrollTop: number; clientHeight: number }): boolean {
+interface HistoryPosition {
+  scrollTop: number;
+  clientHeight: number;
+  /** First live row or waiting card after the loaded history, relative to the visible top. */
+  unpagedTop?: number;
+}
+
+/** A history read can replace the live rows below the last saved entry, including the answer just received. */
+function readingPastHistory(state: HistoryPosition): boolean {
+  return state.unpagedTop !== undefined && state.unpagedTop < state.clientHeight;
+}
+
+export function isNearTop(state: HistoryPosition): boolean {
+  if (readingPastHistory(state)) return state.scrollTop <= VIEWPORT_FILL_TOLERANCE;
+  if (state.unpagedTop !== undefined && state.scrollTop >= state.clientHeight
+    && state.unpagedTop - state.clientHeight < historyBuffer("bottom", state.clientHeight)) return false;
   return state.scrollTop < historyBuffer("top", state.clientHeight);
 }
 
-export interface ChatNewerLoadState {
+export interface ChatNewerLoadState extends HistoryPosition {
   hasNewer: boolean;
   loadingNewer: boolean;
   canRequest: boolean;
-  scrollTop: number;
   scrollHeight: number;
-  clientHeight: number;
 }
 
 /**
@@ -39,8 +52,9 @@ export interface ChatNewerLoadState {
  */
 export function shouldRequestNewerMessages(state: ChatNewerLoadState): boolean {
   if (!state.hasNewer || state.loadingNewer || !state.canRequest || state.clientHeight <= 0) return false;
-  const distanceToBottom = state.scrollHeight - state.scrollTop - state.clientHeight;
-  return distanceToBottom < historyBuffer("bottom", state.clientHeight);
+  const edge = state.unpagedTop ?? state.scrollHeight - state.scrollTop;
+  if (readingPastHistory(state)) return edge + state.scrollTop < state.clientHeight;
+  return edge - state.clientHeight < historyBuffer("bottom", state.clientHeight);
 }
 
 export function doesNotFillViewport(state: { scrollHeight: number; clientHeight: number }): boolean {
