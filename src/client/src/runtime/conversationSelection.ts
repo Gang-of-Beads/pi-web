@@ -74,10 +74,27 @@ type View = ReturnType<typeof conversationView>;
 type Row = View["messages"][number];
 type Receipt = View["commandReceipts"][number];
 
-/** Detach only rows that changed. The controller replaces rows rather than mutating published parts. */
+/** Keep one immutable copy per source object. A new message must not look like a newly opened dialog. */
+function snapshotOf<T extends object | undefined>() {
+  const copies = new WeakMap<object, T>();
+  return (source: T): T => {
+    if (source === undefined) return source;
+    const known = copies.get(source);
+    if (known !== undefined) return known;
+    const copy = deepFrozen(structuredClone(source));
+    copies.set(source, copy);
+    return copy;
+  };
+}
+
 class SnapshotCache {
-  private readonly rows = new WeakMap<Row, Row>();
-  private readonly receipts = new WeakMap<Receipt, Receipt>();
+  private readonly row = snapshotOf<Row>();
+  private readonly receipt = snapshotOf<Receipt>();
+  private readonly dialogs = snapshotOf<View["pendingDialogs"]>();
+  private readonly status = snapshotOf<View["status"]>();
+  private readonly activity = snapshotOf<View["activity"]>();
+  private readonly levels = snapshotOf<View["thinkingLevels"]>();
+  private readonly choice = snapshotOf<View["commandChoice"]>();
   private detached: Row[] | undefined;
   private value: View | undefined;
 
@@ -88,26 +105,21 @@ class SnapshotCache {
 
   read(state: Inputs, session: SessionInfo): View {
     if (this.value !== undefined) return this.value;
-    const { messages, commandReceipts, ...metadata } = conversationView(state, session);
-    if (this.detached === undefined) {
-      this.detached = messages.map((row) => {
-        const cached = this.rows.get(row);
-        if (cached !== undefined) return cached;
-        const copy = deepFrozen(structuredClone(row));
-        this.rows.set(row, copy);
-        return copy;
-      });
-      Object.freeze(this.detached);
-    }
-    const commands = commandReceipts.map(row => {
-      const cached = this.receipts.get(row);
-      if (cached !== undefined) return cached;
-      const copy = deepFrozen(structuredClone(row));
-      this.receipts.set(row, copy);
-      return copy;
-    });
+    const { messages, commandReceipts, pendingDialogs, status, activity, thinkingLevels, commandChoice, ...metadata } = conversationView(state, session);
+    this.detached ??= messages.map(this.row);
+    Object.freeze(this.detached);
+    const commands = commandReceipts.map(this.receipt);
     Object.freeze(commands);
-    this.value = Object.freeze({ ...deepFrozen(structuredClone(metadata)), messages: this.detached, commandReceipts: commands });
+    this.value = Object.freeze({
+      ...deepFrozen(structuredClone(metadata)),
+      messages: this.detached,
+      commandReceipts: commands,
+      pendingDialogs: this.dialogs(pendingDialogs),
+      status: this.status(status),
+      activity: this.activity(activity),
+      thinkingLevels: this.levels(thinkingLevels),
+      commandChoice: this.choice(commandChoice),
+    });
     return this.value;
   }
 }
@@ -152,13 +164,6 @@ export class ConversationSelection {
       this.visit = { machineId, session, handle: this.open() };
     } else this.visit.session = session;
     return this.visit.handle;
-  }
-
-  /** Borrow the controller's immutable-by-convention rows for Lit's identity-based rendering, never for an external reader. */
-  display() {
-    const handle = this.current();
-    if (handle === undefined || this.visit === undefined) return undefined;
-    return { handle, view: conversationView(this.source(), this.visit.session) };
   }
 
   changed(previous: Inputs): void {

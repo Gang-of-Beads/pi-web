@@ -1,3 +1,5 @@
+import type { ConversationSnapshot, ConversationVisit } from "../../../core.js";
+import { ClientConversations } from "../core/conversations";
 import { css, LitElement, html, nothing, type TemplateResult, unsafeCSS } from "lit";
 import { PHONE_LAYOUT_MEDIA_QUERY } from "../breakpoints";
 import { isArchivableSessionInfo, isPendingStartSessionInfo, isTransientNewSessionInfo, writtenSessionIds } from "../sessionPersistence";
@@ -639,7 +641,8 @@ export class PiWebApp extends LitElement {
   private readonly roster = this.client.roster;
   private readonly sessionRuns = this.client.sessionRuns;
   private readonly directory = this.client.directory;
-  private readonly conversations = this.client.conversations;
+  private readonly conversationService = new ClientConversations(this.client);
+  private readonly conversation = this.conversationService.api;
   private readonly sessionOpener = this.client.sessionOpener;
   /** The plugins of this page: their registry, what they read of the fleet, and their loading (plugins/pluginHost.ts). */
   private readonly pluginHost = new PluginHost(this.client, this.pluginHostPorts());
@@ -976,8 +979,9 @@ export class PiWebApp extends LitElement {
     }
     const state = this.state;
     if (state.actionPaletteOpen) { this.setState({ actionPaletteOpen: false }); return; }
-    const choice = this.conversations.display()?.view.commandChoice;
-    if (choice !== undefined) { this.sessions.cancelCommand(choice.requestId); return; }
+    const current = this.conversation.current();
+    const choice = current?.snapshot()?.commandChoice;
+    if (choice !== undefined) { current?.cancelCommand(choice.requestId); return; }
     if (state.modelDialog !== undefined) { this.setState({ modelDialog: undefined }); return; }
     if (state.thinkingDialog !== undefined) { this.setState({ thinkingDialog: undefined }); return; }
     if (state.themeDialog !== undefined) { this.setState({ themeDialog: undefined }); return; }
@@ -1708,6 +1712,7 @@ export class PiWebApp extends LitElement {
     document.removeEventListener("visibilitychange", this.onDocumentVisibilityChange);
     window.removeEventListener("pagehide", this.onPageHide);
     /** Last of what holds the client, and before the Undo window settles: it settles against a closed client, as it did when these were disposed one by one. */
+    this.conversationService.dispose();
     this.client.dispose();
     this.releaseClientPage?.();
     this.releaseClientPage = undefined;
@@ -2913,7 +2918,7 @@ export class PiWebApp extends LitElement {
       ? machineTarget(this.state) : workspaceTargetKey(this.state, this.state.selectedWorkspace);
     const key = target();
     const { selectedProject, workspaceTool } = this.state;
-    const visit = this.conversations.current();
+    const visit = this.conversation.current();
     const available = (id: string) => {
       const candidate = candidates.find(item => item.id === id);
       return candidate !== undefined && (candidate.global || this.visibleWorkspacePanels().some(panel => panel === candidate.panel));
@@ -2925,7 +2930,7 @@ export class PiWebApp extends LitElement {
       choose: id => {
         const state = this.state;
         if (!this.isConnected || state.workspaceTool !== workspaceTool || target() !== key
-          || state.selectedProject?.id !== selectedProject?.id || this.conversations.current() !== visit) return undefined;
+          || state.selectedProject?.id !== selectedProject?.id || this.conversation.current() !== visit) return undefined;
         const active = this.pageRoute();
         const original = candidates.find(item => item.id === id);
         if (active?.kind !== "alias" || active.id !== undefined || original === undefined || !available(id)
@@ -3440,7 +3445,7 @@ export class PiWebApp extends LitElement {
       || this.contextSheetOpen
       || this.goToSheetOpen
       || this.state.actionPaletteOpen
-      || this.conversations.display()?.view.commandChoice !== undefined
+      || this.conversation.current()?.snapshot()?.commandChoice !== undefined
       || this.state.modelDialog !== undefined
       || this.state.thinkingDialog !== undefined
       || this.state.themeDialog !== undefined
@@ -5599,13 +5604,12 @@ export class PiWebApp extends LitElement {
   }
 
   private renderCommandChoice() {
-    const current = this.conversations.display();
-    const choice = current?.view.commandChoice;
+    const current = this.conversation.current();
+    const choice = current?.snapshot()?.commandChoice;
     if (choice === undefined || current === undefined) return null;
-    const active = () => this.conversations.current() === current.handle;
     return html`<command-picker ?abovedialog=${this.settingsOpen} .title=${choice.title} .options=${choice.options}
-      .onPick=${(value: string) => { if (active()) void this.sessions.respondToCommand(choice.requestId, value); }}
-      .onCancel=${() => { if (active()) this.sessions.cancelCommand(choice.requestId); }}></command-picker>`;
+      .onPick=${(value: string) => { void current.answerCommand(choice.requestId, value); }}
+      .onCancel=${() => { current.cancelCommand(choice.requestId); }}></command-picker>`;
   }
 
   private currentModelValue(): string | undefined {
@@ -5615,10 +5619,11 @@ export class PiWebApp extends LitElement {
   }
 
   private async pickModel(value: string) {
+    const visit = this.conversation.current();
     this.setState({ modelDialog: undefined });
     const slash = value.indexOf("/");
     if (slash <= 0) return;
-    await this.sessions.setModel(value.slice(0, slash), value.slice(slash + 1));
+    await visit?.setModel(value.slice(0, slash), value.slice(slash + 1), "remember");
   }
 
   private openThemeDialog() {
@@ -5709,8 +5714,9 @@ export class PiWebApp extends LitElement {
   }
 
   private async pickThinking(value: string) {
+    const visit = this.conversation.current();
     this.setState({ thinkingDialog: undefined });
-    if (value !== "") await this.sessions.setThinkingLevel(value);
+    if (value !== "") await visit?.setThinkingLevel(value, "remember");
   }
 
   /** A pi built-in the page handles (builtinSlashCommands.ts): it runs here, for the open session, and never reaches the outbox. */
@@ -5767,7 +5773,7 @@ export class PiWebApp extends LitElement {
    */
   private async sendFromRenderer(delivery: ConversationDelivery, text: string): Promise<void> {
     const receipt = await delivery.send({ text, messageOnly: true, behavior: this.state.status?.isStreaming === true ? "steer" : "followUp" });
-    if (receipt.kind === "notStored" && this.conversations.current()?.delivery === delivery) {
+    if (receipt.kind === "notStored" && this.client.conversations.current()?.delivery === delivery) {
       this.setState(noticePatch(noticeForReader("This browser could not store the message, so it was not sent.")));
     }
   }
@@ -5835,9 +5841,9 @@ export class PiWebApp extends LitElement {
     if (scope !== undefined) await this.returnQueued(scope, discarded, lines);
   }
 
-  private async takeBack(delivery: ConversationDelivery, id: string, queued: QueuedSessionMessage | undefined): Promise<void> {
-    const result = await delivery.takeBack(id, queued);
-    if (result === "notWritten" && this.conversations.current()?.delivery === delivery) {
+  private async takeBack(visit: ConversationVisit, id: string, displayed: ConversationSnapshot): Promise<void> {
+    const result = await visit.takeBack(id, displayed);
+    if (result === "notWritten" && this.conversation.current() === visit) {
       this.setState(noticePatch(noticeForReader("This browser could not store the take-back, so the message was not taken back.")));
     }
   }
@@ -5935,22 +5941,31 @@ export class PiWebApp extends LitElement {
     event.dataTransfer.dropEffect = "none";
   };
 
+  /** Only the official editor and plugin service need attributed sends, literal renderer messages and exact displayed queue copies. */
+  private displayedConversation(state: AppState, session: SessionInfo) {
+    const visit = this.conversation.current();
+    const view = visit?.snapshot();
+    if (visit === undefined || view?.machineId !== selectedMachineId(state) || view.sessionId !== session.id || view.cwd !== session.cwd) return undefined;
+    const delivery = this.client.conversations.current()?.delivery;
+    return delivery === undefined ? undefined : { visit, view, delivery };
+  }
+
   private renderChatView(state: AppState, session: SessionInfo) {
-    const conversation = this.conversations.display();
-    if (conversation?.view.machineId !== selectedMachineId(state) || conversation.view.sessionId !== session.id) return nothing;
-    const { handle, view } = conversation;
+    const conversation = this.displayedConversation(state, session);
+    if (conversation === undefined) return nothing;
+    const { visit, view, delivery } = conversation;
     const machineId = view.machineId;
     return transcriptView(view, {
-      onLoadMore: () => { void this.withChatPrependTransition(() => handle.earlier()); },
-      onLoadNewer: () => { void handle.newer(); },
-      onJumpToNewest: () => { void handle.newest(); },
-      onDialogKey: handle.key,
-      onDialogLine: handle.line,
-      onDialogWidth: handle.resize,
-      onAnswerDialog: handle.answer,
-      onCancelDialog: handle.cancel,
-      onClearServerQueue: handle.delivery.clearQueue,
-      onTakeBack: (id, queued) => { void this.takeBack(handle.delivery, id, queued); },
+      onLoadMore: () => { void this.withChatPrependTransition(() => visit.earlier()); },
+      onLoadNewer: () => { void visit.newer(); },
+      onJumpToNewest: () => { void visit.newest(); },
+      onDialogKey: visit.sendDialogKey,
+      onDialogLine: visit.selectDialogLine,
+      onDialogWidth: visit.resizeDialogScreen,
+      onAnswerDialog: visit.answerDialog,
+      onCancelDialog: visit.cancelDialog,
+      onClearServerQueue: delivery.clearQueue,
+      onTakeBack: id => { void this.takeBack(visit, id, view); },
     }, {
       startsIn: this.startsIn(),
       messageNotes: this.selectedSessionNotes(state),
@@ -5959,13 +5974,13 @@ export class PiWebApp extends LitElement {
       isPluginCommand: id => this.sessions.isPluginCommand(id),
       onFocusComposer: () => { void this.focusChatComposer(); },
       onQuoteSelection: quoted => { this.createPromptEditor().insertText(quoted); },
-      onSendMessage: text => this.sendFromRenderer(handle.delivery, text),
+      onSendMessage: text => this.sendFromRenderer(delivery, text),
       onInsertIntoComposer: this.handleRendererInsert,
       findMessageRenderer: tag => this.plugins.findMessageRenderer(tag, machineId),
       pluginsIncomplete: this.pluginHost.pluginsIncomplete(machineId),
       findCodeFenceRenderer: language => this.plugins.findCodeFenceRenderer(language, machineId),
       findToolRenderer: toolName => this.plugins.findToolRenderer(toolName, machineId),
-      rendererSession: (pluginId, renderer) => this.conversations.current() === handle ? this.pluginSessions.ofRenderer(pluginId, renderer) : undefined,
+      rendererSession: (pluginId, renderer) => this.conversation.current() === visit ? this.pluginSessions.ofRenderer(pluginId, renderer) : undefined,
       messageActions: this.plugins.getMessageActions(machineId),
       pluginName: pluginId => this.plugins.pluginName(pluginId, machineId),
       onMessageActionFailed: this.handleMessageActionFailed,
@@ -5975,11 +5990,11 @@ export class PiWebApp extends LitElement {
 
   private renderComposer(state: AppState, session: SessionInfo) {
     if (session.archived === true) return this.renderArchivedComposerSlot(session);
-    const conversation = this.conversations.display();
-    if (conversation?.view.machineId !== selectedMachineId(state) || conversation.view.sessionId !== session.id) return nothing;
+    const conversation = this.displayedConversation(state, session);
+    if (conversation === undefined) return nothing;
     return composerView(conversation.view, {
       location: { cwd: composerCwd(state), projectId: state.selectedWorkspace?.projectId, workspaceId: state.selectedWorkspace?.id },
-      delivery: conversation.handle.delivery,
+      delivery: conversation.delivery,
       onLocalCommand: this.handleLocalCommand,
       onSelectModel: this.handleSelectModel,
       onSelectThinking: this.handleSelectThinking,

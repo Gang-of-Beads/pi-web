@@ -86,13 +86,13 @@ export class ClientConversations {
   private readonly draftFollowers = new WeakMap<Handle, Set<() => void>>();
   /** True while this frontend's own `draft.write` is being stored: its followers know those words already. */
   private writingDraft = false;
+  private disposed = false;
   private stopWatching: (() => void) | undefined;
 
-  constructor(private readonly client: Pick<ClientRuntime, "state" | "setState" | "conversations" | "sessions" | "sessionBus">) {
-    this.stopWatching = watchDrafts((key) => { this.draftStored(key); });
-  }
+  constructor(private readonly client: Pick<ClientRuntime, "state" | "setState" | "conversations" | "sessions" | "sessionBus">) {}
 
   dispose(): void {
+    this.disposed = true;
     this.stopWatching?.();
     this.stopWatching = undefined;
     this.wordListeners.clear();
@@ -105,16 +105,16 @@ export class ClientConversations {
     },
     onDidChange: (listener: () => void) => this.client.conversations.subscribe(listener),
     start: () => {
-      if (this.stopWatching === undefined) throw new Error("This client has been disposed.");
+      if (this.disposed) throw new Error("This client has been disposed.");
       const workspace = this.client.state.selectedWorkspace;
       if (workspace === undefined) return "noFolder";
       if (workspace.cwdMissing === true) return "folderMissing";
       this.client.sessions.startSession();
       return "started";
     },
-    close: () => { if (this.stopWatching !== undefined) this.client.sessions.clearActiveSession(); },
+    close: () => { if (!this.disposed) this.client.sessions.clearActiveSession(); },
     onDidReceiveWords: (listener: (words: ConversationWords) => void) => {
-      if (this.stopWatching === undefined) return () => undefined;
+      if (this.disposed) return () => undefined;
       const told = (words: ConversationWords): void => { listener(words); };
       this.wordListeners.add(told);
       return () => { this.wordListeners.delete(told); };
@@ -234,7 +234,8 @@ export class ClientConversations {
         }
       },
       onDidChange: (listener: () => void) => {
-        if (this.draftKey(handle) === undefined) return () => undefined;
+        if (this.disposed || this.draftKey(handle) === undefined) return () => undefined;
+        this.stopWatching ??= watchDrafts(key => { this.draftStored(key); });
         const told = (): void => { listener(); };
         const followers = this.draftFollowers.get(handle) ?? new Set<() => void>();
         this.draftFollowers.set(handle, followers);

@@ -416,12 +416,12 @@ export interface ConversationVisit {
   newer(): Promise<void>;
   newest(): Promise<void>;
   /** Answer a question the frontend drew itself (ConversationDialog). The machine checks the answer against the question. */
-  answerDialog(dialogId: string, answer: ExtensionDialogAnswer): Promise<void>;
-  sendDialogKey(dialogId: string, key: string): Promise<void>;
-  selectDialogLine(dialogId: string, line: number, text: string): Promise<void>;
-  resizeDialogScreen(dialogId: string, width: number): Promise<void>;
+  readonly answerDialog: (dialogId: string, answer: ExtensionDialogAnswer) => Promise<void>;
+  readonly sendDialogKey: (dialogId: string, key: string) => Promise<void>;
+  readonly selectDialogLine: (dialogId: string, line: number, text: string) => Promise<void>;
+  readonly resizeDialogScreen: (dialogId: string, width: number) => Promise<void>;
   /** Close a question unanswered, as the reader's Cancel does. */
-  cancelDialog(dialogId: string): Promise<void>;
+  readonly cancelDialog: (dialogId: string) => Promise<void>;
   /** The session's draft as this browser keeps it; see ConversationDraft. */
   readonly draft: ConversationDraft;
 }
