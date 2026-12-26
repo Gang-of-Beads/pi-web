@@ -37,6 +37,13 @@ export function extensionForImageMimeType(mimeType: string): string {
 
 const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
 
+/** Validate transport bytes, not the image format that pi decodes when it reads the message. */
+export function hasImagePayload(data: unknown, mimeType: unknown): boolean {
+  if (!isSupportedImageMimeType(mimeType) || typeof data !== "string" || data === "" || !base64Pattern.test(data)) return false;
+  const remainder = data.length % 4;
+  return remainder !== 1 && (remainder === 0 || !data.endsWith("="));
+}
+
 export function base64ByteLength(data: string): number {
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
   return Math.max(0, Math.floor((data.length * 3) / 4) - padding);

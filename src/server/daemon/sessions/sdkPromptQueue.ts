@@ -1,5 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { QueuedPromptKind } from "./promptDelivery.js";
+import { hasImagePayload } from "../../../shared/promptAttachments.js";
 import { getProperty, getString, isRecord } from "../../../shared/unknownValues.js";
 
 /**
@@ -183,16 +184,14 @@ export class SdkPromptQueue {
     return read;
   }
 
+  /** A cut can return a follow-up to steering. Its origin still names it, but either lane proves it is pending. */
   partition(snapshot: SdkQueueSnapshot): Record<SdkQueuePhase, SdkQueuedPrompt[]> {
     this.observe(snapshot);
     const result: Record<SdkQueuePhase, SdkQueuedPrompt[]> = { pending: [], "loop-held": [], unknown: [] };
-    const pending = {
-      steer: snapshot.steer === undefined ? undefined : new Set(snapshot.steer),
-      followUp: snapshot.followUp === undefined ? undefined : new Set(snapshot.followUp),
-    };
+    const pending = new Set(snapshot.steer);
+    for (const message of snapshot.followUp ?? []) pending.add(message);
     for (const prompt of this.queued.values()) {
-      const lane = pending[prompt.kind];
-      const phase: SdkQueuePhase = lane === undefined ? "unknown" : lane.has(prompt.message) ? "pending" : "loop-held";
+      const phase: SdkQueuePhase = pending.has(prompt.message) ? "pending" : snapshot[prompt.kind] === undefined ? "unknown" : "loop-held";
       result[phase].push(prompt);
     }
     return result;
@@ -268,7 +267,7 @@ export function sdkQueuedImages(message: unknown): ImageContent[] {
     if (getProperty(part, "type") !== "image") return [];
     const data = getString(part, "data");
     const mimeType = getString(part, "mimeType");
-    if (data === undefined || mimeType === undefined) throw new Error("Runtime queued image payload is unavailable");
+    if (data === undefined || mimeType === undefined || !hasImagePayload(data, mimeType)) throw new Error("Runtime queued image payload is unavailable");
     return [{ type: "image", data, mimeType }];
   });
 }

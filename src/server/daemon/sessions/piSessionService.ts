@@ -396,6 +396,7 @@ function ownedEntryOf(held: LaneEntry, records: readonly HeldSteerRecord[]): Own
     images: images.map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType })),
     acceptedAt,
     sentAt: acceptedAt,
+    prepared: true,
     echoUserMessage: false,
   };
 }
@@ -824,7 +825,7 @@ export interface PiAgentSession {
   getAllTools(): readonly { name: string; parameters?: unknown }[];
   getToolDefinition(name: string): { parameters: unknown } | undefined;
   getContextUsage(): ClientSessionStatus["contextUsage"] | undefined;
-  prompt(text: string, options?: { streamingBehavior?: "steer" | "followUp"; images?: ImageContent[]; preflightResult?: (disposition: PromptDisposition) => void }): Promise<void>;
+  prompt(text: string, options?: PromptOptions): Promise<void>;
   /** Queue a message in pi's steering lane whatever the run state; input handlers and expansion run first. Refuses an extension command. */
   steer(text: string, images?: ImageContent[]): Promise<"handled" | "queued">;
   sendCustomMessage(message: { customType: string; content: string; display: boolean; details?: unknown }, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): Promise<void>;
@@ -3858,7 +3859,7 @@ export class PiSessionService implements SessionRouteService {
     const run = this.runStateFor(session);
     if (run === "idle") await this.takeBackHeldMessages(session);
     const waiting = this.ownedQueue.entries(sessionId);
-    const leadingCommands = leadingCommandCount(waiting.map((entry) => this.isExtensionCommand(session, entry.text)));
+    const leadingCommands = leadingCommandCount(waiting.map((entry) => queuedCommandDispatch(session, entry) === "extension"));
     const decision = nextHandoff({ waiting: waiting.length, leadingCommands, run });
     if (decision.kind === "wait") return;
     if (decision.kind === "steer") {
@@ -3870,14 +3871,15 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * The idle injection point (D1, B33): everything waiting up to the first extension command
-   * reaches the model in one request. pi's run polls its steering queue once it has emitted the
+   * or recovered literal reaches the model in one request. Only fresh input can use the SDK's
+   * expanding steer-ahead path. pi's run polls its steering queue once it has emitted the
    * prompt's own entry, so the later messages are queued with `session.steer` before the oldest
    * starts the run, and that first poll takes them all. Measured before: three messages that
    * waited through a restart became three runs.
    */
   private async handIdleBatch(session: PiAgentSession): Promise<void> {
     const sessionId = session.sessionId;
-    const size = idleBatchSize(this.ownedQueue.entries(sessionId).map((entry) => this.isExtensionCommand(session, entry.text)));
+    const size = idleBatchSize(this.ownedQueue.entries(sessionId).map((entry) => entry.prepared === true || this.isExtensionCommand(session, entry.text)));
     if (size <= 1) {
       await this.handDirect(session);
       return;
@@ -3932,7 +3934,7 @@ export class PiSessionService implements SessionRouteService {
       this.refuse(session, entry, "The queued command is no longer available in this session.");
       return true;
     }
-    if (dispatch === "extension") return false;
+    if (dispatch !== "input") return false;
     const images: ImageContent[] = entry.images.map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType }));
     const queue = this.sdkPromptQueue(session);
     const ticket = queue.begin("steer", this.sdkPromptOwner(session, entry), images, sdkQueueSnapshot(session.agent));
@@ -4060,7 +4062,7 @@ export class PiSessionService implements SessionRouteService {
     const [entry] = await this.ownedQueue.take(sessionId, 1);
     if (entry === undefined) return;
     this.handing.add(sessionId);
-    if (this.isExtensionCommand(session, entry.text)) this.handingCommands.add(sessionId);
+    if (queuedCommandDispatch(session, entry) === "extension") this.handingCommands.add(sessionId);
     let verdict: HandoffVerdict;
     try {
       verdict = await this.handToRuntime(session, entry, undefined);
@@ -4139,7 +4141,12 @@ export class PiSessionService implements SessionRouteService {
       if (!handoffEnters(this.liveRunState(session), behavior ?? "direct", extension)) throw new Error("The agent is already processing or settling another entry.");
       const invoke = (): Promise<void> => {
         if (extension && entry.clientMessageId !== undefined) this.acceptanceLedger.settle(sessionId, entry.clientMessageId, "consumed");
-        return session.prompt(text, { ...buildPromptOptions(behavior, images), preflightResult });
+        return session.prompt(text, {
+          ...(behavior === undefined ? {} : { streamingBehavior: behavior }),
+          ...(images.length === 0 ? {} : { images }),
+          ...(current === "prepared" ? { source: "extension", expandPromptTemplates: false } : {}),
+          preflightResult,
+        });
       };
       return extension ? this.runCommandHandler(sessionId, entry.command?.clientMessageId, invoke) : invoke();
     };
@@ -4214,6 +4221,10 @@ export class PiSessionService implements SessionRouteService {
   private refuseAccepted(sessionId: string, entry: OwnedQueueEntry, message: string): void {
     const key = entryKey(entry);
     if (entry.command?.clientMessageId !== undefined) this.events.publish(sessionId, { type: "command.failed", clientMessageId: entry.command.clientMessageId, message, returned: [] });
+    this.refuseHanded(sessionId, key, message);
+  }
+
+  private refuseHanded(sessionId: string, key: string, message: string): void {
     this.settleHanded(sessionId, key);
     const clientMessageId = publishedId(key);
     if (clientMessageId !== undefined) {
@@ -4384,6 +4395,20 @@ export class PiSessionService implements SessionRouteService {
     this.forgetQueuedPromptClientId(sessionId, commit.owner.key);
   }
 
+  /** The SDK lanes have already been cleared. One unreadable image must not take the other messages with it. */
+  private recoveredEntries(sessionId: string, { waiting, records }: TakenFromLanes): OwnedQueueEntry[] {
+    return waiting.flatMap((held) => {
+      try {
+        return [ownedEntryOf(held, records)];
+      } catch {
+        const message = "A queued message could not be restored with its images and was not sent.";
+        if (held.clientMessageId !== undefined) this.refuseHanded(sessionId, held.clientMessageId, message);
+        this.events.publish(sessionId, { type: "session.error", message });
+        return [];
+      }
+    });
+  }
+
   /**
    * Take back what the runtime still holds, to the head of the inbox, with each message's
    * identity and images.
@@ -4394,7 +4419,7 @@ export class PiSessionService implements SessionRouteService {
    * accepted and never read, so they wait again, first. Messages the agent loop has already
    * taken are the exception: the loop commits them even if the run is aborted, so they stay.
    */
-  private async takeBackHeldMessages(session: PiAgentSession): Promise<void> {
+  private async takeBackHeldMessages(session: PiAgentSession, recall?: object): Promise<LaneEntry | undefined> {
     const sessionId = session.sessionId;
     if (!this.ownsSessionId(session)) return;
     const records = this.queuedPromptClientIds.get(sessionId) ?? [];
@@ -4408,10 +4433,13 @@ export class PiSessionService implements SessionRouteService {
     const snapshot = sdkQueueSnapshot(session.agent);
     this.notices.clearLanesKeepingNotices(session);
     queue.clearShown(snapshot);
-    const entries = waiting.map((held) => ownedEntryOf(held, records));
+    const recalled = recall === undefined ? undefined : waiting.find((entry) => entry.message === recall);
+    const remaining = recalled === undefined ? waiting : waiting.filter((entry) => entry !== recalled);
+    const entries = this.recoveredEntries(sessionId, { waiting: remaining, records });
     this.queuedPromptClientIds.delete(sessionId);
-    await this.ownedQueue.restoreFront(sessionId, entries);
+    await this.ownedQueue.restoreFront(sessionId, entries, recalled?.clientMessageId);
     this.releaseUnattributed(session);
+    return recalled;
   }
 
   /**
@@ -4642,7 +4670,7 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * A failed preflight rejects the initial prompt through its own handoff. Cut a running loop
-   * synchronously, before pi can write the messages it drained. Put them back in the same lane:
+   * synchronously, before pi can write the messages it drained. Return them to steering:
    * the queue already knows those objects and their owners. Never invent a reader's Stop.
    * The queue lock puts the handoff's refusal before its batch and any later inbox entries.
    */
@@ -4658,7 +4686,7 @@ export class PiSessionService implements SessionRouteService {
       if (!this.ownsSessionId(session)) return;
       const taken = await this.takeEverythingWaiting(session);
       if (!this.ownsSessionId(session)) return;
-      const waiting = [...taken.lanes.waiting.map((held) => ownedEntryOf(held, taken.lanes.records)), ...taken.inbox];
+      const waiting = [...this.recoveredEntries(sessionId, taken.lanes), ...taken.inbox];
       const refusal = new CompactionRefusal();
       for (const entry of waiting) if (hasSender(entry)) this.refuseAccepted(sessionId, entry, refusal.message);
       await this.ownedQueue.restoreFront(sessionId, waiting.filter((entry) => !hasSender(entry)));
@@ -5613,21 +5641,19 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * Take one message out of what pi holds. Messages the agent loop has already taken are about
-   * to be read and cannot be recalled. Everything pi still queues goes back to the inbox, in
-   * order and each with its own identity and payload, and the message is recalled from there;
-   * the inbox hands the rest back as usual. Re-queueing pi's shown texts instead would give the
-   * survivors new objects no handoff owns, and after the run would start each as a run under
-   * the queue lock.
+   * to be read and cannot be recalled. Once selected, recall by object: conversion can reject a
+   * neighbor with the same text or restore a follow-up's original lane instead of its shown one.
    */
   private async recallFromRuntime(session: PiAgentSession, target: { kind?: QueuedPromptKind; text: string; clientMessageId?: string }): Promise<{ removed: boolean; clientMessageId?: string }> {
-    const sessionId = session.sessionId;
     const { loopHeld, waiting } = partitionLanes(session, this.sdkPromptQueue(session));
     const matchesTarget = (entry: LaneEntry): boolean => (target.kind === undefined || target.kind === entry.kind)
       && (target.clientMessageId === undefined ? entry.text === target.text : entry.clientMessageId === target.clientMessageId);
-    if (loopHeld.some(matchesTarget) || !waiting.some(matchesTarget)) return { removed: false };
-    await this.takeBackHeldMessages(session);
-    const owned = await this.ownedQueue.recall(sessionId, { ...(target.clientMessageId === undefined ? {} : { clientMessageId: target.clientMessageId }), ...(target.kind === undefined ? {} : { lane: target.kind }), text: target.text });
-    return owned === undefined ? { removed: false } : { removed: true, ...(owned.clientMessageId === undefined ? {} : { clientMessageId: owned.clientMessageId }) };
+    const selected = waiting.find(matchesTarget);
+    if (selected === undefined || loopHeld.some(matchesTarget)) return { removed: false };
+    const recalled = await this.takeBackHeldMessages(session, selected.message);
+    if (recalled === undefined) return { removed: false };
+    const clientMessageId = publishedId(recalled.clientMessageId);
+    return { removed: true, ...(clientMessageId === undefined ? {} : { clientMessageId }) };
   }
 
   /** Drop the correlation record of a message the agent has read or that was withdrawn, so the sender's bubble is not later re-stamped as still queued. */
@@ -8429,13 +8455,6 @@ function userMessage(text: string, images: ImageContent[]): { role: "user"; cont
   if (text !== "") content.push({ type: "text", text });
   content.push(...images);
   return { role: "user", content };
-}
-
-function buildPromptOptions(behavior: QueuedPromptKind | undefined, images: ImageContent[]): { streamingBehavior?: "steer" | "followUp"; images?: ImageContent[] } | undefined {
-  const options: { streamingBehavior?: "steer" | "followUp"; images?: ImageContent[] } = {};
-  if (behavior !== undefined) options.streamingBehavior = behavior;
-  if (images.length > 0) options.images = images;
-  return Object.keys(options).length > 0 ? options : undefined;
 }
 
 /**

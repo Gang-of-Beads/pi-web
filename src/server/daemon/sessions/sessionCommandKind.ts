@@ -18,7 +18,7 @@ export function runtimeCommandOf(session: CommandResources, text: string): { kin
   return session.promptTemplates.some((template) => template.name === templateName) ? { kind: "resource", name: templateName } : undefined;
 }
 
-export type QueuedCommandDispatch = "input" | "extension" | "refused";
+export type QueuedCommandDispatch = "input" | "prepared" | "extension" | "refused";
 
 /**
  * Both SDK handoff paths preserve explicit command-only boundaries; ordinary user input stays native.
@@ -27,7 +27,8 @@ export type QueuedCommandDispatch = "input" | "extension" | "refused";
  * is what this page now sends as a message, so it is handed on as one instead of being dropped at a
  * restart across the upgrade.
  */
-export function queuedCommandDispatch(session: CommandResources, entry: { readonly text: string; readonly command?: { readonly extensionOnly?: true } }): QueuedCommandDispatch {
+export function queuedCommandDispatch(session: CommandResources, entry: { readonly text: string; readonly prepared?: true; readonly command?: { readonly extensionOnly?: true } }): QueuedCommandDispatch {
+  if (entry.prepared === true) return entry.command === undefined ? "prepared" : "refused";
   const runtime = runtimeCommandOf(session, entry.text);
   if (entry.command?.extensionOnly === true && runtime?.kind !== "extension") return "refused";
   return runtime?.kind === "extension" ? "extension" : "input";
