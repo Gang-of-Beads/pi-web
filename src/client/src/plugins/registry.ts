@@ -119,8 +119,12 @@ export class PluginRegistry {
     return this.lifetimes.get(contribution);
   }
 
-  register(registration: PiWebPluginRegistration): void {
+  private requireOpen(): void {
     if (this.disposed) throw new Error("This plugin host has closed.");
+  }
+
+  register(registration: PiWebPluginRegistration): void {
+    this.requireOpen();
     const { plugin } = registration;
     const runtimePluginId = registration.id;
     const sourcePluginId = registration.sourcePluginId ?? runtimePluginId;
@@ -171,6 +175,7 @@ export class PluginRegistry {
       }));
       const contributions = activation.contributions;
       if (activation.dispose !== undefined) this.addDisposer(runtimePluginId, activation.dispose);
+      this.requireOpen();
       if (Reflect.get(contributions, "drawerSections") !== undefined) throw new Error(`${sourcePluginId}: drawerSections was removed; PI WEB owns the chrome around the transcript. Contribute a workspacePanels page instead.`);
       const contributionIds = new Set<QualifiedContributionId>();
       const actions = (contributions.actions ?? []).map((action) => this.qualifyAction(runtimePluginId, action, registration.machineId, registration.sourcePluginId, contributionIds));

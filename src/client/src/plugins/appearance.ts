@@ -26,6 +26,7 @@ type Chosen = Pick<QualifiedThemeContribution, "id" | "name" | "colorScheme" | "
  * which owns the theme registry and exposes `PluginActivationContext.appearance`.
  */
 export class Appearance {
+  private phase: "idle" | "chosen" | "active" | "closed" = "idle";
   private themePreference: ThemePreference = readStoredThemePreference() ?? DEFAULT_THEME_PREFERENCE;
   private activeThemeId: QualifiedContributionId | undefined;
   /** The stored spelling of the preference the applied look was painted for; see themePaint. */
@@ -58,11 +59,16 @@ export class Appearance {
 
   /** Paint the reader's choice and follow the system's light and dark from now on. */
   start(): void {
+    if (this.phase === "active" || this.phase === "closed") return;
+    const persist = this.phase === "chosen";
+    this.phase = "active";
     this.systemLightThemeMedia?.addEventListener("change", this.onSystemLightThemeChange);
-    this.applyPreferredTheme(false);
+    this.applyPreferredTheme(persist);
   }
 
   stop(): void {
+    this.phase = "closed";
+    this.listeners.clear();
     this.systemLightThemeMedia?.removeEventListener("change", this.onSystemLightThemeChange);
   }
 
@@ -133,6 +139,7 @@ export class Appearance {
    * own switch, re-armed deliberately. False for a theme that is not on offer.
    */
   selectTheme(themeId: QualifiedContributionId): boolean {
+    if (this.phase === "closed") return false;
     const resolvedId = resolvedThemePreferenceId(themeId, this.sources.themes());
     if (!isNativeThemeId(resolvedId) && !this.sources.themes().some((candidate) => candidate.id === resolvedId)) return false;
     this.themePreference = { themeId: resolvedId, auto: false };
@@ -147,6 +154,7 @@ export class Appearance {
    * a pair there is nothing to switch between, so the chosen theme stays painted.
    */
   setFollowSystemTheme(follow: boolean): void {
+    if (this.phase === "closed") return;
     this.themePreference = { themeId: this.themePreference.themeId, auto: follow };
     this.applyPreferredTheme(true);
     this.shareThemePreference();
@@ -154,6 +162,7 @@ export class Appearance {
   }
 
   setSharedTheme(share: boolean): void {
+    if (this.phase !== "active") return;
     this.sharedTheme = share;
     this.writeSharedTheme(share ? this.themePreference : null);
     this.changed();
@@ -169,7 +178,7 @@ export class Appearance {
     const writesStarted = this.sharedThemeWritesStarted;
     const quiet = this.sharedThemeWritesPending === 0;
     return (theme) => {
-      if (quiet && this.sharedThemeWritesPending === 0 && writesStarted === this.sharedThemeWritesStarted) this.adoptSharedTheme(theme);
+      if (this.phase === "active" && quiet && this.sharedThemeWritesPending === 0 && writesStarted === this.sharedThemeWritesStarted) this.adoptSharedTheme(theme);
     };
   }
 
@@ -206,7 +215,7 @@ export class Appearance {
         this.sharedThemeError = `${value === null ? "Sharing the theme could not be turned off" : "The shared theme was not saved"}: ${describeError(error)}`;
         this.sharedThemeWritesPending -= 1;
         this.changed();
-        if (this.sharedThemeWritesPending === 0) await this.sources.rereadConfig?.();
+        if (this.phase === "active" && this.sharedThemeWritesPending === 0) await this.sources.rereadConfig?.();
       }
       this.changed();
     });
@@ -217,6 +226,8 @@ export class Appearance {
   };
 
   private applyPreferredTheme(persist: boolean): void {
+    if (persist && this.phase === "idle") this.phase = "chosen";
+    if (this.phase !== "active") return;
     const resolvedId = resolvedThemePreferenceId(this.themePreference.themeId, this.sources.themes());
     if (resolvedId !== this.themePreference.themeId) {
       this.themePreference = { ...this.themePreference, themeId: resolvedId };
@@ -251,6 +262,7 @@ export class Appearance {
   }
 
   private changed(): void {
+    if (this.phase !== "active") return;
     notifyAll(this.listeners, undefined, "page look");
   }
 
