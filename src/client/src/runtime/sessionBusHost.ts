@@ -1,4 +1,4 @@
-import { busReadableBy, type BusRequestAnswer, type BusStateEntry, type ExtensionBusFrame, type ExtensionBusSnapshot } from "../../../shared/extensionBusFrames";
+import { APPLICATION_BUS_READER, busReadableBy, type BusRequestAnswer, type BusStateEntry, type ExtensionBusFrame, type ExtensionBusSnapshot } from "../../../shared/extensionBusFrames";
 import type { PluginBusState, PluginSessionBus } from "../../../shared/pluginApiTypes";
 
 /** The session a bus belongs to. */
@@ -60,6 +60,7 @@ export class SessionBusHost {
   private visit: SessionBusScope | undefined;
   private disposed = false;
   private readonly root = new AbortController().signal;
+  private application: AbortController | undefined;
   private readonly owners = new Map<AbortSignal, () => void>();
   private epoch: string | undefined;
   private revision = 0;
@@ -72,8 +73,19 @@ export class SessionBusHost {
   constructor(private readonly deps: SessionBusHostDependencies) {}
 
   /** Selection publishers call this synchronously, including when no plugin draws in between. */
-  changed(): void {
+  changed(archived = false): void {
     if (this.visit !== undefined && !sameScope(this.visit, this.deps.current())) this.retire();
+    if (archived) {
+      this.application?.abort();
+      this.application = undefined;
+    }
+  }
+
+  /** A package can still serve a reader of an archived session. Retire the application independently. */
+  publicChannels(target: SessionBusScope): PluginSessionBus {
+    this.changed();
+    this.application ??= new AbortController();
+    return this.handle(target, APPLICATION_BUS_READER, this.application.signal);
   }
 
   dispose(): void {
@@ -121,6 +133,9 @@ export class SessionBusHost {
       this.changed();
       return visit !== undefined && this.visit === visit && !owner.aborted;
     };
+    const requireVisit = () => {
+      if (!onScreen()) throw new SessionBusRequestError("session-changed", "Another session is on screen now.");
+    };
     const listen = (channel: string, calls: Pick<Listener, "state" | "event">): (() => void) => {
       if (!onScreen()) return () => undefined;
       const listener: Listener = { owner, pluginId, channel, ...calls };
@@ -133,14 +148,17 @@ export class SessionBusHost {
       onState: (channel, listener) => listen(channel, { state: listener }),
       on: (channel, listener) => listen(channel, { event: listener }),
       request: async (channel, input) => {
-        if (!onScreen()) throw new SessionBusRequestError("session-changed", "Another session is on screen now.");
+        requireVisit();
         const answer = await this.deps.ask(scope, channel, input, pluginId).catch((error: unknown) => {
           throw new SessionBusRequestError("unreachable", error instanceof Error ? error.message : "The session's machine did not answer.");
         });
         if ("error" in answer) throw new SessionBusRequestError(answer.error.code, answer.error.message);
         return answer.result;
       },
-      ...(resourceUrl === undefined ? {} : { resourceUrl: (channel: string, input?: unknown, options?: { readonly download?: boolean }) => resourceUrl(scope, channel, input, pluginId, options) }),
+      ...(resourceUrl === undefined ? {} : { resourceUrl: (channel: string, input?: unknown, options?: { readonly download?: boolean }) => {
+        if (pluginId === APPLICATION_BUS_READER) requireVisit();
+        return resourceUrl(scope, channel, input, pluginId, options);
+      } }),
     };
   }
 
@@ -161,6 +179,7 @@ export class SessionBusHost {
   }
 
   private retire(): void {
+    this.application = undefined;
     this.visit = undefined;
     for (const [owner, release] of this.owners) owner.removeEventListener("abort", release);
     this.owners.clear();

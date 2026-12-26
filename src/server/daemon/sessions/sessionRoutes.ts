@@ -1,3 +1,4 @@
+import { APPLICATION_BUS_READER } from "../../../shared/extensionBusFrames.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { EXTENSION_DIALOG_ID_MAX_LENGTH,
   EXTENSION_DIALOG_INPUT_MAX_LENGTH, SESSION_TREE_CUSTOM_INSTRUCTIONS_MAX_LENGTH, SESSION_UNREAD_CATALOG_ID_MAX_LENGTH, SESSION_UNREAD_CWD_MAX_LENGTH, SESSION_UNREAD_SESSION_ID_MAX_LENGTH, type ExtensionDialogAnswerRequest, type ExtensionDialogCancelRequest, type SessionBulkMutationRequest, type SessionSubsessionsSnapshot, type SessionBulkMutationRef, type SessionCleanupRequest, type SessionTreeForkRequest, type SessionTreeNavigateRequest, type SessionTreeSummaryChoice, type SessionUnreadAcknowledgeRequest } from "../../../shared/apiTypes.js";
@@ -502,7 +503,7 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
   app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; channel?: unknown; input?: unknown; pluginId?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/bus/request`, async (request, reply) => {
     try {
       const body = requireRecord(request.body);
-      return await sessions.extensionBusRequest(sessionRefFromBody(request.params.sessionId, body), requireString(body, "channel"), body["input"], requireString(body, "pluginId"));
+      return await sessions.extensionBusRequest(sessionRefFromBody(request.params.sessionId, body), requireString(body, "channel"), body["input"], busReader(body));
     } catch (error) {
       return sendError(reply, sessionErrorReply(error, 400));
     }
@@ -512,7 +513,7 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
   app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; channel?: unknown; input?: unknown; pluginId?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/bus/resolve`, async (request, reply) => {
     try {
       const body = requireRecord(request.body);
-      return await sessions.extensionBusResolveResource(sessionRefFromBody(request.params.sessionId, body), requireString(body, "channel"), body["input"], requireString(body, "pluginId"));
+      return await sessions.extensionBusResolveResource(sessionRefFromBody(request.params.sessionId, body), requireString(body, "channel"), body["input"], busReader(body));
     } catch (error) {
       return sendError(reply, sessionErrorReply(error, 400));
     }
@@ -921,6 +922,11 @@ function optionalRecord(value: unknown): Record<string, unknown> {
 function requireRecord(value: unknown): Record<string, unknown> {
   if (!isRecord(value)) throw new Error("request body must be an object");
   return value;
+}
+
+/** Null is deliberately not a plugin ID. An older daemon rejects it before dispatching an application request. */
+function busReader(record: Record<string, unknown>): string {
+  return record["pluginId"] === null ? APPLICATION_BUS_READER : requireString(record, "pluginId");
 }
 
 function requireString(record: Record<string, unknown>, field: string): string {

@@ -288,11 +288,11 @@ export class ClientRuntime {
     if (!patchChangesState(this.state, patch)) return;
     const previous = this.state;
     this.state = { ...this.state, ...patch };
+    this.sessionBus.changed(this.state.selectedSession?.archived === true);
+    this.conversations.changed(previous);
     this.ports.changed?.();
     if (!this.live()) return;
     this.workspaceVisits.changed(previous);
-    this.sessionBus.changed();
-    this.conversations.changed(previous);
     if (patch.machines !== undefined) {
       const listed = new Set(patch.machines.map(machine => machine.id));
       if (this.state.machinesLoad !== "loaded") listed.add(selectedMachineId(this.state));

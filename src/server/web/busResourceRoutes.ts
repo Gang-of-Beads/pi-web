@@ -39,7 +39,7 @@ const ERROR_STATUS: Readonly<Record<BusRequestErrorCode, number>> = {
 interface ResourceQuery {
   readonly cwd: string;
   readonly channel: string;
-  readonly pluginId: string;
+  readonly pluginId: string | null;
   readonly input: unknown;
   readonly download: boolean;
 }
@@ -59,7 +59,10 @@ function parseQuery(query: unknown): ResourceQuery {
   const fields = isRecord(query) ? query : {};
   const cwd = text(fields, "cwd");
   const channel = text(fields, "channel");
-  const pluginId = text(fields, "pluginId");
+  if (fields["public"] !== undefined && (fields["public"] !== "1" || fields["pluginId"] !== undefined)) {
+    throw new ResourceRefusal(400, "Specify a public resource or a plugin, not both");
+  }
+  const pluginId = fields["public"] === "1" ? null : text(fields, "pluginId");
   if (cwd === undefined || channel === undefined || pluginId === undefined) throw new ResourceRefusal(400, "cwd, channel and pluginId are required");
   const raw = text(fields, "input");
   if (raw !== undefined && raw.length > MAX_INPUT_CHARACTERS) throw new ResourceRefusal(413, "The resource input is longer than 8 KiB", "too-large");

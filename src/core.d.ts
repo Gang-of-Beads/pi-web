@@ -2,7 +2,7 @@
 import type { ChatLine, ChatPart } from "./transcript.js";
 import type { CommandOption, DeferredImageRef, ExtensionDialogAnswer, FoldedMarkdownSection, PendingExtensionDialog, SessionActivity, ModelChoiceScope, PiWebConfigEnvOverrides, PiWebConfigValues, PiWebSharedThemeConfig, PromptAttachment, SessionModelCatalogEntry, SessionStatus, SessionTreeNavigateResult, SessionTreeNode, SessionTreeSummaryChoice, SessionUnreadSummary, SlashCommand, WorkspaceTrustResponse } from "./shared/apiTypes.js";
 export type { ModelChoiceScope } from "./shared/apiTypes.js";
-import type { FleetMachinesSnapshot, FleetOpenResult, FleetSession, FleetSessionsSnapshot, ProjectFolderListing, ProjectFolderListingRequest, TerminalCommandRunStatus, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
+import type { FleetMachinesSnapshot, FleetOpenResult, FleetSession, FleetSessionsSnapshot, PluginSessionBus, ProjectFolderListing, ProjectFolderListingRequest, TerminalCommandRunStatus, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 export type { FleetCoverage, FleetMachine, FleetMachinesSnapshot, FleetOpenResult, FleetReachability, FleetSession, FleetSessionsSnapshot, WorkspaceProviderMetadata, WorkspaceRemovalPresentation } from "./shared/pluginApiTypes.js";
 
 /**
@@ -360,6 +360,10 @@ export type ConversationSendResult =
  */
 export type ConversationTakeBackResult = "withdrawnHere" | "sentToMachine" | "notWritten" | "left";
 
+/** A service chooses what to publish. The application sees public channels only and cannot claim a plugin identity. */
+export type SessionBus = Readonly<PluginSessionBus>;
+export type { PluginBusState as BusState } from "./shared/pluginApiTypes.js";
+
 /**
  * One visit to a conversation: from the moment the application opened it until the reader left it. Coming
  * back to the same conversation is another visit, with another object. After a visit ended its
@@ -368,6 +372,8 @@ export type ConversationTakeBackResult = "withdrawnHere" | "sentToMachine" | "no
  */
 export interface ConversationVisit {
   snapshot(): ConversationSnapshot | undefined;
+  /** Lazily follow the public bus. Absent before creation, after leaving and on archived sessions. */
+  bus(): SessionBus | undefined;
   /** Also called when the visit ends. The subscription then releases itself. */
   onDidChange(listener: () => void): () => void;
   /** Measure synchronously at merge time without changing the visit. Return an entry id to protect it, null to protect the edge or undefined to allow normal trimming. */

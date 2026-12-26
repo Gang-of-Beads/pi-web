@@ -10,6 +10,7 @@ import { restoreHeldComposerAttachments } from "../composerAttachmentHold";
 import { frozenAttachments, submissionFiles, takeDraftAttachments } from "./attachments";
 import { conversationChoices } from "./models";
 import { commandTree } from "./commandTree";
+import { publicSessionBus } from "./sessionBus";
 import { renamedSessionId } from "../composerScope";
 import { withDictatedText } from "../composerWrites";
 import { noticePatch } from "../errorNotice";
@@ -87,7 +88,7 @@ export class ClientConversations {
   private writingDraft = false;
   private stopWatching: (() => void) | undefined;
 
-  constructor(private readonly client: Pick<ClientRuntime, "state" | "setState" | "conversations" | "sessions">) {
+  constructor(private readonly client: Pick<ClientRuntime, "state" | "setState" | "conversations" | "sessions" | "sessionBus">) {
     this.stopWatching = watchDrafts((key) => { this.draftStored(key); });
   }
 
@@ -277,6 +278,7 @@ export class ClientConversations {
     const queued = (view: ConversationSnapshot | undefined, id: string) => view?.status?.queuedMessages.find(row => row.clientMessageId === id);
     const visit: ConversationVisit = Object.freeze({
       snapshot,
+      bus: () => publicSessionBus(this.client.sessionBus, snapshot()),
       onDidChange: (listener: () => void) => {
         if (this.client.conversations.current() !== handle) return () => undefined;
         const release = this.client.conversations.subscribe(() => {

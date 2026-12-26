@@ -81,6 +81,28 @@ Use `visit.takeBack(clientMessageId, snapshot)` with the snapshot that drew a qu
 
 `clearQueue()` asks to return queued messages without stopping the active turn. For an extension that draws its own screen, forward its inputs through `sendDialogKey`, `selectDialogLine` and `resizeDialogScreen` on the same visit. `answerDialog` also accepts a card submission. A normal command choice still uses `answerCommand`.
 
+## Connect a service to a conversation
+
+An application can consume a Pi extension without loading its browser plugin. The extension declares [public channels](plugin-api.md#reading-the-sessions-extensions) in its package. The application decides which services to start, how they run their plugins and what to show. Core does not import plugins or choose a theme for the page.
+
+Call `visit.bus()` when the conversation has a real session ID. It returns `undefined` before creation, on an archived session or after leaving. Asking for the bus starts a shared read of the session's published state. Subscribe first, then read the current value:
+
+```ts
+import type { BusState, ConversationVisit } from "@gang-of-beads/pi-web/core";
+
+function watchRuns(visit: ConversationVisit, show: (state: BusState) => void) {
+  const bus = visit.bus();
+  if (!bus) return;
+  const stop = bus.onState("deploy:runs", show);
+  show(bus.state("deploy:runs"));
+  return stop;
+}
+```
+
+`known: false` means no value is available, not an empty list. Validate the JSON value against your service's contract. `on(channel, listener)` delivers events and a dropped count. Subscribing does not fetch past events, but connection recovery can replay a missed frame. `await bus.request(channel, input)` asks once and rejects with a coded error if the service refuses or cannot answer. A timeout does not prove a write did not run. `bus.resourceUrl?.(channel, input)` returns a browser-ready URL for a resource, not its file path.
+
+Release subscriptions when the view closes. Leaving retires the handle, even when you return to the same session. An accepted request or an existing resource URL still names the original session. Check that the visit is current before displaying an answer. Public requests and resource links require an updated web process and session daemon on the target machine. Restart the session daemon manually after upgrading. Older versions may reject these calls; do not retry as a plugin. Package-only channels stay with their plugin. This is a convention for trusted code on one installation, not an isolation boundary.
+
 ## Settings
 
 Read `await client.settings.read("gateway")` for this server, or `await client.settings.read({ machineId })` for settings kept by a machine. The two scopes differ even on the local machine. An answer with `kind: "done"` carries a frozen snapshot in `value`. `config` is what was saved; `effectiveConfig` includes overrides. The snapshot's `save(patch)` updates the named top-level keys, not individual nested members. Keep the parts you are not changing within a key. A plugin patch keeps unrelated plugins and the fields it does not name on the edited plugin. Use the returned snapshot for the next edit. Local machine and gateway saves share a file, so wait for one save to finish before starting the other. A preflight read detects an already changed configuration; it is not a lock against concurrent edits on another device.
