@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { PiWebPluginCatalog } from "../piWebPluginCatalog";
@@ -50,10 +50,11 @@ async function packagedPluginRoot(): Promise<string> {
   const tarball = execFileSync(npm.command, ["pack", "--silent"], { cwd: packageDir, encoding: "utf8", shell: npm.shell }).trim();
 
   const agentDir = join(staging, "agent");
-  mkdirSync(join(agentDir, "npm"), { recursive: true });
+  const npmDir = join(agentDir, "npm");
+  mkdirSync(npmDir, { recursive: true });
   writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:@gang-of-beads/pi-web-updates"] }), "utf8");
-  execFileSync(npm.command, ["init", "-y", "--silent"], { cwd: join(agentDir, "npm"), stdio: "ignore", shell: npm.shell });
-  execFileSync(npm.command, ["install", "--silent", "--no-audit", "--no-fund", join(packageDir, tarball)], { cwd: join(agentDir, "npm"), stdio: "ignore", shell: npm.shell });
+  execFileSync(npm.command, ["init", "-y", "--silent"], { cwd: npmDir, stdio: "ignore", shell: npm.shell });
+  execFileSync(npm.command, ["install", "--silent", "--no-audit", "--no-fund", relative(npmDir, join(packageDir, tarball))], { cwd: npmDir, stdio: "ignore", shell: npm.shell });
   return agentDir;
 }
 
