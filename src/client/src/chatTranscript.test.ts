@@ -84,10 +84,9 @@ describe("applyTranscriptEvent", () => {
   });
 
   it("replaces the streamed assistant message with the finalized history shape", () => {
-    const streamed: ChatLine[] = [
-      textMessage("user", "question"),
-      { role: "assistant", parts: [{ type: "thinking", text: "partial" }, { type: "text", text: "partial answer" }] },
-    ];
+    const streamed = seedStreamingPartial([textMessage("user", "question")], {
+      role: "assistant", content: [{ type: "thinking", thinking: "partial" }, { type: "text", text: "partial answer" }],
+    });
 
     expect(applyTranscriptEvent(streamed, { type: "message.end", message: finalAssistant })).toEqual([
       textMessage("user", "question"),
@@ -158,10 +157,7 @@ describe("applyTranscriptEvent", () => {
   });
 
   it("replaces streamed assistant text and keeps the finalized error line", () => {
-    const streamed: ChatLine[] = [
-      textMessage("user", "question"),
-      textMessage("assistant", "partial"),
-    ];
+    const streamed = seedStreamingPartial([textMessage("user", "question")], { role: "assistant", content: "partial" });
 
     expect(applyTranscriptEvent(streamed, {
       type: "message.end",
@@ -181,7 +177,7 @@ describe("applyTranscriptEvent", () => {
 
   it("replaces streamed thinking and skill reads when the finalized assistant message includes thinking", () => {
     const streamed: ChatLine[] = [
-      { role: "assistant", parts: [{ type: "thinking", text: "load skill" }] },
+      ...seedStreamingPartial([], { role: "assistant", content: [{ type: "thinking", thinking: "load skill" }] }),
       { role: "skill", parts: [{ type: "skillRead", name: "playwright", path: "/skills/playwright/SKILL.md" }] },
       { role: "tool", parts: [{ type: "toolResult", toolName: "read", text: "skill content", isError: false }] },
     ];
