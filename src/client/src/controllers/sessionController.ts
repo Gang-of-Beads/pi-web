@@ -112,6 +112,7 @@ export interface SessionEventSocket {
   /** Optional: implementations that own a real connection verify it here. */
   checkLiveness?(): void;
   reconnectNow?(): void;
+  heardAt?(machineId: string): number;
   /** Optional: the position the page reached without the socket, which its heartbeat compares against. */
   noteApplied?(seq: number): void;
   connect(session: SessionRef, machineId: string, handlers: SessionSocketHandlers): void;
@@ -2600,6 +2601,10 @@ export class SessionController {
       if (!this.statusReadIsStale(status, frames)) this.applyStatusRead(status, "response");
       if (choice === "model" && this.isCurrentRefreshTarget(target)) await this.refreshAvailableThinkingLevels();
     });
+  }
+
+  heardAt(machineId: string): number {
+    return this.socket.heardAt?.(machineId) ?? 0;
   }
 
   /** Ask the session socket to verify it is still alive; see SessionSocket. */

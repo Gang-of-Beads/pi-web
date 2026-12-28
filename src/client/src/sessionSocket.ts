@@ -4,6 +4,7 @@ import { HOP_STATUSES } from "./sync/readPhase";
 import { setAccessGateOn } from "./accessGate";
 import { PI_WEB_CAPABILITIES, supportsPiWebCapability } from "../../shared/capabilities";
 import { ackWatch } from "./api/ackWatch";
+import { reportMachineReachable } from "./api/transportHealth";
 import { parseRealtimeStreamEvent, parseSessionDialogClosedEvent, parseSessionDialogOpenedEvent, parseSessionNotificationInboxEvent, parseSessionStartupProgressEvent, parseSessionStreamEvent, parseSessionUnreadEvent } from "./api/parsers";
 import type { RealtimeEvent, SessionRef, SessionUiEvent } from "../../shared/apiTypes";
 import { socketLivenessVerdict, type SocketLivenessVerdict, type SocketReadyState } from "./socketLiveness";
@@ -97,8 +98,36 @@ abstract class ReconnectingSocket {
   protected quietMs: number | undefined;
   protected lastCheckAt = 0;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private machineHeardAt = 0;
 
   constructor(protected readonly quietWindowSeconds: () => number) {}
+
+  /** The upgrade reaches the proxy. Only a frame confirms the machine behind it. */
+  heardAt(machineId: string): number {
+    return this.shouldReconnect && this.machineId === machineId ? this.machineHeardAt : 0;
+  }
+
+  /** Binary frames from the web bridge must decode in wire order, even between a burst of tools and its heartbeat. */
+  protected listen(socket: WebSocket, receive: (raw: unknown) => void): void {
+    socket.binaryType = "arraybuffer";
+    socket.onmessage = ({ data }) => {
+      const receivedAt = Date.now();
+      queueMicrotask(() => {
+        if (this.socket !== socket) return;
+        const raw = parseSocketEvent(data);
+        if (eventType(raw) === "") return;
+        this.lastFrameAt = receivedAt;
+        ackWatch.heard();
+        if (this.socket === socket) receive(raw);
+      });
+    };
+  }
+
+  protected machineAnswered(socket: WebSocket): void {
+    if (this.socket !== socket) return;
+    this.machineHeardAt = this.lastFrameAt;
+    reportMachineReachable(this.machineId);
+  }
 
   /**
    * Ask for what was missed after the quiet window T of silence, and drop a connection that has
@@ -171,6 +200,7 @@ abstract class ReconnectingSocket {
     closeSocketQuietly(this.socket);
     this.socket = undefined;
     this.machineId = "local";
+    this.machineHeardAt = 0;
     this.quietMs = undefined;
   }
 
@@ -281,7 +311,7 @@ export class SessionSocket extends ReconnectingSocket {
       else this.onInitialOpen?.();
     };
     const statusFrames = new StatusFrameDecoder();
-    socket.onmessage = (message) => void this.handleMessage(message.data, socket, session, statusFrames);
+    this.listen(socket, raw => { this.handleMessage(raw, socket, session, statusFrames); });
     socket.onerror = () => { socket.onerror = null; socket.close(); };
     socket.onclose = () => {
       if (this.socket !== socket) return;
@@ -292,19 +322,10 @@ export class SessionSocket extends ReconnectingSocket {
     };
   }
 
-  private async handleMessage(data: MessageEvent["data"], socket: WebSocket, session: SessionRef, statusFrames: StatusFrameDecoder): Promise<void> {
-    // Any frame is proof of life, including the keepalive, which parses to
-    // nothing and is dropped below. It is also the first proof the session's
-    // machine answered: the web proxy accepts the upgrade before it reaches
-    // the daemon, so the backoff resets here and not at the open, or a daemon
-    // that is down is retried every half second for as long as it stays down.
-    if (this.socket === socket) {
-      this.lastFrameAt = Date.now();
-      this.reconnectDelay = 500;
-      ackWatch.heard();
-    }
-    const raw = await parseSocketEvent(data);
+  private handleMessage(raw: unknown, socket: WebSocket, session: SessionRef, statusFrames: StatusFrameDecoder): void {
+    this.reconnectDelay = 500;
     this.seqMonitor.observe(raw);
+    if (this.socket !== socket) return;
     const head = heartbeatHeadSeq(raw);
     if (head !== undefined) this.seqMonitor.observeHead(head);
     const decoded = statusFrames.decode(raw);
@@ -319,10 +340,12 @@ export class SessionSocket extends ReconnectingSocket {
       // surface resyncs instead of silently missing one transition.
       const malformedType = revisionedFrameType(decoded.raw);
       if (malformedType !== undefined) this.onMalformed?.(malformedType);
+      if (eventType(raw) === "keepalive") this.machineAnswered(socket);
       return;
     }
     if (event.type === "notifications.inbox" && (session.id !== event.summary.sessionId || session.cwd !== event.summary.cwd)) return;
     this.onEvent?.(event);
+    this.machineAnswered(socket);
   }
 }
 
@@ -340,8 +363,6 @@ export class RealtimeSocket extends ReconnectingSocket {
   private openedSocket: WebSocket | undefined;
   private waitingSince = 0;
   private reachedServer = false;
-  /** When a frame last came through from the machine; the open alone is the web process answering. */
-  private machineHeardAt = 0;
   private phaseListener: (() => void) | undefined;
   /** The quiet window this connection named; the base's is the one its daemon confirmed in the join frame. */
   private requestedQuietMs: number | undefined;
@@ -371,11 +392,6 @@ export class RealtimeSocket extends ReconnectingSocket {
     const phase = this.phaseFor(machineId);
     if (phase.kind !== "connecting") return undefined;
     return { since: phase.since, miss: this.reachedServer ? { kind: "machine-unanswering", machineId } : { kind: "link-down" } };
-  }
-
-  /** When `machineId` last spoke on this socket, or 0 when this socket does not serve it. */
-  heardAt(machineId: string): number {
-    return this.shouldReconnect && this.machineId === machineId ? this.machineHeardAt : 0;
   }
 
   /** Told whenever phaseFor or unanswered may answer differently. */
@@ -411,7 +427,6 @@ export class RealtimeSocket extends ReconnectingSocket {
     this.shouldReconnect = true;
     this.waitingSince = Date.now();
     this.reachedServer = false;
-    this.machineHeardAt = 0;
     this.open();
   }
 
@@ -440,7 +455,7 @@ export class RealtimeSocket extends ReconnectingSocket {
       ackWatch.heard();
     };
     const statusFrames = new StatusFrameDecoder();
-    socket.onmessage = (message) => void this.handleMessage(message.data, socket, statusFrames);
+    this.listen(socket, raw => { this.handleMessage(raw, socket, statusFrames); });
     socket.onerror = () => { socket.onerror = null; socket.close(); };
     socket.onclose = () => {
       if (this.socket !== socket) return;
@@ -453,22 +468,15 @@ export class RealtimeSocket extends ReconnectingSocket {
     };
   }
 
-  private async handleMessage(data: MessageEvent["data"], socket: WebSocket, statusFrames: StatusFrameDecoder): Promise<void> {
-    if (this.socket === socket) {
-      this.lastFrameAt = Date.now();
-      this.machineHeardAt = this.lastFrameAt;
-      ackWatch.heard();
-    }
-    const raw = await parseSocketEvent(data);
-    // Observed on the raw frame, before validation: a notifications.summary is
-    // dropped from the typed event stream, but its stamp still costs a number
-    // in the global sequence and must advance the client's last-seen with it.
-    if (this.socket !== socket) return;
+  private handleMessage(raw: unknown, socket: WebSocket, statusFrames: StatusFrameDecoder): void {
     if (this.openedSocket !== socket) this.prove(socket);
+    if (this.socket !== socket) return;
     this.seqMonitor.observe(raw);
+    if (this.socket !== socket) return;
     if (this.requestedQuietMs !== undefined && confirmedQuietMs(raw) === this.requestedQuietMs) this.quietMs = this.requestedQuietMs;
     const head = heartbeatHeadSeq(raw);
     if (head !== undefined) this.seqMonitor.observeHead(head);
+    if (this.socket !== socket) return;
     const decoded = statusFrames.decode(raw);
     if (decoded.kind === "out-of-step") {
       socket.close();
@@ -476,6 +484,7 @@ export class RealtimeSocket extends ReconnectingSocket {
     }
     const event = parseRealtimeSocketEvent(decoded.raw);
     if (event !== undefined) this.onEvent?.(event);
+    if (event !== undefined || eventType(raw) === "keepalive") this.machineAnswered(socket);
   }
 
   /**
@@ -491,7 +500,7 @@ export class RealtimeSocket extends ReconnectingSocket {
     this.reconnectDelay = 500;
     this.seqMonitor.reset();
     this.onOpen?.();
-    this.phaseListener?.();
+    if (this.socket === socket) this.phaseListener?.();
   }
 }
 
@@ -650,10 +659,9 @@ function eventType(event: unknown): string {
   return typeof type === "string" ? type : "";
 }
 
-async function parseSocketEvent(data: MessageEvent["data"]): Promise<unknown> {
+function parseSocketEvent(data: unknown): unknown {
   try {
     if (typeof data === "string") return JSON.parse(data);
-    if (data instanceof Blob) return JSON.parse(await data.text());
     if (data instanceof ArrayBuffer) return JSON.parse(new TextDecoder().decode(data));
     return undefined;
   } catch {

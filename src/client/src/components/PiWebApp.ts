@@ -155,7 +155,7 @@ import { ackWatch } from "../api/ackWatch";
 import { appRowText, infoRowView, noticeExpiryMs, noticeRowView, unansweredRowView, type RowView } from "./errorBanner";
 import type { RowNames } from "../sync/rowWords";
 import type { TransportClaim } from "../api/transportClaim";
-import { graceLeftMs, rowDecision, stillUnheard, type HeardClocks, type ShownUnanswered } from "../sync/connectionSummary";
+import { graceLeftMs, reconnectSilence, rowDecision, stillUnheard, type HeardClocks, type ShownUnanswered } from "../sync/connectionSummary";
 import { messageStatusUnanswered } from "../sendVerification";
 import { earliestUnanswered, type Unanswered } from "../sync/scopedResource";
 import type { ReadMiss } from "../sync/readPhase";
@@ -611,7 +611,7 @@ export class PiWebApp extends LitElement {
   private workspaceDeletionPollTimer: number | undefined;
   private versionRecheckTimer: number | undefined;
   /** The unanswered row on screen and the machine whose row it is: its hold never carries over to another machine's row (r66). */
-  private unansweredShown: { readonly machineId: string; readonly row: ShownUnanswered } | undefined;
+  private unansweredShown: { readonly machineId: string; readonly row: ShownUnanswered; readonly read: Unanswered | undefined } | undefined;
   /** When the page last came into view, undefined while hidden: the row's grace counts only time in view (`graceLeftMs`). */
   private lookingSince: number | undefined;
   private workspaceChangedWhileHidden: WorkspaceScope | undefined;
@@ -1542,7 +1542,11 @@ export class PiWebApp extends LitElement {
     // Recovery is noticed by whichever channel succeeds next, which is often
     // not the one that failed; the realtime socket alone was leaving a banner
     // on screen until the page was reloaded by hand.
-    observeTransportRecovery((machineId) => { this.clearTransientError(machineId); });
+    observeTransportRecovery((machineId) => {
+      this.clearTransientError(machineId);
+      const read = this.unansweredShown?.read;
+      if (read !== undefined && stillUnheard(read, this.heardClocks()) === undefined) this.requestUpdate();
+    });
     this.lookingSince = document.visibilityState === "visible" ? 0 : undefined;
     ackWatch.watch(() => { this.requestUpdate(); });
     this.realtime.watchPhase(() => {
@@ -6056,13 +6060,19 @@ export class PiWebApp extends LitElement {
     return { machineId: selectedMachineId(this.state), sessionId: this.state.selectedSession?.id };
   }
 
+  private heardClocks(): HeardClocks {
+    return { link: ackWatch.heardAt(), machine: id => Math.max(this.realtime.heardAt(id), this.sessions.heardAt(id)) };
+  }
+
   private renderUnansweredRow(noticeShown: boolean): RowView | null {
     const machineId = selectedMachineId(this.state);
     const messageStatus = messageStatusUnanswered(this.state.messageStatusUnanswered, { machineId, sessionId: this.state.selectedSession?.id });
-    const heard: HeardClocks = { link: ackWatch.heardAt(), machine: (machineId) => this.realtime.heardAt(machineId) };
-    const sources = [this.projects.unanswered(), this.machines.unanswered(), targetUnanswered(this.namedTargetInScope()), messageStatus, this.realtime.unanswered(machineId), ackWatch.waiting()];
+    const heard = this.heardClocks();
+    const sources = [this.projects.unanswered(), this.machines.unanswered(), targetUnanswered(this.namedTargetInScope()), messageStatus, ackWatch.waiting()];
     const outbox: Unanswered[] = this.state.outboxUnanswered.map((entry) => ({ since: entry.since, miss: outboxMiss(entry, heard) }));
-    const unanswered = [...sources.map((source) => stillUnheard(source, heard)), ...outbox].reduce(earliestUnanswered, undefined);
+    const reconnect = reconnectSilence(this.realtime.unanswered(machineId), heard);
+    const read = sources.map((source) => stillUnheard(source, heard)).reduce(earliestUnanswered, reconnect);
+    const unanswered = outbox.reduce<Unanswered | undefined>(earliestUnanswered, read);
     const now = Date.now();
     const shown = this.unansweredShown?.machineId === machineId ? this.unansweredShown.row : undefined;
     const decision = rowDecision({ notice: noticeShown, unanswered, shown, lookingSince: this.lookingSince, now });
@@ -6073,7 +6083,7 @@ export class PiWebApp extends LitElement {
       return null;
     }
     const { miss } = decision.claim;
-    this.unansweredShown = { machineId, row: { at: shown?.at ?? Date.now(), miss } };
+    this.unansweredShown = { machineId, row: { at: shown?.at ?? Date.now(), miss }, read: unanswered === read ? read : undefined };
     const named = this.unansweredMachineNames(miss, now);
     return unansweredRowView(miss, (machineId) => (miss.kind === "machine-unanswering" && machineId === miss.machineId ? named : this.machineName(machineId)));
   }
