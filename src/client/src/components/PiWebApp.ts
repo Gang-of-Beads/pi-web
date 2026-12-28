@@ -1,3 +1,5 @@
+import type { ConversationSnapshot, ConversationVisit } from "../../../core.js";
+import { ClientConversations } from "../core/conversations";
 import { css, LitElement, html, nothing, type TemplateResult, unsafeCSS } from "lit";
 import { PHONE_LAYOUT_MEDIA_QUERY } from "../breakpoints";
 import { isArchivableSessionInfo, isPendingStartSessionInfo, isTransientNewSessionInfo, writtenSessionIds } from "../sessionPersistence";
@@ -6,15 +8,13 @@ import { loadSurface, warmLazySurfaces, type LazySurface } from "./lazySurfaces.
 import { sessionStateBadgeStyles } from "./sessionStateBadgeStyles.js";
 import type { ChatLine } from "./shared";
 import { clearErrorPatch, errorNoticePatch, NOTICE_ON_ROW, noticePatch, noticeScope, type NoticeFields, type NoticeScreen } from "../errorNotice";
-import { HttpError, request } from "../api/http";
+import { HttpError } from "../api/http";
 import { RequestTimeoutError } from "../api/requestDeadline";
 import { sessionPinsApi, type MachinePins } from "../api/clients";
-import { workspaceTerminalSessions } from "../plugins/workspaceTerminalSessions";
-import { machineTerminalSessions, runInNewMachineTerminal, RunInNewTerminalFailure, startCommandTypist, type NewTerminalCommand, type RunInNewTerminalReport } from "../plugins/machineTerminalSessions";
+import { type RunInNewTerminalReport } from "../runtime/machineTerminalSessions";
 import { showCommandNotRun } from "../commandNotRunDialog";
 import { scopePages } from "../scopePages";
 import { chosenListTiles } from "../listTiles";
-import { createPluginHostUi, type PluginDialogHost } from "../plugins/pluginHostUi";
 import { describeError, noticeAboutMachine, noticeForReader, noticeForSession, RetiredBy } from "../notice";
 import { clearPlaceholderFrame, isNavigateFrame, layerFrameState, notePlaceholderFrame, placeholderFrameOutstanding } from "../historyWrites";
 import { BANNER_MIN_VISIBLE_MS, bannerHoldDecision, TRANSIENT_GRACE_MS } from "./bannerHold";
@@ -23,83 +23,64 @@ import { autoFocusesComposer } from "../appShell/appShellController";
 import { dismissKeyboardIfRaised, letGoOfTouchSelection, touchPrimaryPointer } from "../keyboardDismissal";
 import { conversationPresence, leavesConversation, type ConversationPresence } from "../conversationPresence";
 import { customElement, query, state } from "lit/decorators.js";
-import { SessionBusHost } from "../plugins/sessionBusHost";
-import { api, configApi, effectiveWorkspaceUploadFolder, fleetApi, piPackagesApi, piWebApi, projectsApi, sessionsApi, terminalsApi, trustApi, workspacesApi, workspaceEffectiveUploadFolder, type CommandOption, type ExtensionDialogAnswer, type Machine, type MachineHealth, type PiPackageScope, type PiWebConfigValues, type PiWebShortcutConfig, type Project, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupRequest, type SessionInfo, type SessionModel,
+import { chatIdentity, ClientRuntime, selectedChatIdentity, shouldRefreshMachineActivity, type ClientPorts } from "../runtime/clientRuntime";
+import { api, configApi, effectiveWorkspaceUploadFolder, fleetApi, piPackagesApi, piWebApi, projectsApi, sessionsApi, trustApi, workspacesApi, type Machine, type PiPackageScope, type PiWebConfigValues, type PiWebShortcutConfig, type Project, type SessionCleanupExecuteResponse, type SessionCleanupPreviewResponse, type SessionCleanupRequest, type SessionInfo,
   type PromptAttachment, type QueuedSessionMessage, type SessionTreeForkResult, type SessionTreeNavigateResult, type SessionTreeSummaryChoice, type TerminalCommandRun, type TerminalUiEvent, type Workspace } from "../api";
-import type { ExtensionUiStanding, MachineConnection, MachineRuntime, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PiWebStatusResponse, PluginSurfacePresence } from "../../../shared/apiTypes";
-import type { PiWebUpdateState, PluginPanelComposer, PluginPanelSession } from "../../../shared/pluginApiTypes";
-import { createPanelComposer } from "../panelComposer";
+import type { MachineConnection, PiWebFleetReport, PiWebFleetRunResponse, PiWebListTilesConfig, PiWebStatusResponse } from "../../../shared/apiTypes";
+import type { PiWebUpdateState } from "../../../shared/pluginApiTypes";
 import type { AppAction } from "../actions";
-import { composerCwd, initialAppState, type AppState, type ProjectsLoadState } from "../appState";
-import { isSessionNotFoundError } from "../sessionNotFound";
+import { composerCwd, type AppState, type ProjectsLoadState } from "../appState";
 import { renderArchivedStrip } from "./archivedStrip";
 import { sessionWorkSettled } from "../sessionWorkSettled";
 import type { SessionStateBadgeKind } from "./activityBadge";
-import { isSessionActive } from "../../../shared/activity";
-import { canonicalJson } from "../../../shared/unknownValues";
 import { pageCommandOf, type PageCommandName } from "../../../shared/builtinSlashCommands";
 import { lastReplyText } from "../chatMessages";
 import { PI_WEB_CAPABILITIES, supportsPiWebCapability } from "../../../shared/capabilities";
 import type { ProjectRenameResult } from "../../../shared/projectRenameProtocol";
-import { machineScopedPluginId } from "../../../shared/machinePluginIds";
-import { AuthController } from "../controllers/authController";
-import { MachineController, remoteReportedDownNotice } from "../controllers/machineController";
-import { SessionBoardController, locateSessionOnMachine } from "../controllers/sessionBoardController";
-import { browserBoardMemory } from "../sync/boardMemory";
-import { boardEventOf, boardSessionsOf, dedupeById, type BoardAnswer } from "../sync/sessionBoard";
+import { remoteReportedDownNotice } from "../controllers/machineController";
+import { dedupeById, type BoardAnswer } from "../sync/sessionBoard";
 import { dataTransferHasFiles, FileDragDepth, fileDropFrameStyle, filesFromDataTransfer } from "../fileDrop";
-import { MachineStatusController } from "../controllers/machineStatusController";
-import { ProjectController } from "../controllers/projectController";
-import { PI_WEB_STATUS_FRESH_MS, PiWebStatusController } from "../controllers/piWebStatusController";
-import { SessionController } from "../controllers/sessionController";
+import { PiWebStatusWatch } from "../runtime/piWebStatusWatch";
+import { FOLDER_GONE_CANNOT_OPEN } from "../controllers/sessionController";
 import { TrailingRefreshCoordinator } from "../controllers/trailingRefreshCoordinator";
 import { anchoredRead, graceRemaining, type AnchoredRead } from "../socketAnchoredRead";
-import { WorkspaceController } from "../controllers/workspaceController";
 import { emptyMachineNavigationSnapshot, machineNavigationSnapshotFromState, routeFromMachineNavigationSnapshot, SessionStorageMachineNavigationMemory, type MachineNavigationSnapshot, type WorkspaceRouteSurface } from "../controllers/machineNavigationMemory";
-import { SessionStorageSessionSelectionMemory } from "../controllers/sessionSelection";
 import { SessionStorageTerminalSelectionMemory } from "../controllers/terminalSelection";
-import { SessionStorageWorkspaceSelectionMemory } from "../controllers/workspaceSelection";
 import { KeyboardShortcutDispatcher } from "../keyboardShortcuts";
 import { selectedMachineId } from "../controllers/types";
 import { placeSessionId, targetInScope, targetUnanswered, type ScopedSessionTarget } from "../sessionTarget";
 import { sessionTargetView, type SessionTargetNames } from "../sessionTargetView";
-import { recoverPromptFromLine, sentPromptOf, type SentPrompt } from "../resendMessage";
+import type { SentPrompt } from "../resendMessage";
 import { sentImageAttachments } from "../sentImages";
-import { busResourceUrl, deferredImagePath } from "../api/urls";
 import { keyboardInset, visualViewportOffsetLeft, visualViewportOffsetTop } from "../appShell/keyboardInset";
 import { fixedContainingBox } from "../fixedContainingBox";
 import { setAccessGateOn } from "../accessGate";
 import { LOCAL_MACHINE_ID, machineSessionKey, machineWorkspaceKey } from "../machineKeys";
 import { askConfirmation, confirmationText, type ConfirmRequest } from "../confirmDialog";
 import { modifiedMs, sessionRowKind, sessionSections, withProjectGone, type SessionSectionDefinition } from "../sessionOrder";
-import { commandsForSession } from "../commandLedger";
 import { routedWorkspaceTool } from "../routedWorkspaceTool";
 import { shownWorkspacePanel, workspacePanelHoldsCanvas, workspacePanelMayHoldCanvas } from "../workspacePanelCanvas";
 import { sessionCleanupPreviewForSelectedProjects, sessionCleanupRequestKey, sessionCleanupSummary } from "../sessionCleanupUi";
-import { SessionUnreadController } from "../sessionUnread";
 import { heldOpenSessionIn, nextOpenRowHold, type OpenRow } from "../openRowHold";
 import { projectFolderFlag } from "../projectFolder";
 import { projectTrustActions } from "../projectTrustActions";
 import { workspaceViewTransition } from "../workspaceViewTransition";
-import { RealtimeSocket, type BrowserRealtimeEvent } from "../sessionSocket";
 import { refreshOnReturn, workspaceChangeVerdict, type WorkspaceScope } from "../workspaceChange";
-import type { PluginMachine, PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, GlobalPanelContext, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceFiles, WorkspaceHost, WorkspaceLabelContext, WorkspaceLabelItem, WorkspacePanelContext, WorkspacePluginBinding, PluginDialog, PluginDialogHandle, NavSectionContext, PluginSettings } from "../plugins/types";
-import { CORE_MATERIAL_LIGHT_THEME_ID, isNativeThemeId, applyNativeMaterialLightTheme, CORE_MATERIAL_DARK_THEME_ID, DEFAULT_THEME_PREFERENCE, NATIVE_THEME_CHOICES, applyNativeMaterialDarkTheme, applyPiWebTheme, findThemePairForTheme, readStoredThemePreference, resolveThemePreference, resolvedThemePreferenceId, selectableThemeContributions, serializedThemePreference, writeStoredThemePreference, type ThemePreference, type ThemePreferenceResolution } from "../theme";
+import type { PluginContributionKind, PluginProjectCreateInput, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, QualifiedWorkspacePanelContribution, QualifiedGlobalPanelContribution, PluginRuntimeContext, TerminalCommandRunsInternalRuntime, WorkspaceHost, WorkspaceLabelItem, PluginDialog, PluginDialogHandle, NavSectionContext } from "../plugins/types";
+import { NATIVE_THEME_CHOICES, selectableThemeContributions, type ThemePreferenceResolution } from "../theme";
 import { corePlugin } from "../plugins/core";
-import { loadExternalPlugins, type ExternalPluginLoadResult } from "../plugins/external";
-import { createPluginLoadRetry } from "../plugins/pluginLoadRetry";
-import { sessionSelectionFacts } from "../plugins/sessionSelectionFacts";
-import { projectFolderAccess } from "../plugins/projectFolderAccess";
-import { PluginRegistry, installPluginRuntimeScope, installWorkspaceLabelScope, installWorkspacePanelScope, type PluginFleetSource, type ShownPage } from "../plugins/registry";
-import { sessionLocationVerdict } from "../sessionLocationVerdict";
-import { PluginFleetHost } from "../plugins/pluginFleetHost";
+import { pageHost, type PageHostPorts } from "../plugins/pageHost";
+import { ActionContexts, type ActionPorts } from "../plugins/actionContexts";
+import { GlobalPageContexts, type GlobalPagePorts } from "../plugins/globalPageContexts";
+import { GLOBAL_TERMINAL_SLOT, WORKSPACE_FILES_SLOT, WORKSPACE_TERMINAL_SLOT } from "../plugins/pageSlots";
+import { PluginHost, pluginClientPorts, type PluginHostPorts } from "../plugins/pluginHost";
+import { PluginSessions } from "../plugins/pluginSessions";
+import { WorkspacePageContexts, type WorkspacePagePorts } from "../plugins/workspacePageContexts";
+import { machineCommandRuns } from "../runtime/machineCommandRuns";
+import { type ShownPage } from "../plugins/registry";
 import { ListEntryPort } from "../plugins/listEntries";
-import { runAskedBy, runStartTranscript } from "../plugins/runAskedBy";
-import { storedDeviceId } from "../operationLog";
 import type { FleetOpenResult } from "../../../shared/pluginApiTypes";
-import { fleetOpenVerdict } from "../plugins/fleetOpenVerdict";
-import { createPluginWorkspaceBackend } from "../plugins/workspaceBackend";
-import { createWorkspaceFiles as createPluginWorkspaceFiles } from "../plugins/workspaceFiles";
+import { machineTarget, workspaceTargetKey } from "../runtime/workspaceVisits";
 import { queryNamespace, readNamespacedString, setNamespacedQueryKey } from "../namespacedQueryArgs";
 import { AppShellController } from "../appShell/appShellController";
 import { appRowPlace, type AppRowPlace } from "../appShell/appRowPlace";
@@ -115,7 +96,7 @@ import type { GoToDestination } from "./appShell/AppGoToSheet";
 import { PanelCollapseController, mainViewClass, workspacePanelTakesSpace } from "../appShell/panelCollapseController";
 import { cornerKeyBars, goToAction, KEYS_AT_CORNER, leadingKeyOf, navigateGridKey, type CornerKeyBars, type GoToAction, type NavigateGridKey } from "../appShell/cornerKeys";
 import { PanelResizeController, type PanelResizeConstraints, type ResizablePanelSide } from "../appShell/panelResizeController";
-import { readRoute, resolveAppRoute, resolveWorkspacePanelRouteValue, writeRoute, type AppRoute, type ParsedAppRoute } from "../route";
+import { pageAddress, pendingPageId, readRoute, resolveAppRoute, resolveWorkspacePanelRouteValue, writeRoute, type AppRoute, type ParsedAppRoute } from "../route";
 import { readSettingsOpen, readSettingsSection, writeSettingsOpen, writeSettingsSection, type SettingsReveal, type SettingsSection } from "../settingsRoute";
 import { clearMachineAccessRoute, readMachineAccessRequestId } from "../machineAccessRoute";
 import { machineAccessApi } from "../api/machineAccess";
@@ -126,22 +107,20 @@ import type { SettingsDialog } from "./SettingsDialog";
 import "./MachineAccessApproval";
 import { applyActiveShortcutPreferences } from "../shortcutPreferences";
 import { extensionShortcutActions } from "../extensionShortcutActions";
-import { createTerminalCommandRunsRuntime } from "../runtime/terminalRuntime";
 import { canDeleteWorkspace, isWorkspaceDeletionPending, isWorkspaceDeletionRunPending, latestWorkspaceDeletionRuns, pendingWorkspaceDeletionIds, targetWorkspaceIdForRun, workspaceDeletionRunFilter, workspaceRemovalConfirmation } from "../workspaceDeletion";
 import "./SessionCleanupDialog";
-import "./ChatView";
+import { transcriptView } from "../ui/transcriptView";
 import type { ChatView } from "./ChatView";
-import "./PromptEditor";
-import type { PromptEditor, TakeBackPath } from "./PromptEditor";
+import { composerView } from "../ui/composerView";
+import type { PromptEditor } from "./PromptEditor";
 import "./StatusBar";
-import "./CommandPicker";
-import { modelCommandChoice, modelRowDetail, type ModelPickerMode } from "./ModelPicker";
+import { modelCommandChoice, modelOptions, type ModelPickerMode } from "../ui/pickers";
 import "./ActionPalette";
 import "./AuthDialog";
 import { deepActiveElement, hasRenderedModal, isForegroundModalContent, onModalPresenceChange } from "./modalLayerRegistry";
 import { InstallAppOfferGate } from "../installAppOfferGate";
 import "./WorkspacePanel";
-import type { WorkspacePanelEmptyState } from "./WorkspacePanel";
+import type { PageChoice, WorkspacePanelEmptyState } from "./WorkspacePanel";
 import "./appShell/AppContextBar";
 import "./appShell/AppNavigatePage";
 import type { AppNavigatePage, NavigateKind } from "./appShell/AppNavigatePage";
@@ -155,10 +134,9 @@ import { instantAdmission, instantHiddenIds, InstantRefusal, instantRefusalWords
 import { unansweredReach } from "../machineAvailability";
 import type { SocketPhase } from "../socketAnchoredRead";
 import "./UndoBar";
-import { NavigationIntents, openingAnnouncement } from "../navigationIntent";
+import { openingAnnouncement } from "../navigationIntent";
 import { writeClipboardText } from "../clipboard";
 import type { NavigateInput, NavigateLevel } from "../navigateModel";
-import { MachineProbeController } from "../controllers/machineProbeController";
 import { foregroundMachineList, type MachineListSurface } from "./appShell/machineListPresenceController";
 import type { ShellToolTab } from "../appShell/shellToolTabs";
 import "./appShell/AppPanelEdgeControl";
@@ -169,7 +147,6 @@ import { reloadedVersions, restartHasLanded, storedReloadedVersions, versionNoti
 import { daemonRestartLanded, daemonStripWords, stripChoice, stripDismissalKey, stripRunning, waitingDismissalSpent } from "../updateStateWords";
 import { daemonRestartStops } from "../../../shared/serviceRestart";
 import { CORE_STATUS_FLAGS } from "../../../shared/machineStatus";
-import { oneRowPerIdentity } from "../transcriptInvariant";
 import { readPinnedSessionIds, togglePinnedSessionId, writePinnedSessionIds } from "../sessionPins";
 import { readPinnedProjectIds, togglePinnedProjectId, writePinnedProjectIds } from "../projectPins";
 import { markPinsHandedOver, pinsHandedOver } from "../pinHandover";
@@ -178,7 +155,7 @@ import { ackWatch } from "../api/ackWatch";
 import { appRowText, infoRowView, noticeExpiryMs, noticeRowView, unansweredRowView, type RowView } from "./errorBanner";
 import type { RowNames } from "../sync/rowWords";
 import type { TransportClaim } from "../api/transportClaim";
-import { graceLeftMs, rowDecision, stillUnheard, type HeardClocks, type ShownUnanswered } from "../sync/connectionSummary";
+import { graceLeftMs, reconnectSilence, rowDecision, stillUnheard, type HeardClocks, type ShownUnanswered } from "../sync/connectionSummary";
 import { messageStatusUnanswered } from "../sendVerification";
 import { earliestUnanswered, type Unanswered } from "../sync/scopedResource";
 import type { ReadMiss } from "../sync/readPhase";
@@ -200,16 +177,9 @@ export const appStyles = css`${unsafeCSS(uiIconStyle)}
   .navigation-progress { position: fixed; top: env(safe-area-inset-top); left: 0; right: 0; height: 2px; z-index: calc(var(--pi-layer-dialog) + 5); pointer-events: none; overflow: hidden; }
   .navigation-progress::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 40%; background: var(--pi-accent); animation: navigation-progress 1.1s ease-in-out infinite; }
   @keyframes navigation-progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
-  .plugin-dialog { position: fixed; inset: 0; z-index: var(--pi-layer-dialog); color: var(--pi-text); font: var(--pi-text-base) var(--pi-font-ui); line-height: inherit; }
-  /* The fullscreen presentation is the plugin page form: edge-to-edge, no
-     card chrome, so content authored against a large canvas survives direct
-     load instead of being squeezed into the centered overlay card. */
-  /* The surface sits below the app row's inset (ModalSurface's backdrop border), and on a phone
-     100vh is the viewport with the browser's bars hidden: either way the bottom of a tall alert,
-     its footer, was cut off where it cannot be scrolled to. */
-  .plugin-dialog-alert { --modal-surface-width: min(480px, calc(100vw - 40px)); --modal-surface-max-height: calc(100vh - 40px - var(--pi-app-row-inset, 0px)); }
-  @supports (height: 100dvh) { .plugin-dialog-alert { --modal-surface-max-height: calc(100dvh - 40px - var(--pi-app-row-inset, 0px)); } }
-  .plugin-dialog-fullscreen, .navigate-overlay { --modal-surface-width: 100%; --modal-surface-height: 100%; --modal-surface-max-height: 100%; --modal-surface-radius: 0; --modal-surface-border: 0; --modal-surface-shadow: none; }
+  ${pluginDialogStyles}
+  /* The Navigate page is drawn edge to edge too, as a plugin's fullscreen dialog is (pluginDialogStyles.ts). */
+  .navigate-overlay { --modal-surface-width: 100%; --modal-surface-height: 100%; --modal-surface-max-height: 100%; --modal-surface-radius: 0; --modal-surface-border: 0; --modal-surface-shadow: none; }
   /* Motion is decoration here: scroll shadows, hover fades, pulsing dots. A
      reader who asked the system for less motion gets none of it. */
   @media (prefers-reduced-motion: reduce) {
@@ -362,11 +332,9 @@ function forgetTabValue(key: string): void {
 }
 
 
-const PI_WEB_STATUS_REFRESH_MS = 15 * 60 * 1000;
-
-// Surface backed up: the pi-web runtime status readout (header health, self-
-// update banner). Nothing events it; the tab re-reads on this slow cadence.
 const EMPTY_ID_SET: ReadonlySet<string> = new Set();
+/** Kinds the registry still accepts and no surface of this app draws any more (docs/plugin-api.md: the retired context sheet). */
+const UNDRAWN_KINDS: ReadonlySet<PluginContributionKind> = new Set<PluginContributionKind>(["navSections", "workspaceLabels"]);
 
 /** Why a session whose folder is gone did not continue in the project chosen for it, when no folder there was chosen. */
 const NO_FOLDER_TO_CONTINUE_IN: Readonly<Record<"none" | "unread", (project: string) => string>> = {
@@ -415,32 +383,9 @@ function machinePinView(machineId: string, answered: MachinePins): { machineId: 
  */
 const UNKNOWN_YET: WorkspacePanelEmptyState = { kind: "unknown" };
 const EMPTY_STATE_MAP: ReadonlyMap<string, SessionStateBadgeKind> = new Map();
-/** How much of a session's own history to offer the composer's picker. */
-const PROMPT_HISTORY_PROP_LIMIT = 50;
-/**
- * How often an open tab checks that its sockets are still alive.
- *
- * A socket dropped by a proxy, a NAT table, or a tunnel that blinked stays
- * OPEN in the browser and fires no close event, so nothing arrives and nothing
- * complains: the page simply stops updating until it is reloaded. Resuming the
- * tab already triggers this check, which left the case nobody thought about -
- * the tab that never went away. The check itself is a comparison against the
- * last frame's timestamp; the socket's own 50s staleness window decides.
- *
- * Surface backed up: every socket's liveness - the check that turns a dead
- * but OPEN connection into the reconnect that refetches state.
- */
-const SOCKET_LIVENESS_CHECK_MS = 5_000;
 /** A tap is a person waiting: probe the sockets, but not on every finger down. */
 const INTERACTION_LIVENESS_THROTTLE_MS = 2_000;
 
-const PI_WEB_STATUS_DEFER_MS = 750;
-/** A failed status read is asked again this soon: the Updates page hides while the status is unknown, and the periodic refresh is 15 minutes away. */
-const PI_WEB_STATUS_RETRY_MS = 15_000;
-/** A status saying the pi package check runs is read again once the shared answer has gone stale, so the read reaches the machine. */
-const PI_WEB_STATUS_PACKAGE_CHECK_REREAD_MS = PI_WEB_STATUS_FRESH_MS + 1_000;
-/** While an update runs, how soon its status is read again, past the shared answer: its end shows within this. */
-const PI_WEB_STATUS_UPDATE_REREAD_MS = 10_000;
 /** The Go to sheet's command line: opens the action palette on touch, where its keyboard shortcut cannot reach (B39). */
 const GO_TO_ACTIONS = "actions";
 /** Go to's Settings line: on the phone it is the way to Settings from every screen (owner, 2026-10-04). */
@@ -465,32 +410,29 @@ const RENAME_FOLLOW_LONGEST_MS = 60 * 60_000;
 function unansweredRename(error: unknown): boolean {
   return error instanceof RequestTimeoutError || (error instanceof HttpError && (error.status === 502 || error.status === 504));
 }
-/** The slots the Terminal pages answer to (route aliases); core never names the plugin. */
-const GLOBAL_TERMINAL_SLOT = "core:global.terminal";
-const WORKSPACE_TERMINAL_SLOT = "core:workspace.terminal";
 const GLOBAL_SHORTCUT_LISTENER_OPTIONS = { capture: true } as const;
 const THEME_AUTO_ON_VALUE = "auto:on";
 const THEME_AUTO_OFF_VALUE = "auto:off";
 const THEME_OPTION_PREFIX = "theme:";
 
-const WORKSPACE_FILES_SLOT: QualifiedContributionId = "core:workspace.files";
 const FILES_ROUTE_NAMESPACE = queryNamespace(WORKSPACE_FILES_SLOT);
 const TERMINAL_ROUTE_NAMESPACE = queryNamespace("core:workspace.terminal");
 const WORKSPACE_ROUTE_NAMESPACE = queryNamespace("core:workspace");
 const MIN_RESIZABLE_CHAT_WIDTH_PX = 320;
 const PANEL_EDGE_COLUMNS_WIDTH_PX = 2;
 import { deliveredClientMessageIds } from "../userMessageRegister";
-import { heldWords, loadPayload, type PendingPrompt } from "../pendingOutbox";
-import { attachmentShortfallNote, combinedShortfall, returnedAttachments, type AttachmentShortfall } from "../returnedAttachments";
-import type { PromptHistoryEntry } from "../promptHistory";
+import { recoverQueue, type ConversationDelivery } from "../runtime/conversationDelivery";
+import { attachmentShortfallNote, type AttachmentShortfall } from "../returnedAttachments";
 import { returnedWordsNotice, returnWordsToSavedDraft } from "../returnedWords";
 import { renamedSessionId } from "../composerScope";
 import { fleetReportFromHere, runFleetFromHere, type FleetFanOutApi } from "../fleetFanOut";
 import { FLEET_STATUS_READING, type FleetStatusRead } from "../fleetMachineOffer";
-import { rowedClientMessageIds } from "../messageDelivery";
-import { frontedPageShown } from "../frontedPage";
-import { directMachinesOf, setDirectMachines } from "../directMachineUrl";
-import { extensionWidgetPanels } from "./ExtensionWidgetPage";
+import { OfferedPages, openSessionStanding } from "../plugins/offeredPages";
+import { ActiveTerminals } from "../runtime/activeTerminals";
+import { runPluginAction } from "../plugins/runPluginAction";
+import { dropReloadMarker, reloadAddress } from "../reloadMarker";
+import { claimClientPage } from "../runtime/pageOwner";
+import { PLUGIN_DIALOG_CLASS, pluginDialogStyles } from "./pluginDialogStyles";
 
 /**
  * A visual viewport scale above this is a pinch zoom rather than rounding. `connectedCallback` reads it, and an element already
@@ -518,7 +460,13 @@ function outboxMiss(entry: { readonly machineId: string; readonly since: number;
 
 @customElement("pi-web-app")
 export class PiWebApp extends LitElement {
-  @state() private state: AppState = initialAppState();
+  /** The client this app draws: the state, the controllers and the scoped services over them (runtime/clientRuntime.ts). */
+  private readonly client = new ClientRuntime(this.clientPorts());
+  private get state(): AppState { return this.client.state; }
+  private set state(value: AppState) {
+    this.client.state = value;
+    this.requestUpdate();
+  }
   /** Whether the tree dialog's first appearance has already fetched its module. */
   private treeDialogAnnounced = false;
   /** Whether the settings surface's module has been asked for this opening. */
@@ -551,17 +499,8 @@ export class PiWebApp extends LitElement {
   @query("#workspace-panel") private workspacePanelFrame?: HTMLElement;
 
   /** Where the reader is going: one counter for every navigation, and the tapped item's pending state (D8). */
-  private readonly navigation = new NavigationIntents(() => { this.requestUpdate(); });
-  private readonly sessionUnread = new SessionUnreadController({
-    onChange: (machineId) => {
-      if (selectedMachineId(this.state) !== machineId) return;
-      this.syncUnreadSessionIds();
-      this.syncSelectedSessionReadState();
-    },
-    onBackgroundError: (operation, machineId, error) => {
-      console.warn(`Failed to ${operation} session unread state for ${machineId}`, error);
-    },
-  });
+  private readonly navigation = this.client.navigation;
+  private readonly sessionUnread = this.client.sessionUnread;
   /** The interrupted markers and the machine they were read from: a late read
    * for a machine the user has already left must not adopt here. */
   /** Adopted markers per machine: adopting B's must not evict A's, whose
@@ -575,73 +514,14 @@ export class PiWebApp extends LitElement {
   private committedChatIdentity: string | undefined;
   private readyChatIdentity: string | undefined;
 
-  private readonly sessions: SessionController = new SessionController(
-    () => this.state,
-    (patch) => { this.setState(patch); },
-    (options) => { this.updateUrl(options); },
-    new SessionStorageSessionSelectionMemory(),
-    {
-      urlSessionId: () => readRoute().sessionId,
-      onStreamFrame: (scope, event) => {
-        this.pluginFleet.streamFrame(scope.machineId, scope.sessionId, event);
-        if (event.type === "pi.event" && event.bus !== undefined) this.sessionBus.frame(scope.machineId, scope.sessionId, event.bus);
-      },
-      onStreamLost: (scope) => {
-        this.pluginFleet.streamLost(scope.machineId, scope.sessionId);
-        this.sessionBus.streamLost(scope.machineId, scope.sessionId);
-      },
-      onSelectedSessionReady: ({ machineId, session }) => {
-        void this.commitReadyChatAfterRender(machineId, session);
-      },
-      replacePromptEditorText: async ({ machineId, sessionId, text, mode }) => {
-        await this.updateComplete;
-        if (selectedMachineId(this.state) !== machineId || this.state.selectedSession?.id !== sessionId) return;
-        if (mode === "paste") this.promptEditor?.pasteText(text);
-        else this.promptEditor?.replaceText(text);
-      },
-      returnToComposer: (scope, words) => { this.returnWords(scope, words); },
-      returnQueuedToComposer: (scope, messages, lines) => this.returnQueued(scope, messages, lines),
-      catalogue: {
-        projects: (machineId, wanted) => this.projects.answeredProjects(machineId, wanted),
-        workspaces: (machineId, projectId, wanted) => this.workspaces.answeredWorkspaces(machineId, projectId, wanted),
-      },
-    },
-  );
-  private readonly machineStatus = new MachineStatusController(
-    () => this.state,
-    (patch) => { this.setState(patch); },
-  );
-  private readonly auth = new AuthController(
-    () => this.state,
-    (patch) => { this.setState(patch); },
-    (status) => { this.sessions.applySessionStatus(status); },
-    { noteDialogOpening: () => { this.pushModalLayerFrame(); } },
-  );
-  private readonly workspaces: WorkspaceController = new WorkspaceController(
-    () => this.state,
-    (patch) => { this.setState(patch); },
-    (options) => { this.updateUrl(options); },
-    this.sessions,
-    new SessionStorageWorkspaceSelectionMemory(),
-    { opensPreferredSession: () => !this.appShell.isMobileNavigationLayout, rememberedSessions: (machineId, path) => boardSessionsOf(this.sessionBoards.known(machineId), path) },
-  );
-  private readonly projects: ProjectController = new ProjectController(
-    () => this.state,
-    (patch) => { this.setState(patch); },
-    this.workspaces,
-    { onListingChange: () => { this.onProjectsListingChange(); } },
-  );
-  private readonly machines = new MachineController(
-    () => this.state,
-    (patch) => { this.setState(patch); },
-    (options) => { this.updateUrl(options); },
-    this.projects,
-  );
+  private readonly sessions = this.client.sessions;
+  private readonly machineStatus = this.client.machineStatus;
+  private readonly auth = this.client.auth;
+  private readonly workspaces = this.client.workspaces;
+  private readonly projects = this.client.projects;
+  private readonly machines = this.client.machines;
   /** The machine-wide session board the navigation page and the quick switcher list (B48, P1 slice 5). */
-  private readonly sessionBoards: SessionBoardController = new SessionBoardController({
-    knownProjects: (machineId) => machineId === selectedMachineId(this.state) && this.state.projectsLoad === "loaded" ? this.state.projects : undefined,
-    memory: browserBoardMemory(),
-  });
+  private readonly sessionBoards = this.client.sessionBoards;
   /** Archive, restore, delete, close and remove: shown at once, settled by the machine, with one Undo window (owner, 2026-10-21). */
   private readonly instantActions = new InstantActionController({
     executors: instantKindExecutors({
@@ -702,33 +582,20 @@ export class PiWebApp extends LitElement {
   });
   private readonly unsubscribeSessionBoards = this.sessionBoards.subscribe(() => {
     this.mirrorSessionBoard();
-    this.pluginFleet.changed();
     if (this.quickSwitcherOpen && this.quickOpenScope === "all") this.requestUpdate();
   });
-  private readonly piWebStatusController = new PiWebStatusController(
-    () => this.state,
-    (patch) => { this.setState(patch); },
-    {
-      onRefreshError: (machineId, error) => {
-        console.warn(`Failed to refresh PI WEB status for ${machineId}`, error);
-        this.schedulePiWebStatusRefresh(PI_WEB_STATUS_RETRY_MS);
-      },
-      onPackageCheckRunning: () => { this.schedulePiWebStatusRefresh(PI_WEB_STATUS_PACKAGE_CHECK_REREAD_MS); },
-      onUpdateRunning: () => { this.schedulePiWebStatusRefresh(PI_WEB_STATUS_UPDATE_REREAD_MS, { fresh: true }); },
-      onStatus: (machineId, status) => { this.settleWaitingDismissal(machineId, status); },
-    },
-  );
+  /** The PI WEB status of the machine on screen, kept read (runtime/piWebStatusWatch.ts). */
+  private readonly piWebStatus = new PiWebStatusWatch(this.client, (machineId, status) => { this.settleWaitingDismissal(machineId, status); });
+  private readonly piWebStatusController = this.piWebStatus.controller;
   private workspaceUploadFolderFallback = effectiveWorkspaceUploadFolder(undefined);
   private readonly keyboard = new KeyboardShortcutDispatcher();
-  private readonly realtime = new RealtimeSocket();
-  private readonly machineRealtimeSockets = new Map<string, RealtimeSocket>();
-  /** What `connection-changed` last told plugins, for which machine; undefined until the first open. */
-  private announcedConnection: { readonly machineId: string; readonly connected: boolean } | undefined;
-  private readonly activeTerminalIds = new Set<string>();
+  private readonly realtime = this.client.realtime;
+  /** The count of shells running in the folder on screen (runtime/activeTerminals.ts). */
+  private readonly activeTerminals = new ActiveTerminals(this.client);
   private readonly machineNavigation = new SessionStorageMachineNavigationMemory();
   private readonly terminalSelection = new SessionStorageTerminalSelectionMemory();
   private readonly appShell = new AppShellController(this);
-  private readonly machineProbes = new MachineProbeController(this, () => this.state.machines);
+  private readonly machineProbes = this.client.machineProbes;
   private readonly browserResume = new BrowserResumeController({
     onResumeSignal: () => { this.handleBrowserResumeSignal(); },
     refreshAfterResume: () => this.refreshAfterBrowserResume(),
@@ -736,19 +603,15 @@ export class PiWebApp extends LitElement {
   });
   private readonly panelCollapse = new PanelCollapseController(this);
   private readonly panelResize = new PanelResizeController(this);
-  private readonly systemLightThemeMedia = typeof window !== "undefined" && "matchMedia" in window ? window.matchMedia("(prefers-color-scheme: light)") : undefined;
   private terminalAutoStartWorkspaceId: string | undefined;
   /** Tiles per row in the Navigate lists, per layout, from PI WEB's config (listTiles.ts). */
   @state() private listTiles: PiWebListTilesConfig | undefined;
   /** The machine terminal the global Terminal page shows, with its machine; kept in the tab, as a global page has no workspace route. */
   @state() private selectedMachineTerminal: { readonly machineId: string; readonly terminalId: string } | undefined;
-  private piWebStatusTimer: number | undefined;
-  private piWebStatusDeferredTimer: number | undefined;
   private workspaceDeletionPollTimer: number | undefined;
-  private livenessTimer: number | undefined;
   private versionRecheckTimer: number | undefined;
   /** The unanswered row on screen and the machine whose row it is: its hold never carries over to another machine's row (r66). */
-  private unansweredShown: { readonly machineId: string; readonly row: ShownUnanswered } | undefined;
+  private unansweredShown: { readonly machineId: string; readonly row: ShownUnanswered; readonly read: Unanswered | undefined } | undefined;
   /** When the page last came into view, undefined while hidden: the row's grace counts only time in view (`graceLeftMs`). */
   private lookingSince: number | undefined;
   private workspaceChangedWhileHidden: WorkspaceScope | undefined;
@@ -762,7 +625,6 @@ export class PiWebApp extends LitElement {
   private readonly firstOpenFallbacks = new Map<string, number>();
   private workspaceDeletionRetry: { key: string; attempt: number; timer: number } | undefined;
   private readonly handledWorkspaceDeletionRunIds = new Set<string>();
-  private readonly terminalCommandRunRuntimes = new Map<string, TerminalCommandRunsInternalRuntime>();
   private machineNavigationRestoreSeq = 0;
   private routeRestoreSeq = 0;
   private routeRestoreDepth = 0;
@@ -775,69 +637,36 @@ export class PiWebApp extends LitElement {
   /** The notice the deep-link ladder last raised: raised again only when its words change, so a dismissed one stays dismissed. */
   private remoteRouteRestoreNotice: string | undefined;
   private remoteRouteRestoreInProgress = false;
-  /** What browser plugins read of the fleet, and the facts they hear (issue #57). Declared before the registry, which opens one per plugin as it registers. */
-  private readonly pluginFleet: PluginFleetHost = new PluginFleetHost({
-    roster: () => ({ loaded: this.state.machinesLoad === "loaded", machines: this.state.machines, selectedMachineId: selectedMachineId(this.state) }),
-    reachability: (machine) => this.machineProbes.confirmedView(machine),
-    watchReachability: (owner, wanted) => { this.machineProbes.setVisible(owner, wanted); },
-    boards: this.sessionBoards,
-    locateSession: (machineId, sessionId) => locateSessionOnMachine(sessionId, machineId),
-    openSession: (machineId, session) => this.openSessionFromQuickSwitcher(session, machineId),
-    navigationIntent: () => {
-      const intent = this.navigation.latest();
-      return () => this.navigation.isCurrent(intent);
-    },
-    holdsStream: (machineId, sessionId) => selectedMachineId(this.state) === machineId && this.state.selectedSession?.id === sessionId,
-    runStartTranscript: (machineId, sessionId) => (this.showsLoadedTranscript(machineId, sessionId) ? runStartTranscript(this.state.messages) : "unseen"),
-    askedBy: (machineId, sessionId, atStart) => (this.showsLoadedTranscript(machineId, sessionId) ? runAskedBy(this.state.messages, storedDeviceId(), atStart) : "unknown"),
-    management: {
-      addMachine: () => {
-        const action = this.plugins.getReservedAction(this.createPluginRuntimeContext(), "add-machine");
-        if (action === undefined) return false;
-        this.runAction(action);
-        return true;
-      },
-      renameMachine: (machine) => { this.renamingMachine = machine; },
-      removeMachine: (machine) => { this.removeMachine(machine); },
-      openMachine: (machine) => { if (machine.baseUrl !== undefined) window.open(machine.baseUrl, "_blank", "noopener,noreferrer"); },
-      refreshMachine: (machine) => {
-        this.machineProbes.refresh(machine);
-        void Promise.all([this.machines.refreshMachineHealth(machine.id, true), this.machines.refreshMachineRuntime(machine.id)]);
-      },
-    },
-    facts: { emit: (kind, fact) => { this.plugins.emitFact(kind, fact); } },
-  });
-  private readonly plugins = createPluginRegistry({ showDialog: (dialog) => this.openPluginDialog(dialog) }, (machineId, options) => this.piWebStatusController.read(machineId, options), (pageId) => { this.goTo(pageId); }, this.pluginFleet, (machineId) => { this.followStartedUpdate(machineId); });
+
+  private readonly roster = this.client.roster;
+  private readonly sessionRuns = this.client.sessionRuns;
+  private readonly directory = this.client.directory;
+  private readonly conversationService = new ClientConversations(this.client);
+  private readonly conversation = this.conversationService.api;
+  private readonly sessionOpener = this.client.sessionOpener;
+  /** The plugins of this page: their registry, what they read of the fleet, and their loading (plugins/pluginHost.ts). */
+  private readonly pluginHost = new PluginHost(this.client, this.pluginHostPorts());
+  private readonly plugins = this.pluginHost.registry;
+  /** The session on screen as plugins are handed it (plugins/pluginSessions.ts). */
+  private readonly pluginSessions = new PluginSessions(this.client, this.plugins, { mountedComposer: () => this.promptEditor });
+  /** What a workspace's pages, labels and tasks are handed (plugins/workspacePageContexts.ts). */
+  private readonly workspacePages = new WorkspacePageContexts(this.client, this.pluginHost, this.pluginSessions, this.workspacePagePorts());
+  /** What a global page is handed (plugins/globalPageContexts.ts). */
+  private readonly globalPages = new GlobalPageContexts(this.client, this.pluginHost, this.globalPagePorts());
+  /** The pages plugins offer where the reader is (plugins/offeredPages.ts). */
+  private readonly offeredPages = new OfferedPages(this.client, this.pluginHost, this.workspacePages, this.globalPages);
+  /** What an action is handed (plugins/actionContexts.ts). */
+  private readonly actionContexts = new ActionContexts(this.client, this.pluginHost, this.workspacePages, this.actionPorts());
   /** What plugins add to the Navigate lists and the session search's sections (r145, r150). */
   private readonly listEntries = new ListEntryPort({
     registry: this.plugins,
-    machine: (machineId) => this.pluginFleet.listedMachine(machineId),
+    machine: (machineId) => this.directory.listedMachine(machineId),
     requestRender: () => { this.requestUpdate(); },
     actionFailed: (title, error) => { this.handleMessageActionFailed(title, error); },
   });
-  private readonly loadedMachinePluginIds = new Set<string>();
-  /** Plugins this browser could not load or register, per machine id, then source plugin id, for their Settings cards (B38). */
-  private pluginLoadFailures: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
-  private readonly machinePluginLoadPromises = new Map<string, Promise<void>>();
-  private gatewayPluginLoadPromise: Promise<void> | undefined;
-  private readonly pluginRetry = createPluginLoadRetry((attempt) => this.retryMissingPlugins(attempt));
-  private themePreference: ThemePreference = readStoredThemePreference() ?? DEFAULT_THEME_PREFERENCE;
-  @state() private activeThemeId: QualifiedContributionId | undefined;
-  /** The stored spelling of the preference the applied look was painted for; see themePaint. */
-  private paintedPreference: string | undefined;
-  /**
-   * Whether the gateway's plugins have had their first load. Until then a plugin theme that is not
-   * registered yet keeps the look index.html painted from the last visit instead of falling back to
-   * Material for a moment (#76); after it, a theme that is still missing falls back to the side of
-   * Material the system prefers.
-   */
-  private themePluginsSettled = false;
-  /** Whether this PI WEB shares one theme across its browsers (config `theme`); undefined until the config is read. */
-  @state() private sharedTheme: boolean | undefined;
-  @state() private sharedThemeError = "";
-  private sharedThemeWrites: Promise<void> = Promise.resolve();
-  private sharedThemeWritesPending = 0;
-  private sharedThemeWritesStarted = 0;
+  /** The page's look: this app draws the pickers, the plugin host owns the choice and paints it. */
+  private readonly appearance = this.pluginHost.appearance;
+  private stopFollowingAppearance: () => void = () => undefined;
   @state() private isRefreshingApp = false;
   private transientErrorTimer: number | undefined;
   private bannerShownAt: number | undefined;
@@ -869,16 +698,8 @@ export class PiWebApp extends LitElement {
   private recentOpens: readonly RecentOpen[] = readRecentOpens();
   /** The one navigation surface; see `navigateModel`. */
   @state() private navigateOpen = false;
-  private readonly sessionBus = new SessionBusHost({
-    current: () => {
-      const session = this.state.selectedSession;
-      return session === undefined ? undefined : { machineId: selectedMachineId(this.state), sessionId: session.id, cwd: session.cwd };
-    },
-    read: (scope) => sessionsApi.extensionBus({ id: scope.sessionId, cwd: scope.cwd }, scope.machineId).catch((error: unknown) => { if (error instanceof HttpError && error.status === 404) return undefined; throw error; }),
-    ask: (scope, channel, input, pluginId) => sessionsApi.extensionBusRequest({ id: scope.sessionId, cwd: scope.cwd }, channel, input, pluginId, scope.machineId),
-    resourceUrl: (scope, channel, input, pluginId, options) => busResourceUrl({ id: scope.sessionId, cwd: scope.cwd }, channel, input, pluginId, scope.machineId, { download: options?.download === true }),
-    changed: () => { this.requestUpdate(); },
-  });
+  private readonly workspaceVisits = this.client.workspaceVisits;
+  private readonly sessionBus = this.client.sessionBus;
   /**
    * The session a route restore is opening, until that restore ends. The selection is empty while
    * the restore reads the project's folders and sessions, and an empty selection is not "no
@@ -938,17 +759,8 @@ export class PiWebApp extends LitElement {
    * moves, so machine A's pins can never mark or act on machine B's rows.
    */
   @state() private pinCache: { machineId: string; ids: ReadonlySet<string>; projects?: ReadonlyMap<string, ReadonlySet<string>>; pinnedProjects?: ReadonlySet<string> } | undefined;
-  private pinReadsInFlight = new Set<string>();
   private pinsAdopted = new Set<string>();
   private projectPinsAdopted = new Set<string>();
-  /**
-   * Each machine's last answer. The page shows one machine's pins at a time; browsing another and
-   * coming back used to rebuild the view from this browser alone, without the machine's project
-   * pins and pinned projects, and no read followed (the machine was already adopted), so a project
-   * pinned after coming back was written to this browser only.
-   */
-  private readonly machinePinAnswers = new Map<string, MachinePins>();
-
   private get pinnedSessionIds(): ReadonlySet<string> {
     return this.pinnedSessionIdsFor(selectedMachineId(this.state));
   }
@@ -967,7 +779,7 @@ export class PiWebApp extends LitElement {
       void this.ensureMachinePins(machineId);
       return cached.ids;
     }
-    const known = this.machinePinAnswers.get(machineId);
+    const known = this.client.pins.known(machineId);
     const view = known === undefined ? { machineId, ids: readPinnedSessionIds(machineId) } : machinePinView(machineId, known);
     this.pinCache = view;
     void this.ensureMachinePins(machineId);
@@ -990,41 +802,24 @@ export class PiWebApp extends LitElement {
    * old, 7-8 reads a minute with the git panel open and nothing happening
    * (P5 slice a). A machine whose last read failed is retried on the next render.
    */
-  private readonly pinsStale = new Set<string>();
-
   private async ensureMachinePins(machineId: string): Promise<void> {
-    if (this.pinReadsInFlight.has(machineId)) return;
-    if (this.pinsAdopted.has(machineId) && !this.pinsStale.has(machineId)) return;
     if (this.socketKeptRead(machineId) === "await-open") return;
-    this.pinReadsInFlight.add(machineId);
-    this.pinsStale.delete(machineId);
-    try {
-      const local = readPinnedSessionIds(machineId);
-      const answered = this.pinsAdopted.has(machineId) || local.size === 0 || pinsHandedOver("sessions", machineId)
-        ? await sessionPinsApi.pins(machineId)
-        : await sessionPinsApi.adopt([...local], machineId);
-      this.pinsAdopted.add(machineId);
-      markPinsHandedOver("sessions", machineId);
-      this.applyMachinePins(machineId, await this.adoptLocalProjectPins(machineId, answered));
-    } catch {
-      // The machine could not answer: the local set keeps standing in, and the
-      // next read tries again. A pin is never invented or silently dropped.
-      this.pinReadsInFlight.delete(machineId);
-      this.pinsStale.add(machineId);
-      return;
-    }
-    this.pinReadsInFlight.delete(machineId);
-    if (this.pinsStale.has(machineId)) void this.ensureMachinePins(machineId);
+    await this.client.pins.ensure(machineId);
   }
 
-  /**
-   * The machine said its pins changed, or what it said while the page was away is unknown: read
-   * them once more. A read already on its way may have been answered before the change, so the
-   * mark stays and one more read follows it; a burst of changes during a read costs one.
-   */
   private refreshMachinePins(machineId: string): void {
-    this.pinsStale.add(machineId);
+    this.client.pins.invalidate(machineId);
     void this.ensureMachinePins(machineId);
+  }
+
+  private async readMachinePins(machineId: string): Promise<MachinePins> {
+    const local = readPinnedSessionIds(machineId);
+    const answered = this.pinsAdopted.has(machineId) || local.size === 0 || pinsHandedOver("sessions", machineId)
+      ? await sessionPinsApi.pins(machineId)
+      : await sessionPinsApi.adopt([...local], machineId);
+    this.pinsAdopted.add(machineId);
+    markPinsHandedOver("sessions", machineId);
+    return this.adoptLocalProjectPins(machineId, answered);
   }
 
   /**
@@ -1043,7 +838,6 @@ export class PiWebApp extends LitElement {
   private applyMachinePins(machineId: string, answered: MachinePins): void {
     writePinnedSessionIds(machineId, new Set(answered.global));
     if (answered.pinnedProjects !== undefined) writePinnedProjectIds(machineId, new Set(answered.pinnedProjects));
-    this.machinePinAnswers.set(machineId, answered);
     if (this.pinCache?.machineId === machineId) this.pinCache = machinePinView(machineId, answered);
     this.requestUpdate();
   }
@@ -1185,7 +979,9 @@ export class PiWebApp extends LitElement {
     }
     const state = this.state;
     if (state.actionPaletteOpen) { this.setState({ actionPaletteOpen: false }); return; }
-    if (state.commandDialog !== undefined) { this.sessions.cancelCommand(); return; }
+    const current = this.conversation.current();
+    const choice = current?.snapshot()?.commandChoice;
+    if (choice !== undefined) { current?.cancelCommand(choice.requestId); return; }
     if (state.modelDialog !== undefined) { this.setState({ modelDialog: undefined }); return; }
     if (state.thinkingDialog !== undefined) { this.setState({ thinkingDialog: undefined }); return; }
     if (state.themeDialog !== undefined) { this.setState({ themeDialog: undefined }); return; }
@@ -1214,16 +1010,8 @@ export class PiWebApp extends LitElement {
    * the liveness check retire any socket that only looks alive.
    */
   private readonly onBrowserOnline = () => {
-    this.pluginRetry.wake();
-    this.projects.wake();
-    this.workspaces.wake();
-    this.machines.wake();
-    this.machineProbes.wake();
-    this.sessionBoards.wake();
-    this.realtime.reconnectNow();
-    this.sessions.reconnectSocketNow();
-    this.checkSocketLiveness();
-    void this.sessions.recheckTranscript();
+    this.pluginHost.wake();
+    this.client.online();
   };
 
   /**
@@ -1247,23 +1035,13 @@ export class PiWebApp extends LitElement {
     else this.instantActions.pageHidden();
     this.requestUpdate();
     if (document.visibilityState === "visible") {
-      this.realtime.reconnectNow();
-      this.sessions.reconnectSocketNow();
-      this.sessions.kickOutbox();
-      this.pluginRetry.wake();
-      void this.sessions.recheckTranscript();
-      this.projects.wake();
-      this.workspaces.wake();
-      this.machines.wake();
-      this.sessionBoards.wake();
+      this.client.shown();
+      this.pluginHost.wake();
       this.refreshWorkspaceChangedWhileHidden();
       // Coming back to the tab is the moment a stale bundle bites next; a
       // server upgraded while the phone slept should be offered, not hidden.
       void this.checkClientFreshness();
     }
-  };
-  private readonly onSystemLightThemeChange = () => {
-    if (this.themePreference.auto) this.applyPreferredTheme(false);
   };
   private get routeRestoreInProgress(): boolean {
     return this.routeRestoreDepth > 0;
@@ -1280,6 +1058,7 @@ export class PiWebApp extends LitElement {
 
   /** A page going away sends what its Undo window held, kept alive past the unload (owner, 2026-10-21). */
   private readonly onPageHide = () => {
+    this.machineProbes.pageHidden();
     this.instantActions.pageHidden();
   };
 
@@ -1354,7 +1133,6 @@ export class PiWebApp extends LitElement {
     if (!this.quickSwitcherOpen && this.quickOpenWatches.length > 0) this.releaseQuickOpenWatches();
     this.followQuickOpenMachines();
     if (supportsPiWebCapability(this.state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)) setAccessGateOn(true);
-    this.pluginFleet.changed();
     if (this.columnListWasOpen && !this.columnGoToOpen) this.followCornerKeyFocus("goTo");
     this.columnListWasOpen = this.columnGoToOpen;
     this.pruneSavedPlaces();
@@ -1390,7 +1168,7 @@ export class PiWebApp extends LitElement {
       selectedProject: state.selectedProject,
       selectedWorkspace: state.selectedWorkspace,
       selectedSession: state.selectedSession,
-      extensionTitle: this.openSessionStanding(state)?.title,
+      extensionTitle: openSessionStanding(state)?.title,
     });
     if (document.title !== title) document.title = title;
   }
@@ -1433,7 +1211,7 @@ export class PiWebApp extends LitElement {
   }
 
   private async commitReadyChatAfterRender(machineId: string, session: SessionInfo): Promise<void> {
-    const identity = unreadChatIdentity(machineId, session);
+    const identity = chatIdentity(machineId, session);
     await this.updateComplete;
     if (!this.unreadConnected || selectedChatIdentity(this.state) !== identity) return;
     this.readyChatIdentity = identity;
@@ -1592,8 +1370,7 @@ export class PiWebApp extends LitElement {
    * quarter-hour refresh (owner, 2026-12-02: after Try again nothing showed it was installing).
    */
   private followStartedUpdate(machineId: string): void {
-    if (selectedMachineId(this.state) !== machineId) return;
-    void this.piWebStatusController.refresh({ fresh: true }).catch(() => undefined);
+    this.piWebStatus.updateStarted(machineId);
   }
 
   /** The Updates page of a machine, by the id the plugin registry qualified it to, and only that machine's. */
@@ -1618,7 +1395,7 @@ export class PiWebApp extends LitElement {
   private recheckAfterSocketOpen(): void {
     void this.checkClientFreshness();
     if (this.ownWaitingPlugins().length === 0) return;
-    this.followPluginChanges(LOCAL_MACHINE_ID);
+    this.pluginHost.followPluginChanges(LOCAL_MACHINE_ID);
     this.schedulePiWebStatusRefresh(0, { fresh: true });
   }
 
@@ -1709,7 +1486,7 @@ export class PiWebApp extends LitElement {
 
   private isSessionSeen(machineId: string, session: SessionInfo): boolean {
     if (!this.unreadConnected) return false;
-    const identity = unreadChatIdentity(machineId, session);
+    const identity = chatIdentity(machineId, session);
     if (selectedChatIdentity(this.state) !== identity
       || this.committedChatIdentity !== identity
       || this.readyChatIdentity !== identity) return false;
@@ -1748,7 +1525,10 @@ export class PiWebApp extends LitElement {
     setMeasuredLength(this.style, "--pi-app-visible-width", across?.width);
   };
 
+  private releaseClientPage: (() => void) | undefined;
+
   override connectedCallback(): void {
+    this.releaseClientPage ??= claimClientPage();
     super.connectedCallback();
     this.stopModalPresence = onModalPresenceChange(() => {
       const present = hasRenderedModal(this.ownerDocument) && !this.navigateHoldsTopLayer();
@@ -1762,12 +1542,16 @@ export class PiWebApp extends LitElement {
     // Recovery is noticed by whichever channel succeeds next, which is often
     // not the one that failed; the realtime socket alone was leaving a banner
     // on screen until the page was reloaded by hand.
-    observeTransportRecovery((machineId) => { this.clearTransientError(machineId); });
+    observeTransportRecovery((machineId) => {
+      this.clearTransientError(machineId);
+      const read = this.unansweredShown?.read;
+      if (read !== undefined && stillUnheard(read, this.heardClocks()) === undefined) this.requestUpdate();
+    });
     this.lookingSince = document.visibilityState === "visible" ? 0 : undefined;
     ackWatch.watch(() => { this.requestUpdate(); });
     this.realtime.watchPhase(() => {
       this.requestUpdate();
-      this.announceConnection();
+      this.pluginHost.connectionChanged();
     });
     this.unreadConnected = true;
     // The navigation page is mounted, not opened: the desktop rail always is,
@@ -1796,17 +1580,14 @@ export class PiWebApp extends LitElement {
     window.addEventListener("keydown", this.onUnclaimedKey);
     window.addEventListener("dragover", this.refuseStrayFileDrop);
     window.addEventListener("drop", this.refuseStrayFileDrop);
-    this.systemLightThemeMedia?.addEventListener("change", this.onSystemLightThemeChange);
-    this.applyPreferredTheme(false);
-    this.connectRealtime();
+    this.stopFollowingAppearance = this.appearance.subscribe(() => { this.requestUpdate(); });
+    this.appearance.start();
+    this.client.start();
     this.syncSessionUnreadMachines();
-    // Surface backed up: the pi-web runtime status readout (PI_WEB_STATUS_REFRESH_MS).
-    this.piWebStatusTimer = window.setInterval(() => { this.schedulePiWebStatusRefresh(); }, PI_WEB_STATUS_REFRESH_MS);
+    this.piWebStatus.start();
     document.addEventListener("visibilitychange", this.onDocumentVisibilityChange);
     window.addEventListener("pagehide", this.onPageHide);
-    this.sessions.startOutbox();
-    // Surface backed up: every socket's liveness (SOCKET_LIVENESS_CHECK_MS).
-    this.livenessTimer = window.setInterval(() => { this.checkSocketLiveness(); }, SOCKET_LIVENESS_CHECK_MS);
+    // Surface backed up: the version strip, for a server updated while the page stayed open (VERSION_RECHECK_MS).
     this.versionRecheckTimer = window.setInterval(() => { if (document.visibilityState === "visible") void this.checkClientFreshness(); }, VERSION_RECHECK_MS);
     window.addEventListener("online", this.onBrowserOnline);
     window.addEventListener("pointerdown", this.onInteractionLivenessProbe, { passive: true, capture: true });
@@ -1814,7 +1595,7 @@ export class PiWebApp extends LitElement {
     window.addEventListener("keydown", this.onReaderInput, { passive: true, capture: true });
     void this.loadClientConfig();
     void this.checkClientFreshness();
-    void this.ensureGatewayPluginsLoaded();
+    void this.pluginHost.ensureGatewayPluginsLoaded();
     void this.loadProjectsAndRestoreRoute()
       .then((restored) => { if (restored) this.installOffer.noteSettled(); })
       .finally(() => { this.schedulePiWebStatusRefresh(); });
@@ -1895,8 +1676,7 @@ export class PiWebApp extends LitElement {
     observeTransportRecovery(undefined);
     ackWatch.watch(undefined);
     this.realtime.watchPhase(undefined);
-    this.announcedConnection = undefined;
-    this.navigation.dispose();
+    this.pluginHost.dispose();
     if (this.transientErrorTimer !== undefined) window.clearTimeout(this.transientErrorTimer);
     if (this.bannerHoldTimer !== undefined) window.clearTimeout(this.bannerHoldTimer);
     if (this.transientGraceTimer !== undefined) window.clearTimeout(this.transientGraceTimer);
@@ -1918,81 +1698,186 @@ export class PiWebApp extends LitElement {
     window.removeEventListener("keydown", this.onUnclaimedKey);
     window.removeEventListener("dragover", this.refuseStrayFileDrop);
     window.removeEventListener("drop", this.refuseStrayFileDrop);
-    this.systemLightThemeMedia?.removeEventListener("change", this.onSystemLightThemeChange);
+    this.stopFollowingAppearance();
     this.keyboard.reset();
-    this.auth.dispose();
-    this.sessions.dispose();
-    this.realtime.close();
-    this.closeMachineActivitySockets();
-    if (this.piWebStatusTimer !== undefined) window.clearInterval(this.piWebStatusTimer);
-    this.piWebStatusTimer = undefined;
-    this.clearScheduledPiWebStatusRefresh();
+    this.piWebStatus.stop();
     if (this.workspaceDeletionPollTimer !== undefined) window.clearInterval(this.workspaceDeletionPollTimer);
     this.workspaceDeletionPollTimer = undefined;
     if (this.reconnectingRecheck !== undefined) globalThis.clearTimeout(this.reconnectingRecheck);
     this.reconnectingRecheck = undefined;
-    this.projects.dispose();
-    this.workspaces.dispose();
-    this.machines.dispose();
+    this.releaseQuickOpenWatches();
     this.unsubscribeSessionBoards();
-    this.sessionBoards.dispose();
-    if (this.livenessTimer !== undefined) window.clearInterval(this.livenessTimer);
-    this.livenessTimer = undefined;
     if (this.versionRecheckTimer !== undefined) window.clearInterval(this.versionRecheckTimer);
     this.versionRecheckTimer = undefined;
     window.removeEventListener("online", this.onBrowserOnline);
-    this.pluginRetry.dispose();
     window.removeEventListener("pointerdown", this.onInteractionLivenessProbe, { capture: true });
     window.removeEventListener("pointerdown", this.onReaderInput, { capture: true });
     window.removeEventListener("keydown", this.onReaderInput, { capture: true });
     document.removeEventListener("visibilitychange", this.onDocumentVisibilityChange);
     window.removeEventListener("pagehide", this.onPageHide);
+    /** Last of what holds the client, and before the Undo window settles: it settles against a closed client, as it did when these were disposed one by one. */
+    this.conversationService.dispose();
+    this.client.dispose();
+    this.releaseClientPage?.();
+    this.releaseClientPage = undefined;
     this.instantActions.endWindow();
     this.instantActions.dispose();
-    this.sessions.stopOutbox();
     this.clearPendingRemoteRouteRestore();
     super.disconnectedCallback();
   }
 
   private setState(patch: Partial<AppState>) {
-    if (patch.messages !== undefined) patch = { ...patch, messages: oneRowPerIdentity(patch.messages) };
-    if (!patchChangesState(this.state, patch)) return;
-    const previous = this.state;
-    this.state = { ...this.state, ...patch };
-    if (patch.machines !== undefined) setDirectMachines(directMachinesOf(patch.machines));
-    if (selectedChatIdentity(previous) !== selectedChatIdentity(this.state)) {
-      this.committedChatIdentity = undefined;
-      this.readyChatIdentity = undefined;
-      this.endMessageStatusClaimOffScreen();
-    }
-    this.announceSessionSelection(previous, this.state);
-    this.noteOpenedSession(previous, this.state);
-    this.releaseHeldStream(previous, this.state);
-    if (previous.sessionStatuses !== this.state.sessionStatuses) this.pluginFleet.knownStatuses(selectedMachineId(this.state), Object.values(this.state.sessionStatuses));
-    this.syncUnreadSessionIds();
-    this.handleActivityTransition(previous, this.state);
-    if (listingSelectionChanged(previous, this.state)) this.workspaces.selectionChanged();
-    this.handleWorkspaceChange(previous, this.state);
-    if (workspaceDeletionRunsKey(previous) !== workspaceDeletionRunsKey(this.state)) {
-      this.cancelWorkspaceDeletionRetry();
-      if (Object.keys(this.state.workspaceDeletionRuns).length > 0) this.setState({ workspaceDeletionRuns: {} });
-      void this.refreshWorkspaceDeletionRuns();
-    }
-    this.handleMachineChange(previous, this.state);
-    if (machineActivitySubscriptionInputsChanged(previous, this.state)) this.syncMachineActivitySubscriptions();
-    if (machineUnreadInputsChanged(previous, this.state)) this.syncSessionUnreadMachines();
+    this.client.setState(patch);
+  }
+
+  /** What this app answers for the plugins' host: its dialog surface, its own actions, its navigation and its machine dialogs. */
+  private pluginHostPorts(): PluginHostPorts {
+    return {
+      pluginsChanged: () => { this.requestUpdate(); },
+      rereadConfig: () => this.loadClientConfig(),
+      failuresChanged: () => { this.requestUpdate(); },
+      dialogs: { showDialog: (dialog) => this.openPluginDialog(dialog) },
+      corePlugin,
+      openPage: (pageId) => { this.goTo(pageId); },
+      presents: (kind) => !UNDRAWN_KINDS.has(kind),
+      openSession: (target, signal) => this.openSessionFromQuickSwitcher(target.sessionId, target.machineId, signal),
+      readPiWebStatus: (machineId, options) => this.piWebStatusController.read(machineId, options),
+      updateStarted: (machineId) => { this.followStartedUpdate(machineId); },
+      management: {
+        addMachine: () => {
+          const action = this.plugins.getReservedAction(this.createPluginRuntimeContext(), "add-machine");
+          if (action === undefined) return false;
+          this.runAction(action);
+          return true;
+        },
+        renameMachine: (machine) => { this.renamingMachine = machine; },
+        removeMachine: (machine) => { this.removeMachine(machine); },
+      },
+    };
   }
 
   /**
-   * A message-status claim belongs to the session it was about. When the reader leaves that
-   * session the episode ends, so coming back never shows a claim counted from before: it would skip
-   * the row's grace on a link that may well have recovered meanwhile (review of b469d48b).
+   * What this app answers for the client and where it follows the client's changes. The order the
+   * client calls these in is the order this app's own reactions ran in when they shared one method
+   * with the client's.
    */
-  private endMessageStatusClaimOffScreen(): void {
-    const claim = this.state.messageStatusUnanswered;
-    if (claim === undefined) return;
-    if (messageStatusUnanswered(claim, { machineId: selectedMachineId(this.state), sessionId: this.state.selectedSession?.id }) !== undefined) return;
-    this.setState({ messageStatusUnanswered: undefined });
+  private clientPorts(): ClientPorts {
+    return {
+      changed: () => { this.requestUpdate(); },
+      visible: () => document.visibilityState === "visible",
+      updateUrl: (options) => { this.updateUrl(options); },
+      urlSessionId: () => readRoute().sessionId,
+      readFence: (key, side) => this.chatView?.readingFence(key, side),
+      unreadChanged: machineId => {
+        if (selectedMachineId(this.state) !== machineId) return;
+        this.syncUnreadSessionIds();
+        this.syncSelectedSessionReadState();
+      },
+      readPins: id => this.readMachinePins(id),
+      pinsChanged: (id, answer) => { if (answer !== undefined) this.applyMachinePins(id, answer); },
+      replacePromptEditorText: async ({ machineId, sessionId, text, mode }) => {
+        await this.updateComplete;
+        if (selectedMachineId(this.state) !== machineId || this.state.selectedSession?.id !== sessionId) return;
+        if (mode === "paste") this.promptEditor?.pasteText(text);
+        else this.promptEditor?.replaceText(text);
+      },
+      returnWords: (scope, words) => { this.returnWords(scope, words); },
+      returnQueuedToComposer: (scope, messages, lines) => this.returnQueued(scope, messages, lines),
+      selectedSessionReady: ({ machineId, session }) => { void this.commitReadyChatAfterRender(machineId, session); },
+      noteDialogOpening: () => { this.pushModalLayerFrame(); },
+      opensPreferredSession: () => !this.appShell.isMobileNavigationLayout,
+      projectsListingChanged: () => { this.onProjectsListingChange(); },
+      opening: {
+        move: (machineId) => this.moveToMachine(machineId, { updateUrl: false }),
+        present: (session) => {
+          this.keepNavigateEntryUnder({ sessionId: session.id });
+          this.closeNavigate();
+          this.quickSwitcherOpen = false;
+          this.showView("chat", { updateUrl: false });
+        },
+        recordSelection: () => { this.updateUrl({ forcePush: true }); },
+        reconcileMove: () => { this.nameMachineAfterSupersededMove(); },
+      },
+      ...pluginClientPorts(() => this.pluginHost),
+      conversationLeft: () => {
+        this.committedChatIdentity = undefined;
+        this.readyChatIdentity = undefined;
+      },
+      selectionChanged: (previous, next) => {
+        this.pluginHost.selectionChanged(previous, next);
+        this.noteOpenedSession(previous, next);
+      },
+      activityChanged: (previous, next) => {
+        this.syncUnreadSessionIds();
+        this.handleActivityTransition(previous, next);
+      },
+      workspaceChanged: (previous, next) => {
+        this.handleWorkspaceChange(previous, next);
+        if (workspaceDeletionRunsKey(previous) === workspaceDeletionRunsKey(this.state)) return;
+        this.cancelWorkspaceDeletionRetry();
+        if (Object.keys(this.state.workspaceDeletionRuns).length > 0) this.setState({ workspaceDeletionRuns: {} });
+        void this.refreshWorkspaceDeletionRuns();
+      },
+      machineLeaving: () => {
+        this.mirrorSessionBoard();
+        const pendingMachineId = this.pendingRemoteRouteRestore?.machineId ?? "local";
+        if (pendingMachineId !== selectedMachineId(this.state)) this.clearPendingRemoteRouteRestore();
+      },
+      machineEntered: () => {
+        this.activeTerminals.clear();
+        this.sessionCleanupDialog = undefined;
+        this.setState({ piWebStatus: undefined });
+        this.schedulePiWebStatusRefresh();
+        void this.pluginHost.loadPluginsForSelectedMachine();
+      },
+      rosterChanged: (previous, next) => { if (machineUnreadInputsChanged(previous, next)) this.syncSessionUnreadMachines(); },
+      // Read once on the first connect too, not only when re-establishing: a
+      // fresh page load is exactly when the user is looking for the work the
+      // last restart cut off. Re-entries after a machine switch arrive here
+      // as well and get re-read semantics, not boot semantics.
+      realtimeConnecting: (machineId) => { this.refreshInterruptedRuns(machineId); },
+      realtimeOpened: (machineId) => {
+        this.recheckAfterSocketOpen();
+        this.refreshInterruptedRuns(machineId, { adoptEmpty: false });
+      },
+      // This runs once the machine's first frame arrived (RealtimeSocket
+      // prove), yet it still retires no claim itself: the reads below fire
+      // the reports that are allowed to retire claims, each for the fact it
+      // read.
+      realtimeFirstOpen: (machineId) => {
+        void this.sessionUnread.refresh(machineId);
+        this.refreshMachinePins(machineId);
+        const workspace = this.state.selectedWorkspace;
+        if (workspace !== undefined) void this.refreshActiveTerminals(workspace);
+      },
+      activityFirstOpen: (machineId) => {
+        void this.sessionUnread.refresh(machineId);
+        this.refreshMachinePins(machineId);
+      },
+      rereadAnnounced: (machineId) => {
+        this.refreshMachinePins(machineId);
+        this.pluginHost.followPluginChanges(machineId);
+        const reads: Promise<unknown>[] = [this.sessionUnread.refresh(machineId)];
+        const workspace = machineId === selectedMachineId(this.state) ? this.state.selectedWorkspace : undefined;
+        if (workspace === undefined) return reads;
+        reads.push(this.refreshActiveTerminals(workspace));
+        this.applyWorkspaceChanged(machineId, workspace.path);
+        return reads;
+      },
+      machineKeepsChanged: (machineId, event) => {
+        if (event.type === "pins.changed") this.refreshMachinePins(machineId);
+        else if (event.type === "plugins.changed") this.pluginHost.followPluginChanges(machineId);
+        else this.sessionUnread.applyEvent(machineId, event);
+      },
+      workspaceEvent: (machineId, event) => {
+        if (event.type === "workspace.changed") {
+          this.applyWorkspaceChanged(machineId, event.cwd);
+          return;
+        }
+        this.applyTerminalEvent(event);
+        if (event.type === "terminal.exited") void this.refreshWorkspaceDeletionRuns();
+      },
+    };
   }
 
   /**
@@ -2009,7 +1894,7 @@ export class PiWebApp extends LitElement {
    * loop, which reports its own finish.
    */
   private async loadProjectsAndRestoreRoute(): Promise<boolean> {
-    this.dropReloadMarker();
+    dropReloadMarker();
     const intent = this.navigation.latest();
     this.restoreSettingsRoute();
     const route = readRoute();
@@ -2050,16 +1935,10 @@ export class PiWebApp extends LitElement {
     return true;
   }
 
-  /**
-   * Both sockets verify themselves; a stale one closes and reconnects, and the
-   * reconnect is what refetches whatever was missed. The session socket also asks
-   * for what was missed, without reconnecting, after its quiet window T of silence
-   * (B7). Skipped while the tab is hidden, where the resume path takes over.
-   */
+  /** A sign of the reader or of the link: ask the client's sockets now. Not while the tab is hidden, where the resume path takes over. */
   private checkSocketLiveness(): void {
     if (document.visibilityState !== "visible") return;
-    this.realtime.checkLiveness();
-    this.sessions.checkSocketLiveness();
+    this.client.checkLiveness();
   }
 
   private handleBrowserResumeSignal(): void {
@@ -2070,8 +1949,7 @@ export class PiWebApp extends LitElement {
     // socket dropped by a proxy or NAT without a FIN stays OPEN in the browser
     // and fires no close event. Both sockets check themselves and reconnect,
     // which is also what refetches whatever was missed.
-    this.realtime.checkLiveness();
-    this.sessions.checkSocketLiveness();
+    this.client.checkLiveness();
     this.schedulePiWebStatusRefresh();
     this.retryPendingRemoteRouteRestoreSoon();
   }
@@ -2093,18 +1971,8 @@ export class PiWebApp extends LitElement {
     ]);
   }
 
-  private schedulePiWebStatusRefresh(delayMs = PI_WEB_STATUS_DEFER_MS, options: { readonly fresh?: boolean } = {}): void {
-    this.clearScheduledPiWebStatusRefresh();
-    this.piWebStatusDeferredTimer = window.setTimeout(() => {
-      this.piWebStatusDeferredTimer = undefined;
-      void this.piWebStatusController.refresh(options);
-    }, delayMs);
-  }
-
-  private clearScheduledPiWebStatusRefresh(): void {
-    if (this.piWebStatusDeferredTimer === undefined) return;
-    window.clearTimeout(this.piWebStatusDeferredTimer);
-    this.piWebStatusDeferredTimer = undefined;
+  private schedulePiWebStatusRefresh(delayMs?: number, options?: { readonly fresh?: boolean }): void {
+    this.piWebStatus.schedule(delayMs, options);
   }
 
   /**
@@ -2137,14 +2005,11 @@ export class PiWebApp extends LitElement {
    * would undo the pick it carries, so such a read does not adopt the theme.
    */
   private async loadClientConfig(): Promise<void> {
-    const writesStarted = this.sharedThemeWritesStarted;
-    const quiet = this.sharedThemeWritesPending === 0;
+    const adoptSharedTheme = this.appearance.configRead();
     try {
       const config = (await configApi.config()).effectiveConfig;
       this.applyClientConfig(config);
-      if (quiet && this.sharedThemeWritesPending === 0 && writesStarted === this.sharedThemeWritesStarted) {
-        this.adoptSharedTheme(config.theme);
-      }
+      adoptSharedTheme(config.theme);
     } catch (error) {
       console.warn("Failed to load PI WEB config", error);
     }
@@ -2179,7 +2044,9 @@ export class PiWebApp extends LitElement {
   private async refreshCurrentWorkspaceSurface(): Promise<void> {
     const workspace = this.state.selectedWorkspace;
     const tool = this.state.mainView !== "chat" && this.state.mainView !== "navigation" ? this.state.mainView : this.state.workspaceTool;
-    const resolved = this.plugins.resolveWorkspacePanelRouteId(tool, selectedMachineId(this.state));
+    const route = this.pageRoute(tool);
+    if (route !== undefined && (route.global || route.id === undefined)) return;
+    const resolved = route?.id;
     if (resolved !== undefined && resolved === this.workspaceTerminalPage() && workspace !== undefined) await this.refreshActiveTerminals(workspace);
     else await this.invalidateWorkspacePanels(resolved);
   }
@@ -2247,20 +2114,10 @@ export class PiWebApp extends LitElement {
    * and the reader got the identical page back, so the strip stayed up and offered the reload
    * again - a loop with no way out of it (owner, 2026-11-23: "reload should pull it again").
    * A fresh query string is a new navigation for every cache in between; the route itself is
-   * untouched, and the page's start-up drops the marker (`dropReloadMarker`).
+   * untouched, and the page's start-up drops the marker (`dropReloadMarker`, reloadMarker.ts).
    */
   private hardReloadApp(): void {
-    const url = new URL(window.location.href);
-    url.searchParams.set("__reload", String(Date.now()));
-    window.location.replace(url.toString());
-  }
-
-  /** The reload's own marker is spent once the page is up, so a bookmark or a shared address does not carry it. */
-  private dropReloadMarker(): void {
-    const address = new URL(window.location.href);
-    if (!address.searchParams.has("__reload")) return;
-    address.searchParams.delete("__reload");
-    window.history.replaceState(window.history.state, "", address.toString());
+    window.location.replace(reloadAddress(window.location.href, Date.now()));
   }
 
   private async restoreRoute() {
@@ -2283,7 +2140,7 @@ export class PiWebApp extends LitElement {
     this.restoringRouteTerminalId = routeSurface.selectedTerminalId;
     try {
       await this.restoreRouteMachine(parsedRoute);
-      await this.loadPluginsForSelectedMachine();
+      await this.pluginHost.loadPluginsForSelectedMachine();
       if (!this.isCurrentRouteRestore(restoreSeq, intent)) return;
       const route = resolveAppRoute(parsedRoute, (value) => this.resolvePageRouteId(value));
       const mainView = this.resolveRestoredMainView(restoredMainView) ?? route.view ?? this.defaultRouteView(route);
@@ -2555,8 +2412,11 @@ export class PiWebApp extends LitElement {
   }
 
   private async refreshRestoredWorkspaceTool(tool: QualifiedContributionId | undefined): Promise<void> {
-    if (tool === undefined || tool === this.workspaceTerminalPage()) return;
-    await this.invalidateWorkspacePanels(tool);
+    if (tool === undefined) return;
+    const route = this.pageRoute(tool);
+    if (route?.global === true || (route !== undefined && route.id === undefined)) return;
+    const resolved = route?.id ?? tool;
+    if (resolved !== this.workspaceTerminalPage()) await this.invalidateWorkspacePanels(resolved);
   }
 
   private resolveRestoredMainView(view: AppState["mainView"] | undefined): AppState["mainView"] | undefined {
@@ -2569,10 +2429,17 @@ export class PiWebApp extends LitElement {
     return this.plugins.resolveWorkspacePanelRouteId(WORKSPACE_TERMINAL_SLOT, selectedMachineId(this.state));
   }
 
-  /** A route's page: a project page, else a global page, on the selected machine. */
+  /** A stored provider can be loaded but unavailable in this folder. Keep its choice instead of falling through to the first panel. */
+  private pageRoute(value: string = this.state.workspaceTool) {
+    const route = this.plugins.resolvePageRoute(pageAddress(value), selectedMachineId(this.state));
+    if (route?.kind !== "alias" || route.global || route.id === undefined || route.choice.preferred === "") return route;
+    return this.visibleWorkspacePanels().some(panel => panel.id === route.id) ? route : { ...route, id: undefined };
+  }
+
   private resolvePageRouteId(value: string): QualifiedContributionId | undefined {
-    const machineId = selectedMachineId(this.state);
-    return this.plugins.resolveWorkspacePanelRouteId(value, machineId) ?? this.plugins.resolveGlobalPanelRouteId(value, machineId);
+    const route = this.pageRoute(value);
+    if (route?.kind === "alias" && (route.candidates.length > 1 || route.choice.preferred !== "")) return pendingPageId(route.choice.name);
+    return route?.id;
   }
 
   private async withChatScrollTransition(action: () => Promise<void>, shouldComplete: () => boolean = () => true) {
@@ -2586,7 +2453,7 @@ export class PiWebApp extends LitElement {
     await nextFrame();
     if (!shouldComplete()) return;
     this.chatView?.restoreScrollPosition();
-    if (this.shouldAutoFocusPrompt()) this.promptEditor?.focusInput();
+    if (this.shadowRoot?.activeElement?.localName !== "workspace-panel" && this.shouldAutoFocusPrompt()) this.promptEditor?.focusInput();
   }
 
   private shouldAutoFocusPrompt(): boolean {
@@ -2699,21 +2566,9 @@ export class PiWebApp extends LitElement {
     this.openWorkspaceTool(WORKSPACE_TERMINAL_SLOT);
   }
 
-  private terminalCommandRunsForOrigin(origin: string, machineId = selectedMachineId(this.state)): TerminalCommandRunsInternalRuntime {
-    const key = machineScopedKey(machineId, origin);
-    const existing = this.terminalCommandRunRuntimes.get(key);
-    if (existing !== undefined) return existing;
-    const runtime = createTerminalCommandRunsRuntime(origin, {
-      api: {
-        runTerminalCommand: (runtimeOrigin, input) => terminalsApi.runTerminalCommand(runtimeOrigin, input, machineId),
-        listCommandRuns: (filter) => terminalsApi.listCommandRuns(filter, machineId),
-        getCommandRun: (runId) => terminalsApi.getCommandRun(runId, machineId),
-      },
-      openTerminal: (workspace, options) => { void this.openRuntimeTerminal(machineId, workspace, options); },
-      stillWanted: () => { const intent = this.navigation.latest(); return () => this.navigation.isCurrent(intent); },
-    });
-    this.terminalCommandRunRuntimes.set(key, runtime);
-    return runtime;
+  /** The command runs the app itself asks about (origin `core`); a page's, a task's and an action's are made with their contexts. */
+  private terminalCommandRunsForOrigin(origin: string, machineId: string): TerminalCommandRunsInternalRuntime {
+    return machineCommandRuns(this.client, origin, machineId, { open: (workspace, options) => { void this.openRuntimeTerminal(machineId, workspace, options); } });
   }
 
   /** Opens the terminal a run asked for; a reader who moved on while it was prepared stays where they are (D8). */
@@ -2756,7 +2611,7 @@ export class PiWebApp extends LitElement {
   }
 
   private terminalWorkspaceKey(workspace: Workspace): string {
-    return `${selectedMachineId(this.state)}:${workspace.path}`;
+    return workspaceTargetKey(this.state, workspace);
   }
 
   /** The reader chose a view: it supersedes any open still loading (D8). */
@@ -2935,9 +2790,14 @@ export class PiWebApp extends LitElement {
   }
 
   private handleWorkspaceChange(previous: AppState, next: AppState) {
-    if (previous.selectedWorkspace?.id === next.selectedWorkspace?.id) return;
+    const sameTarget = (previous.selectedMachine === next.selectedMachine && previous.machines === next.machines) || machineTarget(previous) === machineTarget(next);
+    if (!sameTarget && selectedMachineId(previous) === selectedMachineId(next)) this.selectedMachineTerminal = undefined;
+    const before = previous.selectedWorkspace;
+    const after = next.selectedWorkspace;
+    if (before === undefined && after === undefined) return;
+    if (sameTarget && before?.id === after?.id && before?.projectId === after?.projectId && before?.path === after?.path) return;
     this.terminalAutoStartWorkspaceId = undefined;
-    this.activeTerminalIds.clear();
+    this.activeTerminals.clear();
     const selectedTerminalId = this.routeRestoreInProgress ? this.restoringRouteTerminalId : next.selectedWorkspace === undefined ? undefined : this.terminalSelection.latestTerminalId(this.terminalWorkspaceKey(next.selectedWorkspace));
     this.setState({ activeTerminalCount: 0, selectedTerminalId });
     if (!this.routeRestoreInProgress) {
@@ -2999,146 +2859,6 @@ export class PiWebApp extends LitElement {
     }, delayMs));
   }
 
-  /**
-   * The documented `connection-changed` fact: the selected machine's announcements socket opened or
-   * went away, for that machine. Nothing is said before it first opens, which is not a drop.
-   */
-  private announceConnection(): void {
-    const machineId = selectedMachineId(this.state);
-    const connected = this.realtime.phaseFor(machineId).kind === "open";
-    const announced = this.announcedConnection;
-    if (announced === undefined ? !connected : announced.machineId === machineId && announced.connected === connected) return;
-    this.announcedConnection = { machineId, connected };
-    this.plugins.emit({ kind: "connection-changed", machineId, connected });
-  }
-
-  private connectRealtime(): void {
-    const machineId = selectedMachineId(this.state);
-    // Read once on the first connect too, not only when re-establishing: a
-    // fresh page load is exactly when the user is looking for the work the
-    // last restart cut off. Re-entries after a machine switch arrive here
-    // as well and get re-read semantics, not boot semantics.
-    this.refreshInterruptedRuns(machineId);
-    this.realtime.connect(
-      (event) => { this.handleRealtimeEvent(machineId, event); },
-      () => {
-        this.recheckAfterSocketOpen();
-        this.refreshInterruptedRuns(machineId, { adoptEmpty: false });
-        void this.sessions.askAgainForUnnamedStarts(machineId);
-        if (this.openMissedSome(machineId)) {
-          this.rereadAnnounced(machineId);
-          return;
-        }
-        // This runs once the machine's first frame arrived (RealtimeSocket
-        // prove), yet it still retires no claim itself: the reads below fire
-        // the reports that are allowed to retire claims, each for the fact it
-        // read.
-        void this.sessionUnread.refresh(machineId);
-        this.refreshMachinePins(machineId);
-        // Status updates that landed during the gap are gone for good, so this
-        // has to overwrite what the browser holds rather than fill gaps: a
-        // session that finished while disconnected kept its "working" state
-        // until the page was reloaded.
-        void this.sessions.hydrateSessionStatuses(machineId, { replaceKnown: true });
-        // The list itself can be stale too - sessions created, renamed or
-        // archived during the gap were announced on the socket that was down.
-        void this.sessions.refreshCurrentWorkspaceSessions(machineId);
-        const workspace = this.state.selectedWorkspace;
-        if (workspace !== undefined) void this.refreshActiveTerminals(workspace);
-      },
-      machineId,
-      () => { this.rereadAnnounced(machineId); },
-    );
-  }
-
-  /** The machines a socket of this page has opened for. */
-  private readonly machinesHeard = new Set<string>();
-
-  /**
-   * Whether this open follows a time the page heard the machine before (state-diagram D5, "A reopen
-   * is a miss too"): a reopen of the same socket, or a handoff between the machine's sockets on a
-   * machine switch, when frames went to no socket for one handshake. The page's first open of a
-   * machine is not: the boot reads its board once already (`loadQuickSwitcherData`).
-   */
-  private openMissedSome(machineId: string): boolean {
-    const heard = this.machinesHeard.has(machineId);
-    this.machinesHeard.add(machineId);
-    return heard;
-  }
-
-  /**
-   * A machine's global socket lost an announcement (state-diagram D5, "A lost announcement is
-   * noticed"): read again everything its frames keep live, once. Each frame kind and what heals it:
-   * `sessions.unread` the unread set; `pins.changed` the pins; `plugins.changed` the plugin manifest; `machine.status` (projects and
-   * workspaces ride it) a fresh snapshot; `session.name` and `session.created` the board and, on
-   * the machine in use, its workspace's sessions; `status.update` and `activity.update` its
-   * statuses; terminal frames its terminals; `workspace.changed` its open workspace panels.
-   * `notifications.summary` and `session.startup` keep nothing a read could restore.
-   */
-  private rereadAnnounced(machineId: string): void {
-    void this.announcedRereads.request(machineId, () => this.readAnnounced(machineId)).catch(() => undefined);
-  }
-
-  /** One pass of `rereadAnnounced`: a burst of losses on a lossy link shares it, and asks for at most one more after it (review of 2dcf8caa). */
-  private async readAnnounced(machineId: string): Promise<void> {
-    this.pluginFleet.forgetMachine(machineId);
-    this.refreshMachinePins(machineId);
-    this.followPluginChanges(machineId);
-    this.sessionBoards.missedAnnouncements(machineId);
-    const reads: Promise<unknown>[] = [this.sessionUnread.refresh(machineId), this.machineStatus.refresh(machineId)];
-    if (machineId === selectedMachineId(this.state)) {
-      const workspace = this.state.selectedWorkspace;
-      reads.push(this.sessions.hydrateSessionStatuses(machineId, { replaceKnown: true }), this.sessions.refreshCurrentWorkspaceSessions(machineId));
-      if (workspace !== undefined) {
-        reads.push(this.refreshActiveTerminals(workspace));
-        this.applyWorkspaceChanged(machineId, workspace.path);
-      }
-    }
-    await Promise.allSettled(reads);
-  }
-
-  private readonly announcedRereads = new TrailingRefreshCoordinator<string>();
-
-  private syncMachineActivitySubscriptions(): void {
-    const desiredMachineIds = this.machineActivitySubscriptionIds();
-    for (const [machineId, socket] of this.machineRealtimeSockets.entries()) {
-      if (desiredMachineIds.has(machineId)) continue;
-      socket.close();
-      this.machineRealtimeSockets.delete(machineId);
-    }
-    for (const machineId of desiredMachineIds) {
-      if (this.machineRealtimeSockets.has(machineId)) continue;
-      const socket = new RealtimeSocket();
-      socket.connect(
-        (event) => { this.handleMachineActivityEvent(machineId, event); },
-        () => {
-          if (this.openMissedSome(machineId)) {
-            this.rereadAnnounced(machineId);
-            return;
-          }
-          void this.sessionUnread.refresh(machineId);
-          this.refreshMachinePins(machineId);
-        },
-        machineId,
-        () => { this.rereadAnnounced(machineId); },
-      );
-      this.machineRealtimeSockets.set(machineId, socket);
-    }
-  }
-
-  private closeMachineActivitySockets(): void {
-    for (const socket of this.machineRealtimeSockets.values()) socket.close();
-    this.machineRealtimeSockets.clear();
-  }
-
-  private machineActivitySubscriptionIds(): Set<string> {
-    const selected = selectedMachineId(this.state);
-    return new Set(this.state.machines
-      .filter((machine) => machine.id !== selected)
-      .filter((machine) => shouldRefreshMachineActivity(machine, this.state.machineStatuses[machine.id]))
-      .map((machine) => machine.id));
-  }
-
   private refreshWorkspaceChangedWhileHidden(): void {
     const deferred = this.workspaceChangedWhileHidden;
     this.workspaceChangedWhileHidden = undefined;
@@ -3157,75 +2877,17 @@ export class PiWebApp extends LitElement {
     if (verdict.kind === "defer") this.workspaceChangedWhileHidden = verdict.scope;
   }
 
-  private handleMachineActivityEvent(machineId: string, event: BrowserRealtimeEvent): void {
-    this.pluginFleet.machineFrame(machineId, event);
-    this.applyBoardEvent(machineId, event);
-    if (event.type === "pins.changed") this.refreshMachinePins(machineId);
-    else if (event.type === "plugins.changed") this.followPluginChanges(machineId);
-    else if (event.type === "sessions.unread") this.sessionUnread.applyEvent(machineId, event);
-    else if (event.type === "machine.status") this.machineStatus.apply(machineId, event.status);
-  }
-
-  private handleRealtimeEvent(machineId: string, event: BrowserRealtimeEvent): void {
-    this.pluginFleet.machineFrame(machineId, event);
-    if (event.type === "pins.changed") this.refreshMachinePins(machineId);
-    else if (event.type === "plugins.changed") this.followPluginChanges(machineId);
-    else if (event.type === "sessions.unread") this.sessionUnread.applyEvent(machineId, event);
-    else if (event.type === "machine.status") this.machineStatus.apply(machineId, event.status);
-    else if (event.type === "workspace.changed") this.applyWorkspaceChanged(machineId, event.cwd);
-    else if (isTerminalEvent(event)) {
-      this.applyTerminalEvent(event);
-      if (event.type === "terminal.exited") void this.refreshWorkspaceDeletionRuns();
-    } else {
-      this.applyBoardEvent(machineId, event);
-      this.sessions.applyGlobalEvent(event);
-    }
-  }
-
-  private applyBoardEvent(machineId: string, event: BrowserRealtimeEvent): void {
-    const boardEvent = boardEventOf(event);
-    if (boardEvent !== undefined) this.sessionBoards.applyEvent(machineId, boardEvent);
-  }
-
   private applyTerminalEvent(event: TerminalUiEvent): void {
-    const workspace = this.state.selectedWorkspace;
-    if (workspace === undefined) return;
-    const cwd = event.type === "terminal.closed" ? event.cwd : event.terminal.cwd;
-    if (cwd !== workspace.path) return;
-    if (event.type === "terminal.created" && !event.terminal.exited) this.activeTerminalIds.add(event.terminal.id);
-    else this.activeTerminalIds.delete(event.type === "terminal.closed" ? event.terminalId : event.terminal.id);
+    if (!this.activeTerminals.note(event)) return;
     if (event.type === "terminal.closed") {
       this.terminalSelection.forgetTerminal(event.terminalId);
       if (this.state.selectedTerminalId === event.terminalId) this.selectTerminal(undefined, { replace: true });
     }
-    this.setState({ activeTerminalCount: this.activeTerminalIds.size });
+    this.activeTerminals.publish();
   }
 
-  private async refreshActiveTerminals(workspace: Workspace): Promise<void> {
-    const machineId = selectedMachineId(this.state);
-    try {
-      const terminals = await terminalsApi.terminals(workspace.projectId, workspace.id, machineId);
-      if (selectedMachineId(this.state) !== machineId || this.state.selectedWorkspace?.id !== workspace.id) return;
-      this.activeTerminalIds.clear();
-      for (const terminal of terminals) {
-        if (!terminal.exited) this.activeTerminalIds.add(terminal.id);
-      }
-      this.setState({ activeTerminalCount: this.activeTerminalIds.size });
-    } catch (error) {
-      // A late background failure must not paint its machine's complaint
-      // onto the machine the reader has since switched to - the same rule
-      // the health, runtime and project refreshes already run.
-      if (selectedMachineId(this.state) !== machineId || this.state.selectedWorkspace?.id !== workspace.id) return;
-      this.setState(errorNoticePatch(error));
-    }
-  }
-
-  /** Leaving a session ends the page's hold on its stream, so a run of it still open is no longer heard throughout. */
-  private releaseHeldStream(previous: AppState, next: AppState): void {
-    const left = previous.selectedSession;
-    if (left === undefined) return;
-    const machineId = selectedMachineId(previous);
-    if (machineId !== selectedMachineId(next) || left.id !== next.selectedSession?.id) this.pluginFleet.streamLost(machineId, left.id);
+  private refreshActiveTerminals(workspace: Workspace): Promise<void> {
+    return this.activeTerminals.refresh(workspace);
   }
 
   /** A session that came on screen goes to the front of this browser's recent opens. */
@@ -3236,47 +2898,58 @@ export class PiWebApp extends LitElement {
     this.recentOpens = noteRecentOpen(selectedMachineId(next), sessionId, Date.now());
   }
 
-  private announceSessionSelection(previous: AppState, next: AppState): void {
-    const facts = sessionSelectionFacts({ machineId: selectedMachineId(previous), session: previous.selectedSession }, { machineId: selectedMachineId(next), session: next.selectedSession });
-    for (const fact of facts) this.plugins.emit(fact);
-  }
-
   private handleActivityTransition(previous: AppState, next: AppState) {
     if (sessionWorkSettled(previous, next)) {
       this.refreshSelectedWorkspaceTool(this.state.workspaceTool);
       /** A reload that waited for the turn may go now. */
       this.reloadWhenIdle();
-      const sessionId = this.state.selectedSession?.id;
-      if (typeof sessionId === "string" && sessionId !== "") {
-        this.plugins.emit({ kind: "session-activity-settled", sessionId, machineId: selectedMachineId(this.state) });
-      }
+      this.pluginHost.workSettled();
     }
   }
 
-  private handleMachineChange(previous: AppState, next: AppState): void {
-    if ((previous.selectedMachine?.id ?? "local") === (next.selectedMachine?.id ?? "local")) return;
-    this.mirrorSessionBoard();
-    const pendingMachineId = this.pendingRemoteRouteRestore?.machineId ?? "local";
-    if (pendingMachineId !== (next.selectedMachine?.id ?? "local")) this.clearPendingRemoteRouteRestore();
-    this.sessions.clearActiveSession();
-    this.realtime.close();
-    this.connectRealtime();
-    this.activeTerminalIds.clear();
-    this.sessionCleanupDialog = undefined;
-    this.setState({ piWebStatus: undefined });
-    this.schedulePiWebStatusRefresh();
-    void this.loadPluginsForSelectedMachine();
+  private refreshSelectedWorkspaceTool(tool: QualifiedContributionId): void {
+    const route = this.pageRoute(tool);
+    if (route?.id === undefined || route.global || route.id === this.workspaceTerminalPage()) return;
+    void this.invalidateWorkspacePanels(route.id);
   }
 
-  private refreshSelectedWorkspaceTool(tool: QualifiedContributionId): void {
-    const resolved = this.plugins.resolveWorkspacePanelRouteId(tool, selectedMachineId(this.state));
-    if (resolved === undefined || resolved === this.workspaceTerminalPage()) return;
-    void this.invalidateWorkspacePanels(resolved);
+  /** Do not apply an old button to a new machine, visit, route, or a replacement activation with the same id. */
+  private pageChoice(): PageChoice | undefined {
+    const route = this.pageRoute();
+    if (route?.kind !== "alias" || route.id !== undefined) return undefined;
+    const { choice, candidates } = route;
+    const target = () => this.state.selectedWorkspace === undefined
+      ? machineTarget(this.state) : workspaceTargetKey(this.state, this.state.selectedWorkspace);
+    const key = target();
+    const { selectedProject, workspaceTool } = this.state;
+    const visit = this.conversation.current();
+    const available = (id: string) => {
+      const candidate = candidates.find(item => item.id === id);
+      return candidate !== undefined && (candidate.global || this.visibleWorkspacePanels().some(panel => panel === candidate.panel));
+    };
+    return {
+      name: choice.name,
+      preferred: choice.preferred,
+      options: choice.providers.map(({ id, label }) => ({ id, label, available: available(id) })),
+      choose: id => {
+        const state = this.state;
+        if (!this.isConnected || state.workspaceTool !== workspaceTool || target() !== key
+          || state.selectedProject?.id !== selectedProject?.id || this.conversation.current() !== visit) return undefined;
+        const active = this.pageRoute();
+        const original = candidates.find(item => item.id === id);
+        if (active?.kind !== "alias" || active.id !== undefined || original === undefined || !available(id)
+          || !active.candidates.some(item => item.panel === original.panel)) return undefined;
+        active.choice.choose(id);
+        this.requestUpdate();
+        if (!original.global) this.refreshSelectedWorkspaceTool(original.panel.id);
+        return original.panel.id;
+      },
+    };
   }
 
   private renderWorkspacePanel() {
     const workspace = this.state.selectedWorkspace;
-    const panelContext = workspace === undefined ? undefined : this.createWorkspacePanelContext(workspace);
+    const panelContext = this.workspacePages.page();
     const emptyState = workspace === undefined ? this.workspacePanelEmptyState() : undefined;
     return html`
       <workspace-panel
@@ -3285,9 +2958,10 @@ export class PiWebApp extends LitElement {
         .panelContext=${panelContext}
         .emptyState=${emptyState}
         .tool=${this.shownWorkspaceToolId()}
+        .pageChoice=${this.pageChoice()}
         .panels=${this.visibleWorkspacePanels()}
         .globalPanels=${this.activeGlobalPanels()}
-        .globalContext=${this.createGlobalPanelContext()}
+        .globalContext=${this.globalPages.page()}
         ?covered=${this.columnGoTo() && this.columnGoToOpen}
         .behindPage=${this.navigateOpen || this.machineAccessRequestId !== undefined}
         .onShownPageChange=${this.handleShownPageChange}
@@ -3603,14 +3277,14 @@ export class PiWebApp extends LitElement {
   private async addProjectOnShownMachine(): Promise<void> {
     this.navigation.begin();
     if (!(await this.moveToMachine(this.browsedMachineId()))) return;
-    await this.loadPluginsForSelectedMachine();
+    await this.pluginHost.loadPluginsForSelectedMachine();
     this.closeNavigate();
     this.openProjectDialog();
   }
 
   /** The projects a machine listed last: the selected machine's own list, or the one read while browsing it. */
   private projectsListedOn(machineId: string): readonly Project[] {
-    return machineId === selectedMachineId(this.state) ? this.state.projects : this.projects.listed(machineId) ?? [];
+    return this.projects.listedOn(machineId);
   }
 
   /**
@@ -3697,8 +3371,7 @@ export class PiWebApp extends LitElement {
     const cached = this.pinCache;
     if (cached?.machineId === machineId && cached.pinnedProjects !== undefined) {
       this.pinCache = { ...cached, pinnedProjects: ids };
-      write(machineId)
-        .then((answered) => { this.applyMachinePins(machineId, answered); })
+      void this.client.pins.write(machineId, () => write(machineId))
         .catch(() => { this.refreshMachinePins(machineId); });
       return;
     }
@@ -3715,8 +3388,7 @@ export class PiWebApp extends LitElement {
     this.pinCache = { machineId, ids };
     writePinnedSessionIds(machineId, ids);
     this.requestUpdate();
-    void sessionPinsApi.setPinned(session.id, ids.has(session.id), machineId)
-      .then((answered) => { this.applyMachinePins(machineId, answered); })
+    void this.client.pins.write(machineId, () => sessionPinsApi.setPinned(session.id, ids.has(session.id), machineId))
       .catch((error: unknown) => { this.setState(errorNoticePatch(error)); });
   }
 
@@ -3738,8 +3410,7 @@ export class PiWebApp extends LitElement {
     }
     this.requestUpdate();
     const projectId = projectPins === undefined ? undefined : scopeProjectId;
-    void sessionPinsApi.setOrder(order, machineId, projectId)
-      .then((answered) => { this.applyMachinePins(machineId, answered); })
+    void this.client.pins.write(machineId, () => sessionPinsApi.setOrder(order, machineId, projectId))
       .catch((error: unknown) => { this.setState(errorNoticePatch(error)); });
   }
 
@@ -3753,8 +3424,7 @@ export class PiWebApp extends LitElement {
     const next = togglePinnedSessionId(current, session.id);
     this.pinCache = { ...cached, projects: new Map([...projects, [projectId, next]]) };
     this.requestUpdate();
-    void sessionPinsApi.setProjectPinned(session.id, projectId, next.has(session.id), machineId)
-      .then((answered) => { this.applyMachinePins(machineId, answered); })
+    void this.client.pins.write(machineId, () => sessionPinsApi.setProjectPinned(session.id, projectId, next.has(session.id), machineId))
       .catch((error: unknown) => { this.setState(errorNoticePatch(error)); });
   }
 
@@ -3779,7 +3449,7 @@ export class PiWebApp extends LitElement {
       || this.contextSheetOpen
       || this.goToSheetOpen
       || this.state.actionPaletteOpen
-      || this.state.commandDialog !== undefined
+      || this.conversation.current()?.snapshot()?.commandChoice !== undefined
       || this.state.modelDialog !== undefined
       || this.state.thinkingDialog !== undefined
       || this.state.themeDialog !== undefined
@@ -4043,6 +3713,7 @@ export class PiWebApp extends LitElement {
 
   /** A page's name by its id, for the bar that names it. */
   private pageTitleOf(id: string | undefined): string {
+    if (id === undefined) return this.pageRoute()?.kind === "alias" ? "Choose a page" : "";
     return [...this.visibleWorkspacePanels(), ...this.activeGlobalPanels()].find((panel) => panel.id === id)?.title ?? "";
   }
 
@@ -4472,7 +4143,7 @@ export class PiWebApp extends LitElement {
   }
 
   private socketPhaseOf(machineId: string): SocketPhase {
-    return machineId === selectedMachineId(this.state) ? this.realtime.phaseFor(machineId) : this.machineRealtimeSockets.get(machineId)?.phaseFor(machineId) ?? { kind: "absent" };
+    return this.client.socketPhaseOf(machineId);
   }
 
   /** A machine's sessions as the lists show them: with the instant actions on that machine applied. */
@@ -4691,7 +4362,7 @@ export class PiWebApp extends LitElement {
    * here, which runs on every render (an unreachable machine was asked again on each one).
    */
   private stillPinnedElsewhere(machineId: string, pinnedElsewhere: readonly SessionInfo[]): readonly SessionInfo[] {
-    const answered = this.machinePinAnswers.get(machineId);
+    const answered = this.client.pins.known(machineId);
     if (answered === undefined) return pinnedElsewhere;
     const ids = machinePinView(machineId, answered).ids;
     return pinnedElsewhere.filter((session) => ids.has(session.id));
@@ -4750,13 +4421,12 @@ export class PiWebApp extends LitElement {
 
   /** The browsed machine's board as it stands: its rows only, and how much of it answered. */
   private mirrorSessionBoard(): void {
-    const machineId = this.browsedMachineId();
-    const board = this.sessionBoards.board(machineId);
+    const { machineId, board, answer } = this.directory.displayBoard(this.browsedMachineId());
     this.quickSwitcherMachineId = board === undefined ? undefined : machineId;
     this.quickSwitcherSessions = board?.sessions ?? [];
     this.quickSwitcherPinnedElsewhere = board?.pinnedElsewhere ?? [];
     this.quickSwitcherWorkspaces = board?.workspaces ?? [];
-    this.quickSwitcherBoardAnswer = this.sessionBoards.answer(machineId);
+    this.quickSwitcherBoardAnswer = answer;
     this.syncUnreadSessionIds();
   }
 
@@ -4861,11 +4531,15 @@ export class PiWebApp extends LitElement {
     if (browsed === "" || browsed === selectedMachineId(this.state)) return true;
     const target = this.state.machines.find((candidate) => candidate.id === browsed);
     if (target === undefined) {
-      this.setState(noticePatch(noticeForReader(`The machine this item lives on (${browsed}) is not in the machine list.`)));
+      this.noticeMissingMachine(browsed);
       return false;
     }
     await this.machines.selectMachine(target, options);
     return true;
+  }
+
+  private noticeMissingMachine(machineId: string): void {
+    this.setState(noticePatch(noticeForReader(`The machine this item lives on (${machineId}) is not in the machine list.`)));
   }
 
   private async continueInNewSession(session: SessionInfo, machineId: string): Promise<void> {
@@ -4873,64 +4547,16 @@ export class PiWebApp extends LitElement {
     if (forked !== undefined) await this.openSessionFromQuickSwitcher(forked, machineId);
   }
 
-  /**
-   * Open a session the reader tapped (D8, B29). The page stays where it is and the tapped row
-   * answers until the session has something to show; then the list, the header and the
-   * conversation change together. Only the latest intent commits, so a slow read the reader has
-   * since walked away from moves nothing. The tap's opening look stays until the session is open:
-   * its transcript, status and thinking levels each answered or failed (owner, 2026-10-14).
-   *
-   * A session browsed on another machine's tab lives on that machine: the app moves there
-   * first, then selects, in that order.
-   */
-  private async openSessionFromQuickSwitcher(session: SessionInfo, machineId = this.rowsMachineId()): Promise<FleetOpenResult> {
-    const key = machineSessionKey(machineId, session.id);
-    if (this.navigation.isOpening(key)) return "superseded";
-    const seq = this.navigation.begin({ key, label: sessionLabel(session) });
-    if (!this.sessions.canOpenAtOnce(session, machineId)) {
-      try {
-        await this.sessions.readFirstPage(session, machineId);
-      } catch (error) {
-        if (!isSessionNotFoundError(error)) {
-          this.navigation.fail(seq);
-          this.nameMachineAfterSupersededMove();
-          return "machineUnreachable";
-        }
-      }
-      if (!this.navigation.isCurrent(seq)) return "superseded";
+  private async openSessionFromQuickSwitcher(session: SessionInfo | string, machineId = this.rowsMachineId(), signal?: AbortSignal): Promise<FleetOpenResult> {
+    const request = typeof session === "string" ? { machineId, sessionId: session } : { machineId, session };
+    const opening = this.sessionOpener.open(request, signal);
+    const intent = this.navigation.latest();
+    const verdict = await opening;
+    if (typeof session !== "string" && this.navigation.isCurrent(intent)) {
+      if (verdict === "machineUnknown") this.noticeMissingMachine(machineId);
+      if (verdict === "folderMissing") this.setState(noticePatch(noticeForReader(FOLDER_GONE_CANNOT_OPEN)));
     }
-    const machineBefore = selectedMachineId(this.state);
-    const moved = await this.moveToMachine(machineId, { updateUrl: false });
-    if (!moved) {
-      this.navigation.fail(seq);
-      this.nameMachineAfterSupersededMove();
-      return "machineUnknown";
-    }
-    if (!this.navigation.isCurrent(seq)) {
-      if (selectedMachineId(this.state) !== machineBefore) this.nameMachineAfterSupersededMove();
-      return "superseded";
-    }
-    await this.sessions.placePendingStartRow(session, () => this.navigation.isCurrent(seq));
-    if (!this.navigation.isCurrent(seq)) return "superseded";
-    this.keepNavigateEntryUnder({ sessionId: session.id });
-    this.closeNavigate();
-    this.quickSwitcherOpen = false;
-    this.showView("chat", { updateUrl: false });
-    const selecting = this.sessions.selectSession(session, { updateUrl: false });
-    this.updateUrl({ forcePush: true });
-    await this.sessions.untilSelectionSettles({ machineId: selectedMachineId(this.state), cwd: session.cwd, sessionId: session.id });
-    this.navigation.settle(seq);
-    await selecting;
-    await this.sessions.untilGoneLocated();
-    const verdict = fleetOpenVerdict({
-      current: this.navigation.isCurrent(seq),
-      machineId,
-      sessionId: session.id,
-      selectedMachineId: selectedMachineId(this.state),
-      selectedSessionId: this.state.selectedSession?.id,
-      sessionTarget: this.state.sessionTarget,
-    });
-    if (verdict === "opened") await this.focusComposerAfterRender();
+    if (verdict === "opened") await this.focusComposerAfterRender(() => this.navigation.isCurrent(intent) && signal?.aborted !== true);
     return verdict;
   }
 
@@ -4951,13 +4577,13 @@ export class PiWebApp extends LitElement {
     await this.focusComposerAfterRender();
   }
 
-  private async focusComposerAfterRender(): Promise<void> {
+  private async focusComposerAfterRender(current: () => boolean = () => true): Promise<void> {
     await this.updateComplete;
     await nextFrame();
     // The focus request may outlive the dialog transition that scheduled it.
     // Recheck the rendered boundary at the final side-effect point so a newer
     // or surviving modal keeps visual and keyboard focus ownership.
-    if (this.isRenderedModalOpen()) return;
+    if (!current() || this.isRenderedModalOpen()) return;
     if (this.shouldAutoFocusPrompt()) this.promptEditor?.focusInput();
   }
 
@@ -5016,6 +4642,8 @@ export class PiWebApp extends LitElement {
   }
 
   private shownWorkspacePanel(): QualifiedWorkspacePanelContribution | undefined {
+    const route = this.pageRoute();
+    if (route?.kind === "alias" && route.id === undefined) return undefined;
     return shownWorkspacePanel(this.visibleWorkspacePanels(), this.shownWorkspaceToolId());
   }
 
@@ -5025,7 +4653,7 @@ export class PiWebApp extends LitElement {
    * that claims it is loaded, so every comparison against page ids reads it through here.
    */
   private shownWorkspaceToolId(): QualifiedContributionId {
-    return this.resolvePageRouteId(this.state.workspaceTool) ?? this.state.workspaceTool;
+    return this.pageRoute()?.id ?? this.state.workspaceTool;
   }
 
   /** The request alone never decides it: see `workspacePanelCanvas.ts`. */
@@ -5041,89 +4669,42 @@ export class PiWebApp extends LitElement {
 
   /** The machine on screen's global pages, visible or not: the panel renders a chosen one either way. */
   private activeGlobalPanels(): QualifiedGlobalPanelContribution[] {
-    return this.plugins.getActiveGlobalPanels(selectedMachineId(this.state));
+    return this.offeredPages.activeGlobal();
   }
 
   /** The global pages Go to offers on the machine on screen (docs/design/go-to-scopes.md). */
   private visibleGlobalPanels(): QualifiedGlobalPanelContribution[] {
-    const context = this.createGlobalPanelContext();
-    const surfaces = this.openSessionSurfaces();
-    return this.activeGlobalPanels().filter((panel) => (panel.visible?.(context) ?? true) && frontedPageShown(panel.fronts, surfaces));
+    return this.offeredPages.global();
   }
 
   /** Whether `id` is a global page of the machine on screen; another machine's page id is not. */
   private isGlobalPage(id: string): boolean {
-    return this.activeGlobalPanels().some((panel) => panel.id === id);
+    return this.pageRoute(id)?.global === true;
   }
 
   /** The right-hand column has a page to show: a workspace's, or a chosen global page. One predicate for the column and its edge control. */
   private workspaceColumnHasContent(): boolean {
-    return this.state.selectedWorkspace !== undefined || this.isGlobalPage(this.state.workspaceTool);
+    if (this.state.selectedWorkspace !== undefined) return true;
+    const route = this.pageRoute();
+    return route?.global === true || (route?.kind === "alias" && route.id === undefined);
   }
 
-  /**
-   * What a global page is handed: the machine, never a project. Its terminals are the machine's,
-   * in the home folder; the one on screen is kept in the tab.
-   */
-  private createGlobalPanelContext(): GlobalPanelContext {
-    const machine = pluginMachineFromState(this.state);
-    const sessions = machineTerminalSessions(machine.id);
-    const selected = this.selectedMachineTerminal;
+  /** What this app answers for a global page: the home-folder terminal it has on screen (kept in the tab), where it shows one, what it says of a command that did not run, and its Settings. */
+  private globalPagePorts(): GlobalPagePorts {
     return {
-      machine,
-      state: this.state,
-      host: this.createWorkspaceHost(),
-      terminal: {
-        sessions,
-        selectedId: selected?.machineId === machine.id ? selected.terminalId : undefined,
-        autoStart: true,
-        select: (terminalId) => { this.selectedMachineTerminal = terminalId === undefined ? undefined : { machineId: machine.id, terminalId }; },
-        open: (options) => { this.openGlobalTerminal(machine.id, options?.terminalId); },
-        runInNewTerminal: async (input) => { await this.runInNewMachineTerminal(machine.id, input); },
+      ...this.pageHostPorts(),
+      terminalSelection: {
+        selectedId: (machineId) => (this.selectedMachineTerminal?.machineId === machineId ? this.selectedMachineTerminal.terminalId : undefined),
+        select: (machineId, terminalId) => { this.selectedMachineTerminal = terminalId === undefined ? undefined : { machineId, terminalId }; },
       },
+      openTerminal: (machineId, terminalId) => { this.openGlobalTerminal(machineId, terminalId); },
+      commandNotRun: (machineId, report) => { this.reportRunInNewTerminal(machineId, report); },
       checkForPiWebUpdates: () => this.piWebStatusController.checkForUpdates(),
       openUpdateCommandSetting: () => {
         this.settingsReveal = "update-command";
         this.openSettings("general");
       },
     };
-  }
-
-  /**
-   * A global page's command in a new home-folder shell: the page opens as soon as the shell exists,
-   * so the tap answers at once. The machine's session daemon types the command when it can
-   * (startCommandTypist); what became of a command that did not run as asked is said in the app row,
-   * or, for a command this page could not type, in its own dialog with the command
-   * (reportRunInNewTerminal; review triage, go-to-global-pages: Run used to stay silent). A runtime
-   * held without the capability is read again first, and kept: it may date from before the daemon
-   * was updated, or from a moment the machine did not answer (reviews b5709bee P2-2, d3c7f62a P2-4).
-   * The Terminal page opens only while the command's machine is still the one on screen: a reader
-   * who moved on stays where they are (D8), and another machine's page is never shown for it.
-   */
-  private async runInNewMachineTerminal(machineId: string, input: NewTerminalCommand): Promise<void> {
-    const runtime = await this.startCommandRuntime(machineId);
-    const openIfStillHere = (terminalId: string | undefined): void => {
-      if (selectedMachineId(this.state) === machineId) this.openGlobalTerminal(machineId, terminalId);
-    };
-    try {
-      await runInNewMachineTerminal(machineId, input, startCommandTypist(runtime), openIfStillHere);
-    } catch (error) {
-      const report: RunInNewTerminalReport = error instanceof RunInNewTerminalFailure ? error.report : { kind: "row", text: `${input.title} did not run: ${error instanceof Error ? error.message : "the terminal failed"}` };
-      this.reportRunInNewTerminal(machineId, report);
-      throw error;
-    }
-  }
-
-  private async startCommandRuntime(machineId: string): Promise<MachineRuntime | undefined> {
-    const cached = this.state.machineRuntimes[machineId];
-    if (startCommandTypist(cached) === "daemon") return cached;
-    try {
-      const read = await api.runtime(machineId, true, { asker: "reader" });
-      this.setState({ machineRuntimes: { ...this.state.machineRuntimes, [read.machineId]: read } });
-      return read;
-    } catch {
-      return cached;
-    }
   }
 
   /**
@@ -5147,7 +4728,7 @@ export class PiWebApp extends LitElement {
   private async openMachineShell(machineId: string, terminalId: string): Promise<void> {
     if (!await this.moveToMachine(machineId)) return;
     if (selectedMachineId(this.state) !== machineId) return;
-    await this.loadPluginsForSelectedMachine();
+    await this.pluginHost.loadPluginsForSelectedMachine();
     if (selectedMachineId(this.state) === machineId) this.openGlobalTerminal(machineId, terminalId);
   }
 
@@ -5169,29 +4750,28 @@ export class PiWebApp extends LitElement {
   private currentGoToScope(): GoToScope {
     const mobile = this.appShell.isMobileNavigationLayout;
     const view = this.displayMainView();
-    const shownPageId = mobile ? (view === "chat" || view === "navigation" ? undefined : view) : this.shownWorkspaceToolId();
+    const showsPage = !mobile || (view !== "chat" && view !== "navigation");
     return goToScope({
       workspaceProjectId: this.state.selectedWorkspace?.projectId,
       openedFrom: this.goToOpenedFrom,
       sessionOnScreen: this.hasChatSubject() && (!mobile || view === "chat"),
-      shownPage: this.shownPageKind(shownPageId),
+      shownPage: showsPage ? this.shownPageKind() : undefined,
     });
   }
 
-  private shownPageKind(id: string | undefined): ShownPageKind {
-    if (id === undefined) return undefined;
+  private shownPageKind(): ShownPageKind {
+    const id = this.shownPageId();
+    if (id === undefined) {
+      const route = this.pageRoute();
+      if (route?.kind !== "alias") return undefined;
+      return route.choice.position === "Global route" ? "global" : "project";
+    }
     if (this.isGlobalPage(id)) return "global";
     return this.state.selectedWorkspace === undefined ? undefined : "project";
   }
 
   private visibleWorkspacePanels(): QualifiedWorkspacePanelContribution[] {
-    const workspace = this.state.selectedWorkspace;
-    if (workspace === undefined) return [];
-    const context = this.createWorkspacePanelContext(workspace);
-    const surfaces = this.openSessionSurfaces();
-    const declared = this.plugins.getWorkspacePanels().filter((panel) => (panel.visible?.(context) ?? true) && frontedPageShown(panel.fronts, surfaces));
-    const fronted = new Set([...declared, ...this.visibleGlobalPanels()].flatMap((panel) => (panel.fronts === undefined ? [] : [panel.fronts])));
-    return [...declared, ...extensionWidgetPanels(this.openSessionStanding(this.state)?.widgets, fronted)];
+    return this.offeredPages.workspace();
   }
 
   /**
@@ -5395,25 +4975,8 @@ export class PiWebApp extends LitElement {
     ></new-session-project-sheet>`;
   }
 
-  /** Text-safe badge for a page line; rich badges stay in list rows. */
-  private pageBadge(panel: QualifiedWorkspacePanelContribution | QualifiedGlobalPanelContribution): string | number | undefined {
-    const badge: unknown = this.isGlobalPage(panel.id) ? this.globalPageBadge(panel.id) : this.projectPageBadge(panel.id);
-    if (typeof badge === "number") return badge;
-    return typeof badge === "string" ? badge : undefined;
-  }
-
-  private globalPageBadge(id: QualifiedContributionId): unknown {
-    return this.plugins.getGlobalPanels().find((panel) => panel.id === id)?.badge?.(this.createGlobalPanelContext());
-  }
-
-  private projectPageBadge(id: QualifiedContributionId): unknown {
-    const workspace = this.state.selectedWorkspace;
-    if (workspace === undefined) return undefined;
-    return this.plugins.getWorkspacePanels().find((panel) => panel.id === id)?.badge?.(this.createWorkspacePanelContext(workspace));
-  }
-
   private workspaceLabelItems(workspace: Workspace): WorkspaceLabelItem[] {
-    return this.plugins.getWorkspaceLabelItems(this.createWorkspaceLabelContext(workspace));
+    return this.plugins.getWorkspaceLabelItems(this.workspacePages.label(workspace));
   }
 
   /**
@@ -5457,10 +5020,10 @@ export class PiWebApp extends LitElement {
         this.openProjectRename(projectId, machineId);
       },
       renameProjectUnavailable: this.projectRenameUnavailable(machineId),
-      addProject: () => {
+      ...(this.hasAddProjectEntry() ? { addProject: () => {
         if (closeSheet) this.contextSheetOpen = false;
         this.openProjectDialog();
-      },
+      } } : {}),
       selectWorkspace: (workspaceId) => {
         const workspace = workspaceById(workspaceId);
         if (workspace === undefined) return;
@@ -5499,32 +5062,6 @@ export class PiWebApp extends LitElement {
     };
   }
 
-  private createWorkspaceLabelContext(workspace: Workspace): WorkspaceLabelContext {
-    const machine = pluginMachineFromState(this.state);
-    const createContext = (binding: WorkspacePluginBinding): WorkspaceLabelContext => {
-      const backend = createPluginWorkspaceBackend(binding, workspace, machine.id);
-      return installWorkspaceLabelScope({
-        machine,
-        workspace,
-        state: this.state,
-        files: this.createWorkspaceFiles(workspace, machine.id),
-        ...(backend === undefined ? {} : { backend }),
-        host: this.createWorkspaceHost(),
-      }, createContext);
-    };
-    return createContext(coreWorkspacePluginBinding());
-  }
-
-  private createWorkspaceFiles(workspace: Workspace, machineId: string): WorkspaceFiles {
-    return createPluginWorkspaceFiles(
-      workspacesApi,
-      workspace,
-      machineId,
-      () => { void this.refreshWorkspaceFilesPage(); },
-      workspaceEffectiveUploadFolder(workspace.effectiveConfig, this.workspaceUploadFolderFallback),
-    );
-  }
-
   private setWorkspacePanelFullscreen(fullscreen: boolean): void {
     if (this.workspacePanelFullscreen === fullscreen) return;
     if (fullscreen && !workspacePanelMayHoldCanvas(this.shownWorkspaceToolId(), this.shownWorkspacePanel())) return;
@@ -5535,116 +5072,41 @@ export class PiWebApp extends LitElement {
     }
   }
 
-  private createWorkspaceHost(): WorkspaceHost {
+  private createWorkspaceHost(visit?: AbortSignal): WorkspaceHost {
+    return pageHost(visit, this.pageHostPorts());
+  }
+
+  /** What this app answers for every plugin page: its redraw, its whole-canvas mode and its reread of the catalog. */
+  private pageHostPorts(): PageHostPorts {
     return {
       requestRender: () => { this.requestUpdate(); },
-      workspacePanelFullscreen: () => this.workspacePanelHoldsCanvas(),
-      workspacePanelFullscreenAvailable: () => this.appShell.isDesktopSideBySideLayout,
-      setWorkspacePanelFullscreen: (fullscreen) => { this.setWorkspacePanelFullscreen(fullscreen); },
+      canvas: {
+        holds: () => this.workspacePanelHoldsCanvas(),
+        available: () => this.appShell.isDesktopSideBySideLayout,
+        set: (held) => { this.setWorkspacePanelFullscreen(held); },
+      },
       refreshAppData: () => this.refreshAppData(),
     };
   }
 
-  private createWorkspacePanelContext(workspace: Workspace): WorkspacePanelContext {
-    const machine = pluginMachineFromState(this.state);
-    const machineId = machine.id;
-    const createContext = (binding: WorkspacePluginBinding): WorkspacePanelContext => {
-      const terminalCommandRuns = this.terminalCommandRunsForOrigin(binding.registrationPluginId, machineId);
-      const backend = createPluginWorkspaceBackend(binding, workspace, machineId);
-      const session = this.pluginPanelSession(binding, workspace, machineId);
-      const composer = this.pluginPanelComposer(binding);
-      return installWorkspacePanelScope({
-        machine,
-        workspace,
-        state: this.state,
-        files: this.createWorkspaceFiles(workspace, machineId),
-        ...(backend === undefined ? {} : { backend }),
-        ...(session === undefined ? {} : { session }),
-        ...(composer === undefined ? {} : { composer }),
-        prompt: this.createPromptEditor(),
-        terminal: {
-          open: (options) => { void this.openRuntimeTerminal(machineId, workspace, options); },
-          runCommand: (input) => terminalCommandRuns.runCommand({ ...input, workspace }),
-          sessions: workspaceTerminalSessions(workspace, machineId),
-          activeCount: this.state.activeTerminalCount,
-          selectedId: this.state.selectedTerminalId,
-          autoStart: this.terminalAutoStartWorkspaceId === workspace.id,
-          select: (terminalId, options) => { this.selectTerminal(terminalId, options); },
-        },
-        host: this.createWorkspaceHost(),
-        piWebUnstable: { terminalCommandRuns },
-        activeTerminalCount: this.state.activeTerminalCount,
-        selectedTerminalId: this.state.selectedTerminalId,
-        terminalAutoStart: this.terminalAutoStartWorkspaceId === workspace.id,
-        onSelectTerminal: (terminalId: string | undefined, options?: { replace?: boolean | undefined }) => { this.selectTerminal(terminalId, options); },
-      }, createContext);
-    };
-    return createContext(coreWorkspacePluginBinding());
-  }
-
-  /**
-   * The session on screen for every page of the workspace it belongs to (r151), so no page reads the
-   * host's state for it; none with no session open or for another workspace's page. `runCommand` only
-   * for a page whose plugin declared session commands.
-   */
-  private pluginPanelSession(binding: WorkspacePluginBinding, workspace: Workspace, machineId: string): PluginPanelSession | undefined {
-    const session = this.state.selectedSession;
-    if (session === undefined || sessionLocationVerdict(session.cwd, workspace.path) !== "described") return undefined;
-    const declared = binding.sessionCommands;
+  /** What this app answers for a workspace's pages: its composer's editor, its terminal routing and its upload folder. */
+  private workspacePagePorts(): WorkspacePagePorts {
     return {
-      ...this.pluginSessionOf(session, machineId, binding.sourcePluginId),
-      ...(declared === undefined ? {} : { runCommand: (request) => this.sessions.runPluginCommand(machineId, declared, request) }),
-    };
-  }
-
-  /** What every plugin is told of a session: who it is, and its bus as `pluginId` holds it. */
-  private pluginSessionOf(session: SessionInfo, machineId: string, pluginId: string): PluginPanelSession {
-    return {
-      id: session.id,
-      cwd: session.cwd,
-      ...(session.path === "" ? {} : { path: session.path }),
-      bus: this.sessionBus.handle({ machineId, sessionId: session.id, cwd: session.cwd }, pluginId),
-    };
-  }
-
-  /**
-   * The session on screen as a transcript renderer sees it: what it draws belongs to that session, so
-   * it reads that session's bus as the plugin it is (r-bus-resource). No `runCommand`: a row draws,
-   * a page acts.
-   */
-  private rendererSession(pluginId: string): PluginPanelSession | undefined {
-    const session = this.state.selectedSession;
-    return session === undefined ? undefined : this.pluginSessionOf(session, selectedMachineId(this.state), pluginId);
-  }
-
-  /** The draft and Send of the session on screen for any page, bound to that session; none with no session open or an archived one, which has no composer. */
-  private pluginPanelComposer(binding: WorkspacePluginBinding): PluginPanelComposer | undefined {
-    const session = this.state.selectedSession;
-    if (session === undefined || session.archived === true) return undefined;
-    return createPanelComposer({
-      bound: { machineId: selectedMachineId(this.state), sessionId: session.id },
-      via: binding.sourcePluginId,
-      shownScope: () => {
-        const shown = this.state.selectedSession;
-        return shown === undefined ? undefined : { machineId: selectedMachineId(this.state), sessionId: shown.id };
+      ...this.pageHostPorts(),
+      prompt: () => this.createPromptEditor(),
+      openTerminal: (machineId, workspace, options) => { void this.openRuntimeTerminal(machineId, workspace, options); },
+      terminalSelection: {
+        selectedId: () => this.state.selectedTerminalId,
+        select: (_workspace, terminalId, options) => { this.selectTerminal(terminalId, options); },
       },
-      mountedComposer: () => this.promptEditor,
-      sessionCwd: () => composerCwd(this.state),
-      sessionActivity: () => this.state.status,
-      onOutgoingWritten: this.handleOutgoingWritten,
-    });
+      terminalAutoStart: (workspace) => this.terminalAutoStartWorkspaceId === workspace.id,
+      uploadFolderFallback: () => this.workspaceUploadFolderFallback,
+    };
   }
 
-  /** Refresh the page that claims the workspace files slot; with no such page there is nothing to refresh. */
-  private async refreshWorkspaceFilesPage(): Promise<void> {
-    const page = this.plugins.resolveWorkspacePanelRouteId(WORKSPACE_FILES_SLOT, selectedMachineId(this.state));
-    if (page !== undefined) await this.invalidateWorkspacePanels(page);
-  }
-
+  /** The app's own asks to refresh the pages of the workspace on screen; a page's writes refresh through its context. */
   private invalidateWorkspacePanels(panelId?: QualifiedContributionId): Promise<void> {
-    const workspace = this.state.selectedWorkspace;
-    if (workspace === undefined) return Promise.resolve();
-    return this.plugins.invalidateWorkspacePanels(this.createWorkspacePanelContext(workspace), panelId);
+    return this.workspacePages.invalidate(panelId);
   }
 
   /** The key a search box names in its placeholder: none on the phone layout, where nobody presses it. */
@@ -5775,184 +5237,9 @@ export class PiWebApp extends LitElement {
     });
   }
 
-  private ensureGatewayPluginsLoaded(): Promise<void> {
-    const existing = this.gatewayPluginLoadPromise;
-    if (existing !== undefined) return existing;
-    const load = this.loadExternalPlugins().then((complete) => {
-      if (!complete && this.gatewayPluginLoadPromise === load) this.gatewayPluginLoadPromise = undefined;
-      if (!this.themePluginsSettled) {
-        this.themePluginsSettled = true;
-        this.applyPreferredTheme(false);
-      }
-    });
-    this.gatewayPluginLoadPromise = load;
-    return load;
-  }
-
-  private loadExternalPlugins(attempt = 0): Promise<boolean> {
-    return this.registerExternalPlugins("PI WEB plugins", "local", () => loadExternalPlugins("pi-web-plugins/manifest.json", {
-      shouldLoadPlugin: (entry) => !this.plugins.hasPlugin(entry.id),
-      attempt,
-    }));
-  }
-
-  /** The plugins each machine's manifest loaded into this page, so a toggle can dispose exactly those and never a core one. */
-  private readonly externalPluginIds = new Map<string, Set<string>>();
-  private readonly pluginFollows = new Map<string, Promise<void>>();
-
-  /**
-   * A machine said its running plugins changed (B19 slice C): read its manifest again, load what
-   * was turned on and dispose what was turned off, one follow per machine at a time. A remote
-   * machine whose plugins this page never loaded has nothing on the page to follow.
-   */
-  private followPluginChanges(machineId: string): void {
-    const previous = this.pluginFollows.get(machineId) ?? Promise.resolve();
-    const next = previous.then(() => this.reconcilePagePlugins(machineId)).catch((error: unknown) => { console.warn(`Could not follow the plugin change on ${machineId}`, error); });
-    this.pluginFollows.set(machineId, next);
-  }
-
-  private async reconcilePagePlugins(machineId: string): Promise<void> {
-    if (machineId === LOCAL_MACHINE_ID) {
-      await this.registerExternalPlugins("PI WEB plugins", LOCAL_MACHINE_ID, () => loadExternalPlugins("pi-web-plugins/manifest.json", {
-        shouldLoadPlugin: (entry) => !this.plugins.hasPlugin(entry.id),
-      }));
-      return;
-    }
-    const machine = this.state.machines.find((candidate) => candidate.id === machineId);
-    if (machine?.kind !== "remote" || !this.loadedMachinePluginIds.has(machineId)) return;
-    await this.registerExternalPlugins(`PI WEB plugins from ${machine.name}`, machineId, () => loadExternalPlugins(`api/machines/${encodeURIComponent(machineId)}/pi-web-plugins/manifest.json`, {
-      machineId,
-      shouldLoadPlugin: (entry) => !this.plugins.hasPlugin(machineScopedPluginId(machineId, entry.id))
-        && this.plugins.shouldLoadRemotePlugin(entry.id, entry.machineSpecific),
-    }));
-  }
-
-  /**
-   * Dispose what this machine's manifest loaded and no longer lists, and forget the load failures of
-   * plugins it no longer lists (a plugin that failed and was then turned off has nothing to fail);
-   * a load that read no manifest disposes and forgets nothing.
-   */
-  private disposeUnlistedPlugins(machineId: string, listed: readonly string[] | undefined): void {
-    if (listed === undefined) return;
-    const keep = new Set(listed);
-    const loaded = this.externalPluginIds.get(machineId) ?? new Set<string>();
-    for (const pluginId of [...loaded]) {
-      if (keep.has(pluginId)) continue;
-      this.plugins.disposePlugin(pluginId);
-      loaded.delete(pluginId);
-    }
-    const runtimeIdOf = (sourceId: string): string => (machineId === LOCAL_MACHINE_ID ? sourceId : machineScopedPluginId(machineId, sourceId));
-    for (const sourceId of [...(this.pluginLoadFailures.get(machineId)?.keys() ?? [])]) {
-      if (!keep.has(runtimeIdOf(sourceId))) this.setPluginLoadFailure(machineId, sourceId, undefined);
-    }
-  }
-
-  /** A plugin already running gets its machine's changed settings; one whose settings are unchanged hears nothing. */
-  private followPluginSettings(settingsById: ReadonlyMap<string, PluginSettings | undefined> | undefined): void {
-    for (const [pluginId, settings] of settingsById ?? []) {
-      if (!this.plugins.hasPlugin(pluginId)) continue;
-      if (JSON.stringify(canonicalJson(this.plugins.pluginSettings(pluginId) ?? {})) === JSON.stringify(canonicalJson(settings ?? {}))) continue;
-      this.plugins.applyPluginSettings(pluginId, settings ?? {});
-    }
-  }
-
   /** Whether the machine in Settings applies a plugin toggle live, so the page follows it and needs no reload. */
   private settingsMachineFollowsToggles(): boolean {
     return supportsPiWebCapability(this.selectedMachineRuntime(), PI_WEB_CAPABILITIES.livePluginToggle);
-  }
-
-  /** One retry of every plugin still missing: this machine's, then the selected remote machine's. */
-  private async retryMissingPlugins(attempt: number): Promise<boolean> {
-    const local = await this.loadExternalPlugins(attempt);
-    if (local) this.gatewayPluginLoadPromise = Promise.resolve();
-    const machine = this.state.selectedMachine;
-    if (machine?.kind !== "remote" || this.loadedMachinePluginIds.has(machine.id)) return local;
-    await this.loadPluginsForMachine(machine, attempt);
-    return local && this.loadedMachinePluginIds.has(machine.id);
-  }
-
-  /** Whether a plugin that may draw this machine's messages failed to load in this tab. */
-  private pluginsIncomplete(machineId: string): boolean {
-    return [machineId, "local"].some((id) => (this.pluginLoadFailures.get(id)?.size ?? 0) > 0);
-  }
-
-  private async loadPluginsForSelectedMachine(): Promise<void> {
-    await this.ensureGatewayPluginsLoaded();
-    const machine = this.state.selectedMachine;
-    if (machine?.kind !== "remote") return;
-    await this.loadPluginsForMachine(machine);
-  }
-
-  private async loadPluginsForMachine(machine: Machine, attempt = 0): Promise<void> {
-    await this.ensureGatewayPluginsLoaded();
-    if (machine.kind !== "remote" || this.loadedMachinePluginIds.has(machine.id)) return;
-    const runtime = this.state.machineRuntimes[machine.id];
-    if (runtime?.ok === true && !supportsPiWebCapability(runtime, PI_WEB_CAPABILITIES.pluginLifecycle)) {
-      console.warn(`PI WEB plugins from ${machine.name} require a matching plugin lifecycle capability; update and restart PI WEB on that machine`);
-      return;
-    }
-    const existing = this.machinePluginLoadPromises.get(machine.id);
-    if (existing !== undefined) return existing;
-
-    const load = this.registerExternalPlugins(`PI WEB plugins from ${machine.name}`, machine.id, () => loadExternalPlugins(`api/machines/${encodeURIComponent(machine.id)}/pi-web-plugins/manifest.json`, {
-      machineId: machine.id,
-      shouldLoadPlugin: (entry) => !this.plugins.hasPlugin(machineScopedPluginId(machine.id, entry.id))
-        && this.plugins.shouldLoadRemotePlugin(entry.id, entry.machineSpecific),
-      attempt,
-    }))
-      .then((loaded) => { if (loaded) this.loadedMachinePluginIds.add(machine.id); })
-      .finally(() => { this.machinePluginLoadPromises.delete(machine.id); });
-    this.machinePluginLoadPromises.set(machine.id, load);
-    await load;
-  }
-
-  private async registerExternalPlugins(label: string, machineId: string, load: () => Promise<ExternalPluginLoadResult>): Promise<boolean> {
-    try {
-      const result = await load();
-      this.disposeUnlistedPlugins(machineId, result.listed);
-      let complete = result.failures.length === 0;
-      for (const failure of result.failures) {
-        console.warn(`Failed to load PI WEB plugin ${failure.entry.id} (${failure.entry.module})`, failure.error);
-        this.notePluginLoadFailure(machineId, failure.entry.id, failure.error);
-      }
-      for (const registration of result.registrations) {
-        if (this.plugins.hasPlugin(registration.id)) continue;
-        try {
-          this.plugins.register(registration);
-          this.externalPluginIds.set(machineId, new Set([...(this.externalPluginIds.get(machineId) ?? []), registration.id]));
-          this.setPluginLoadFailure(machineId, registration.sourcePluginId ?? registration.id, undefined);
-        } catch (error) {
-          complete = false;
-          console.warn(`Failed to register PI WEB plugin ${registration.id}`, error);
-          this.notePluginLoadFailure(machineId, registration.sourcePluginId ?? registration.id, error);
-        }
-      }
-      this.followPluginSettings(result.settings);
-      this.applyPreferredTheme(false);
-      this.requestUpdate();
-      if (!complete) this.pluginRetry.failed();
-      return complete;
-    } catch (error) {
-      console.warn(`Failed to load ${label}`, error);
-      this.pluginRetry.failed();
-      return false;
-    }
-  }
-
-  private notePluginLoadFailure(machineId: string, pluginId: string, error: unknown): void {
-    this.setPluginLoadFailure(machineId, pluginId, describeError(error));
-  }
-
-  /** Record or clear one plugin's load failure; each change is a new map, so the open Settings sees it. */
-  private setPluginLoadFailure(machineId: string, pluginId: string, failure: string | undefined): void {
-    if (failure === undefined && this.pluginLoadFailures.get(machineId)?.has(pluginId) !== true) return;
-    const failures = new Map(this.pluginLoadFailures.get(machineId));
-    if (failure === undefined) failures.delete(pluginId);
-    else failures.set(pluginId, failure);
-    const next = new Map(this.pluginLoadFailures);
-    next.set(machineId, failures);
-    this.pluginLoadFailures = next;
-    this.requestUpdate();
   }
 
   private createPromptEditor(): PluginPromptEditor {
@@ -5981,75 +5268,19 @@ export class PiWebApp extends LitElement {
   }
 
   private createPluginRuntimeContext(): PluginRuntimeContext {
-    const createContext = (origin: string): PluginRuntimeContext => installPluginRuntimeScope({
-      state: this.state,
-      prompt: this.createPromptEditor(),
-      piWebUnstable: {
-        terminalCommandRuns: this.terminalCommandRunsForOrigin(origin),
-        openSettings: (section) => { this.openSettings(section); },
-      },
+    return this.actionContexts.context();
+  }
+
+  /** What this app answers for an action: its palette, pickers and dialogs, its navigation, and the steps it takes around a project, a session and a workspace. */
+  private actionPorts(): ActionPorts {
+    return {
+      prompt: () => this.createPromptEditor(),
+      openSettings: (section) => { this.openSettings(section); },
+      createProject: (machineId, input) => this.createProjectOn(machineId, input),
+      machineAdded: () => { this.schedulePiWebStatusRefresh(); },
       openActionPalette: () => { this.openActionPalette(); },
       focusPrompt: () => { void this.focusChatComposer(); },
       addProject: () => { this.openProjectDialog(); },
-      createProject: (input) => this.createProjectOn(selectedMachineId(this.state), input),
-      projectDirectories: (query, signal) => api.projectDirectories(query, selectedMachineId(this.state), { signal }),
-      projectTrust: async (path) => await trustApi.projectTrust(path, selectedMachineId(this.state)),
-      projectFolders: () => {
-        const machineId = selectedMachineId(this.state);
-        return projectFolderAccess({
-          machine: { id: machineId, name: this.state.selectedMachine?.name },
-          projects: projectsApi,
-          trust: trustApi,
-          create: (boundMachineId, input) => this.createProjectOn(boundMachineId, input),
-          listedProjects: () => this.projectsListedOn(machineId),
-        });
-      },
-      createMachine: async (input) => {
-        const machine = await this.machines.addMachine(input);
-        if (machine === undefined) return this.state.error !== "" ? this.state.error : "Adding the machine did not go through.";
-        this.schedulePiWebStatusRefresh();
-        return undefined;
-      },
-      removeMachine: (machineId) => {
-        const machine = this.state.machines.find((candidate) => candidate.id === machineId);
-        if (machine === undefined) {
-          this.setState(errorNoticePatch(new Error("This machine is no longer listed.")));
-          return;
-        }
-        this.removeMachine(machine);
-      },
-      refreshMachine: (machineId) => {
-        const machine = this.state.machines.find((candidate) => candidate.id === machineId);
-        if (machine === undefined) {
-          this.setState(errorNoticePatch(new Error("This machine is no longer listed.")));
-          return;
-        }
-        const intent = this.navigation.begin();
-        void (async () => {
-          this.machineProbes.refresh(machine);
-          if (!this.navigation.isCurrent(intent)) return;
-          await this.machines.selectMachine(machine);
-          if (!this.navigation.isCurrent(intent)) return;
-          await Promise.all([this.machines.refreshMachineHealth(undefined, true), this.machines.refreshMachineRuntime()]);
-        })();
-      },
-      renameMachine: (machineId) => {
-        const machine = this.state.machines.find((candidate) => candidate.id === machineId);
-        if (machine === undefined) {
-          this.setState(errorNoticePatch(new Error("This machine is no longer listed.")));
-          return;
-        }
-        this.renamingMachine = machine;
-      },
-      openMachine: (machineId) => {
-        const machine = this.state.machines.find((candidate) => candidate.id === machineId);
-        const baseUrl = machine?.kind === "remote" ? machine.baseUrl : undefined;
-        if (baseUrl === undefined) {
-          this.setState(errorNoticePatch(new Error("This machine is no longer listed.")));
-          return;
-        }
-        window.open(baseUrl, "_blank", "noopener,noreferrer");
-      },
       configureAuth: () => this.auth.openLogin(),
       logoutAuth: () => this.auth.openLogout(),
       openThemePicker: () => { this.openThemeDialog(); },
@@ -6058,19 +5289,13 @@ export class PiWebApp extends LitElement {
       selectMainView: (view) => { this.selectMainView(view); },
       selectWorkspaceTool: (tool) => { this.openWorkspaceTool(tool); },
       openTerminal: (options) => { this.openTerminal(options); },
-      refreshFiles: () => this.refreshWorkspaceFilesPage(),
-      refreshWorkspacePanels: (panelId) => this.invalidateWorkspacePanels(panelId),
       refreshAppData: () => this.refreshAppData(),
       checkForPiWebUpdates: () => this.piWebStatusController.checkForUpdates(),
       reloadPage: () => { this.hardReloadApp(); },
       deleteWorkspace: (workspace) => { this.deleteWorkspace(workspace); },
       startSession: () => this.withChatScrollTransition(() => this.startSessionAndOpenChat()),
       archiveSession: () => this.archiveOpenSession(),
-      reloadSession: () => this.sessions.reloadSession(),
-      deleteCachedNewSession: () => this.sessions.deleteCachedNewSession(),
-      stopActiveWork: () => this.stopAndReturnQueued(),
-    }, createContext);
-    return createContext("core");
+    };
   }
 
   /**
@@ -6326,13 +5551,7 @@ export class PiWebApp extends LitElement {
   }
 
   private runAction(action: AppAction): void {
-    void Promise.resolve()
-      .then(() => action.run())
-      .catch((error: unknown) => {
-        const message = describeError(error);
-        console.warn(`Action failed: ${action.id}`, error);
-        this.setState(noticePatch(noticeForReader(`Action failed: ${message}`)));
-      });
+    void runPluginAction(action, (words) => { this.setState(noticePatch(noticeForReader(words))); });
   }
 
   /**
@@ -6368,7 +5587,7 @@ export class PiWebApp extends LitElement {
     await this.sessions.untilStarted();
     const [models, catalog] = await Promise.all([this.sessions.listModels(), this.sessions.listModelCatalog()]);
     if (!stillWanted()) return;
-    const options = this.modelDialogOptions(models);
+    const options = modelOptions(models, this.currentModelValue());
     const choice = request.text === undefined || request.text === "" ? undefined : modelCommandChoice(request.text, options, catalog);
     if (choice?.kind === "select") {
       await this.pickModel(choice.value);
@@ -6388,35 +5607,35 @@ export class PiWebApp extends LitElement {
     });
   }
 
+  private renderCommandChoice() {
+    const current = this.conversation.current();
+    const choice = current?.snapshot()?.commandChoice;
+    if (choice === undefined || current === undefined) return null;
+    return html`<command-picker ?abovedialog=${this.settingsOpen} .title=${choice.title} .options=${choice.options}
+      .onPick=${(value: string) => { void current.answerCommand(choice.requestId, value); }}
+      .onCancel=${() => { current.cancelCommand(choice.requestId); }}></command-picker>`;
+  }
+
   private currentModelValue(): string | undefined {
     const provider = this.state.status?.model?.provider;
     const id = this.state.status?.model?.id;
     return provider !== undefined && id !== undefined ? `${provider}/${id}` : undefined;
   }
 
-  private modelDialogOptions(models: readonly Pick<SessionModel, "provider" | "id" | "label">[]): CommandOption[] {
-    const selectedValue = this.currentModelValue();
-    return models.map((model) => {
-      const provider = model.provider ?? "";
-      const id = model.id ?? "";
-      const value = `${provider}/${id}`;
-      return { value, label: `${id}${value === selectedValue ? " ✓ current" : ""}`, description: modelRowDetail({ provider, label: model.label }) };
-    });
-  }
-
   private async pickModel(value: string) {
+    const visit = this.conversation.current();
     this.setState({ modelDialog: undefined });
     const slash = value.indexOf("/");
     if (slash <= 0) return;
-    await this.sessions.setModel(value.slice(0, slash), value.slice(slash + 1));
+    await visit?.setModel(value.slice(0, slash), value.slice(slash + 1), "remember");
   }
 
   private openThemeDialog() {
     const registeredThemes = this.plugins.getThemes();
     const themes = selectableThemeContributions(registeredThemes);
-    const resolution = this.resolveCurrentThemePreference(registeredThemes);
-    const selectedThemeId = this.selectedThemePreferenceId();
-    const autoValue = this.themePreference.auto ? THEME_AUTO_OFF_VALUE : THEME_AUTO_ON_VALUE;
+    const resolution = this.appearance.resolution(registeredThemes);
+    const selectedThemeId = this.appearance.selectedThemeId();
+    const autoValue = this.appearance.preference.auto ? THEME_AUTO_OFF_VALUE : THEME_AUTO_ON_VALUE;
     this.pushModalLayerFrame();
     this.setState({
       themeDialog: {
@@ -6425,7 +5644,7 @@ export class PiWebApp extends LitElement {
         options: [
           {
             value: autoValue,
-            label: `Auto ${this.themePreference.auto ? "✓ on" : "off"}`,
+            label: `Auto ${this.appearance.preference.auto ? "✓ on" : "off"}`,
             description: this.autoThemeDescription(resolution),
           },
           ...NATIVE_THEME_CHOICES.map((theme) => ({
@@ -6443,164 +5662,36 @@ export class PiWebApp extends LitElement {
     });
   }
 
-  /**
-   * Apply a theme chosen from the appearance panel and remember it. An
-   * explicit pick wins outright: the owner chose Clay Paper, saw "chosen,
-   * but following your system" render dark, and reported the light theme
-   * as broken - a choice that something else can override is not a choice.
-   * Auto pair-following is its own toggle, re-armed deliberately.
-   */
-  private selectTheme(themeId: QualifiedContributionId): void {
-    const resolvedId = resolvedThemePreferenceId(themeId, this.plugins.getThemes());
-    if (isNativeThemeId(resolvedId)) {
-      this.themePreference = { themeId: resolvedId, auto: false };
-      this.applyPreferredTheme(true);
-      this.shareThemePreference();
-      return;
-    }
-    const theme = this.plugins.getThemes().find((candidate) => candidate.id === resolvedId);
-    if (theme === undefined) return;
-    this.themePreference = { themeId: theme.id, auto: false };
-    this.applyPreferredTheme(true);
-    this.shareThemePreference();
-  }
-
-  /** A browser that opens this PI WEB takes its shared theme; a matching choice changes nothing. */
-  private adoptSharedTheme(theme: PiWebConfigValues["theme"]): void {
-    this.sharedTheme = theme !== undefined;
-    if (theme === undefined || (theme.themeId === this.themePreference.themeId && theme.auto === this.themePreference.auto)) return;
-    this.themePreference = { themeId: theme.themeId, auto: theme.auto };
-    this.applyPreferredTheme(true);
-  }
-
-  private shareThemePreference(): void {
-    if (this.sharedTheme === true) this.writeSharedTheme(this.themePreference);
-  }
-
-  private setSharedTheme(share: boolean): void {
-    this.sharedTheme = share;
-    this.writeSharedTheme(share ? this.themePreference : null);
-  }
-
-  /**
-   * Writes run one at a time, so the last choice made is the one the config keeps. The page already
-   * shows that choice, so only the last pending write may settle the switch; when it fails, the
-   * gateway's config is read again so the switch and theme show what it actually holds.
-   */
-  private writeSharedTheme(theme: ThemePreference | null): void {
-    const value = theme === null ? null : { themeId: theme.themeId, auto: theme.auto };
-    this.sharedThemeWritesPending += 1;
-    this.sharedThemeWritesStarted += 1;
-    this.sharedThemeWrites = this.sharedThemeWrites.then(async () => {
-      try {
-        const response = await configApi.saveSharedTheme(value);
-        this.sharedThemeError = "";
-        if (this.sharedThemeWritesPending === 1) this.sharedTheme = response.config.theme !== undefined;
-        this.sharedThemeWritesPending -= 1;
-      } catch (error) {
-        this.sharedThemeError = `${value === null ? "Sharing the theme could not be turned off" : "The shared theme was not saved"}: ${describeError(error)}`;
-        this.sharedThemeWritesPending -= 1;
-        if (this.sharedThemeWritesPending === 0) await this.loadClientConfig();
-      }
-    });
-  }
-
-  /**
-   * Follow the system's light/dark preference, using the pair the chosen theme
-   * belongs to. Without a pair there is nothing to switch between, so the
-   * switch is left off rather than silently doing nothing.
-   */
-  private setFollowSystemTheme(follow: boolean): void {
-    this.themePreference = { themeId: this.themePreference.themeId, auto: follow };
-    this.applyPreferredTheme(true);
-    this.shareThemePreference();
-  }
-
   private pickTheme(value: string) {
     this.setState({ themeDialog: undefined });
     if (value === THEME_AUTO_ON_VALUE || value === THEME_AUTO_OFF_VALUE) {
-      this.setFollowSystemTheme(value === THEME_AUTO_ON_VALUE);
+      this.appearance.setFollowSystemTheme(value === THEME_AUTO_ON_VALUE);
       return;
     }
     if (!value.startsWith(THEME_OPTION_PREFIX)) return;
     const themeId = value.slice(THEME_OPTION_PREFIX.length);
     const chosen = [...NATIVE_THEME_CHOICES, ...this.plugins.getThemes()].find((candidate) => candidate.id === themeId);
-    if (chosen !== undefined) this.selectTheme(chosen.id);
-  }
-
-  private applyPreferredTheme(persist: boolean): void {
-    const resolvedId = resolvedThemePreferenceId(this.themePreference.themeId, this.plugins.getThemes());
-    if (resolvedId !== this.themePreference.themeId) {
-      this.themePreference = { ...this.themePreference, themeId: resolvedId };
-      persist = true;
-    }
-    const resolution = this.resolveCurrentThemePreference();
-    const theme = resolution.activeTheme;
-    if (persist) writeStoredThemePreference(this.themePreference);
-    const preference = serializedThemePreference(this.themePreference);
-    if (theme === undefined) {
-      const native = isNativeThemeId(this.themePreference.themeId);
-      if (!native && !this.themePluginsSettled) return;
-      const followsSystem = this.themePreference.auto || !native;
-      const nativeId = followsSystem
-        ? (this.systemPrefersLight() ? CORE_MATERIAL_LIGHT_THEME_ID : CORE_MATERIAL_DARK_THEME_ID)
-        : (this.themePreference.themeId === CORE_MATERIAL_LIGHT_THEME_ID ? CORE_MATERIAL_LIGHT_THEME_ID : CORE_MATERIAL_DARK_THEME_ID);
-      if (this.activeThemeId === nativeId && this.paintedPreference === preference) return;
-      this.activeThemeId = nativeId;
-      this.paintedPreference = preference;
-      if (nativeId === CORE_MATERIAL_LIGHT_THEME_ID) applyNativeMaterialLightTheme({ preference, followsSystem });
-      else applyNativeMaterialDarkTheme({ preference, followsSystem });
-      this.plugins.emit({ kind: "theme-applied", themeId: nativeId });
-      return;
-    }
-    if (theme.id === this.activeThemeId && this.paintedPreference === preference) return;
-    this.activeThemeId = theme.id;
-    this.paintedPreference = preference;
-    applyPiWebTheme(theme, { preference, followsSystem: this.themePreference.auto && resolution.selectedThemePair !== undefined });
-    this.plugins.emit({ kind: "theme-applied", themeId: theme.id });
-  }
-
-  private resolveCurrentThemePreference(themes = this.plugins.getThemes()): ThemePreferenceResolution {
-    return resolveThemePreference({
-      themes,
-      themePairs: this.plugins.getThemePairs(),
-      preference: this.themePreference,
-      prefersLight: this.systemPrefersLight(),
-    });
-  }
-
-  private selectedThemePreferenceId(): QualifiedContributionId | undefined {
-    const themes = this.plugins.getThemes();
-    const id = resolvedThemePreferenceId(this.themePreference.themeId, themes);
-    return isNativeThemeId(id) || themes.some((theme) => theme.id === id) ? id : undefined;
-  }
-
-  private themePairForTheme(themeId: QualifiedContributionId): QualifiedThemePairContribution | undefined {
-    return findThemePairForTheme(this.plugins.getThemePairs(), themeId);
-  }
-
-  private systemPrefersLight(): boolean {
-    return this.systemLightThemeMedia?.matches ?? false;
+    if (chosen !== undefined) this.appearance.selectTheme(chosen.id);
   }
 
   private autoThemeDescription(resolution: ThemePreferenceResolution): string {
-    if (!this.themePreference.auto) return "Follow the system light/dark preference when the selected theme has a pair.";
+    if (!this.appearance.preference.auto) return "Follow the system light/dark preference when the selected theme has a pair.";
     if (resolution.selectedTheme === undefined) return "Follow the system light/dark preference when the selected theme has a pair.";
     if (resolution.selectedThemePair === undefined) return "On, but the selected theme has no light/dark pair, so it will stay selected.";
-    return `On · ${resolution.selectedThemePair.name} follows the system ${this.systemPrefersLight() ? "light" : "dark"} preference.`;
+    return `On · ${resolution.selectedThemePair.name} follows the system ${this.appearance.systemPrefersLight() ? "light" : "dark"} preference.`;
   }
 
   private themeOptionLabel(theme: Pick<QualifiedThemeContribution, "id" | "name">, selectedThemeId: QualifiedContributionId | undefined): string {
     const markers = [
       ...(theme.id === selectedThemeId ? ["selected"] : []),
-      ...(theme.id === this.activeThemeId && theme.id !== selectedThemeId ? ["active"] : []),
+      ...(theme.id === this.appearance.appliedThemeId && theme.id !== selectedThemeId ? ["active"] : []),
     ];
     return markers.length === 0 ? theme.name : `${theme.name} ✓ ${markers.join(" · ")}`;
   }
 
   private themeOptionDescription(theme: QualifiedThemeContribution): string {
     const parts: string[] = [theme.colorScheme];
-    if (this.themePairForTheme(theme.id) !== undefined) parts.push("auto pair");
+    if (this.appearance.pairFor(theme.id) !== undefined) parts.push("auto pair");
     if (theme.description !== undefined) parts.push(theme.description);
     return parts.join(" · ");
   }
@@ -6627,8 +5718,9 @@ export class PiWebApp extends LitElement {
   }
 
   private async pickThinking(value: string) {
+    const visit = this.conversation.current();
     this.setState({ thinkingDialog: undefined });
-    if (value !== "") await this.sessions.setThinkingLevel(value);
+    if (value !== "") await visit?.setThinkingLevel(value, "remember");
   }
 
   /** A pi built-in the page handles (builtinSlashCommands.ts): it runs here, for the open session, and never reaches the outbox. */
@@ -6683,10 +5775,12 @@ export class PiWebApp extends LitElement {
    * disabled. A send goes like the composer's: a steer while a turn runs,
    * a follow-up otherwise; its row in the transcript carries the delivery state.
    */
-  private readonly handleRendererSend = (text: string): Promise<void> => {
-    void this.promptEditor?.sendText(text, this.state.status?.isStreaming === true ? "steer" : "followUp");
-    return Promise.resolve();
-  };
+  private async sendFromRenderer(delivery: ConversationDelivery, text: string): Promise<void> {
+    const receipt = await delivery.send({ text, messageOnly: true, behavior: this.state.status?.isStreaming === true ? "steer" : "followUp" });
+    if (receipt.kind === "notStored" && this.client.conversations.current()?.delivery === delivery) {
+      this.setState(noticePatch(noticeForReader("This browser could not store the message, so it was not sent.")));
+    }
+  }
 
   private readonly handleMessageActionFailed = (title: string, error: unknown): void => {
     this.setState(noticePatch(noticeForReader(`${title} failed: ${describeError(error)}`)));
@@ -6711,35 +5805,10 @@ export class PiWebApp extends LitElement {
    */
   private async returnQueued(queuedScope: { machineId: string; sessionId: string }, messages: readonly QueuedSessionMessage[], lines: readonly ChatLine[]): Promise<void> {
     const scope = renamedReturnScope(queuedScope);
-    const seen = new Set<string>();
-    const unique = messages.filter((message) => {
-      if (this.sessions.isPluginCommand(message.commandClientMessageId)) return false;
-      const key = message.clientMessageId ?? `text:${message.text}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    const sessionKey = machineSessionKey(scope.machineId, scope.sessionId);
-    const returned = (await Promise.all(unique.map(async (message) => ({ text: message.text, ...returnedAttachments(await this.knownAttachments(sessionKey, message.clientMessageId, lines), message.imageCount) }))))
-      .filter((message) => message.text.trim() !== "" || message.attachments.length > 0 || message.shortfall !== undefined);
-    if (returned.length === 0) return;
-    const shortfall = combinedShortfall(returned.map((message) => message.shortfall));
-    this.returnWords(scope, {
-      text: returned.map((message) => message.text).filter((text) => text.trim() !== "").join("\n\n"),
-      attachments: returned.flatMap((message) => message.attachments),
-      ...(shortfall === undefined ? {} : { shortfall }),
-    });
-    if (this.shouldAutoFocusPrompt()) this.promptEditor?.focusInput();
-  }
-
-  /** A queued message's attachments as a copy in hand holds them: this browser's own, else its line (also when this browser's copy cannot be read); undefined when neither does. */
-  private async knownAttachments(sessionKey: string, clientMessageId: string | undefined, lines: readonly ChatLine[]): Promise<PromptAttachment[] | undefined> {
-    if (clientMessageId === undefined) return undefined;
-    const held = heldWords(sessionKey, clientMessageId);
-    const loaded = held === undefined ? undefined : await loadPayload(held);
-    if (loaded?.kind === "ready") return loaded.record.attachments ?? [];
-    const line = lines.find((candidate) => (candidate.meta?.delivery?.clientMessageId ?? candidate.meta?.clientMessageId ?? candidate.meta?.echoClientMessageId) === clientMessageId);
-    return line === undefined ? undefined : recoverPromptFromLine(line)?.attachments;
+    const returned = await recoverQueue(scope, messages, lines, this.sessions);
+    if (returned === undefined) return;
+    this.returnWords(scope, returned);
+    if (this.showsReturnScope(scope) && this.shouldAutoFocusPrompt()) this.promptEditor?.focusInput();
   }
 
   /**
@@ -6758,11 +5827,6 @@ export class PiWebApp extends LitElement {
     if (note !== undefined) this.setState(noticePatch(noticeForReader(note)));
   }
 
-  /** Whether the page shows this session with its transcript loaded, the only transcript a run's asker is read from. */
-  private showsLoadedTranscript(machineId: string, sessionId: string): boolean {
-    return selectedMachineId(this.state) === machineId && this.state.selectedSession?.id === sessionId && !this.state.isOpeningSession;
-  }
-
   /** Whether the page shows this session now, under the id it has after any await (renameComposerScope). */
   private showsReturnScope(returnScope: { machineId: string; sessionId: string }): boolean {
     const scope = renamedReturnScope(returnScope);
@@ -6774,83 +5838,24 @@ export class PiWebApp extends LitElement {
     return session === undefined ? undefined : { machineId: selectedMachineId(this.state), sessionId: session.id };
   }
 
-  /** Stop cancels the turn, so the queue written for that turn goes with it, back to the composer. */
-  private stopAndReturnQueued(): Promise<void> {
-    return this.discardAndReturnQueued(() => this.sessions.stopActiveWork());
-  }
-
-  /** Aborting a tree navigation empties the queue as Stop does, and hands it back the same way. */
-  private abortTreeAndReturnQueued(): Promise<void> {
-    return this.discardAndReturnQueued(() => this.sessions.abortTreeNavigation());
-  }
-
-  /**
-   * The scope and transcript are read before the discard is awaited: the reader may switch sessions
-   * while it runs, and the returned words belong to the session they were queued in.
-   */
-  private async discardAndReturnQueued(discard: () => Promise<QueuedSessionMessage[]>): Promise<void> {
+  private async abortTreeAndReturnQueued(): Promise<void> {
     const scope = this.selectedReturnScope();
     const lines = this.state.messages;
-    const discarded = await discard();
+    const discarded = await this.sessions.abortTreeNavigation();
     if (scope !== undefined) await this.returnQueued(scope, discarded, lines);
   }
 
-  private readonly handleStopActiveWork = (): void => {
-    void this.stopAndReturnQueued();
-  };
-
-  private readonly handleClearServerQueue = (queued: QueuedSessionMessage[]): void => {
-    const scope = this.selectedReturnScope();
-    if (scope !== undefined) void this.returnQueued(scope, queued, this.state.messages);
-    void this.sessions.clearServerQueue();
-  };
-
-  /**
-   * Take a message back: written into this device's outbox as the next operation of its session,
-   * so it reaches the machine after everything sent before it. The words come from wherever this
-   * device holds them, else from the row or the queue entry (a message sent from another device).
-   */
-  private readonly handleTakeBack = async (clientMessageId: string, queued: QueuedSessionMessage | undefined): Promise<void> => {
-    const session = this.state.selectedSession;
-    const editor = this.promptEditor;
-    if (session === undefined || !editor) return;
-    const machineId = selectedMachineId(this.state);
-    const scope = { machineId, sessionId: session.id, cwd: session.cwd };
-    const sessionKey = machineSessionKey(machineId, session.id);
-    const held = heldWords(sessionKey, clientMessageId);
-    const line = this.state.messages.find((message) => message.meta?.delivery?.clientMessageId === clientMessageId);
-    const recovered = line === undefined ? undefined : recoverPromptFromLine(line);
-    const known = await this.knownAttachments(sessionKey, clientMessageId, this.state.messages);
-    const text = held?.text ?? recovered?.text ?? queued?.text ?? "";
-    const { attachments, shortfall } = returnedAttachments(known, queued?.imageCount ?? (known === undefined ? held?.attachmentRef?.count : undefined));
-    const kind = queued?.kind ?? line?.meta?.delivery?.kind ?? held?.behavior;
-    const path = await editor.takeBackMessage({ clientMessageId, text, attachments, scope, ...(shortfall === undefined ? {} : { shortfall }), ...(kind === undefined ? {} : { kind }) });
-    if (this.showsReturnScope(scope)) this.afterTakeBack[path](clientMessageId);
-  };
-
-  /** What the row does after a take-back: gone at once when it never left, "Taking back…" while the machine is asked. */
-  private readonly afterTakeBack: Readonly<Record<TakeBackPath, (clientMessageId: string) => void>> = {
-    withdrawnHere: (clientMessageId) => { this.sessions.withdrawRow(clientMessageId); },
-    sentToMachine: (clientMessageId) => { this.sessions.markTakingBack(clientMessageId); },
-    notWritten: () => undefined,
-  };
+  private async takeBack(visit: ConversationVisit, id: string, displayed: ConversationSnapshot): Promise<void> {
+    const result = await visit.takeBack(id, displayed);
+    if (result === "notWritten" && this.conversation.current() === visit) {
+      this.setState(noticePatch(noticeForReader("This browser could not store the take-back, so the message was not taken back.")));
+    }
+  }
 
   /** The page on screen changed: its plugins hear it, and the page draws again, so a page reading `host.shown()` while it draws sees the change. */
   private readonly handleShownPageChange = (page: ShownPage | undefined): void => {
     if (this.plugins.showPage(page)) this.requestUpdate();
   };
-
-  private readonly handleOutgoingWritten = (record: PendingPrompt): void => {
-    this.sessions.showOutgoing(record);
-  };
-
-  private readonly handleAnswerDialog = (dialogId: string, value: ExtensionDialogAnswer): Promise<void> => this.sessions.answerDialog(dialogId, value);
-
-  private readonly handleCancelDialog = (dialogId: string): Promise<void> => this.sessions.cancelDialog(dialogId);
-
-  private readonly handleDialogKey = (dialogId: string, key: string): Promise<void> => this.sessions.sendDialogKey(dialogId, key);
-  private readonly handleDialogLine = (dialogId: string, line: number, text: string): Promise<void> => this.sessions.selectDialogLine(dialogId, line, text);
-  private readonly handleDialogWidth = (dialogId: string, width: number): Promise<void> => this.sessions.resizeDialogScreen(dialogId, width);
 
   /**
    * Put a sent prompt back in the composer so a failed turn can be retried
@@ -6886,7 +5891,7 @@ export class PiWebApp extends LitElement {
     // The fresh catalog's enabled rows are the session's Enabled list in
     // order, so rebuilding both data sets keeps the dialog's modes and pi's
     // persisted scope consistent without another round trip.
-    this.setState({ modelDialog: { ...dialog, catalog, options: this.modelDialogOptions(catalog.filter((entry) => entry.enabled)) } });
+    this.setState({ modelDialog: { ...dialog, catalog, options: modelOptions(catalog.filter((entry) => entry.enabled), this.currentModelValue()) } });
   };
 
   private readonly handleSelectThinking = (): void => {
@@ -6940,61 +5945,66 @@ export class PiWebApp extends LitElement {
     event.dataTransfer.dropEffect = "none";
   };
 
+  /** Only the official editor and plugin service need attributed sends, literal renderer messages and exact displayed queue copies. */
+  private displayedConversation(state: AppState, session: SessionInfo) {
+    const visit = this.conversation.current();
+    const view = visit?.snapshot();
+    if (visit === undefined || view?.machineId !== selectedMachineId(state) || view.sessionId !== session.id || view.cwd !== session.cwd) return undefined;
+    const delivery = this.client.conversations.current()?.delivery;
+    return delivery === undefined ? undefined : { visit, view, delivery };
+  }
+
   private renderChatView(state: AppState, session: SessionInfo) {
-    return html`
-      <chat-view .startsIn=${this.startsIn()} .messageNotes=${this.selectedSessionNotes(state)} .activityNotes=${this.plugins.getActivityNotes(this.state.selectedMachine?.id)} .sessionId=${session.id} .messages=${state.messages} .messageStart=${state.messagePageStart} .messageEnd=${state.messagePageEnd} .messageTotal=${state.messagePageTotal} .hasMore=${state.messagePageStart > 0} .hasNewer=${state.messagePageEnd < state.messagePageTotal} .newerCount=${state.messagePageTotal - state.messagePageEnd + state.newerPendingCount} .loadingMore=${state.pageReadEnd !== undefined} .loadingNewer=${state.pageReadEnd === "newer"} .onLoadNewer=${() => { void this.sessions.loadNewerMessages(); }} .onJumpToNewest=${() => { void this.sessions.jumpToNewestMessages(); }} .transcriptLoading=${state.isOpeningSession} .transcriptFailed=${state.transcriptFailed} .isSendingPrompt=${state.sendingPrompts[session.id] === true} .isCompacting=${state.status?.isCompacting === true} .pendingMessageCount=${state.status?.pendingMessageCount ?? 0} .status=${state.status} .activity=${state.activity}
-        .onDialogKey=${this.handleDialogKey}
-        .onDialogLine=${this.handleDialogLine}
-        .onDialogWidth=${this.handleDialogWidth}
-        .pendingDialogs=${state.pendingDialogs} .commandLedger=${commandsForSession(state.commandLedger, machineSessionKey(selectedMachineId(state), session.id))} .onAnswerDialog=${this.handleAnswerDialog} .onCancelDialog=${this.handleCancelDialog} .onResendMessage=${this.handleResendMessage} .cardDraftSessionId=${machineSessionKey(selectedMachineId(state), session.id)} .onClearServerQueue=${this.handleClearServerQueue} .isPluginCommand=${(commandClientMessageId: string | undefined) => this.sessions.isPluginCommand(commandClientMessageId)} .onTakeBack=${this.handleTakeBack} .onLoadMore=${() => this.withChatPrependTransition(() => this.sessions.loadEarlierMessages())} .onFocusComposer=${() => { void this.focusChatComposer(); }} .onQuoteSelection=${(quoted: string) => { this.createPromptEditor().insertText(quoted); }} .onSendMessage=${this.handleRendererSend} .onInsertIntoComposer=${this.handleRendererInsert} .findMessageRenderer=${(tag: string) => this.plugins.findMessageRenderer(tag, selectedMachineId(state))} ?pluginsIncomplete=${this.pluginsIncomplete(selectedMachineId(state))} .findCodeFenceRenderer=${(language: string) => this.plugins.findCodeFenceRenderer(language, selectedMachineId(state))} .findToolRenderer=${(toolName: string) => this.plugins.findToolRenderer(toolName, selectedMachineId(state))} .rendererSession=${(pluginId: string) => this.rendererSession(pluginId)} .messageActions=${this.plugins.getMessageActions(selectedMachineId(state))} .pluginName=${(pluginId: string) => this.plugins.pluginName(pluginId, selectedMachineId(state))} .onMessageActionFailed=${this.handleMessageActionFailed} .machineId=${selectedMachineId(state)} ?machineSocketConnecting=${this.realtime.phaseFor(selectedMachineId(state)).kind === "connecting"} .sessionCwd=${session.cwd}></chat-view>
-    `;
+    const conversation = this.displayedConversation(state, session);
+    if (conversation === undefined) return nothing;
+    const { visit, view, delivery } = conversation;
+    const machineId = view.machineId;
+    return transcriptView(view, {
+      onLoadMore: () => { void this.withChatPrependTransition(() => visit.earlier()); },
+      onLoadNewer: () => { void visit.newer(); },
+      onJumpToNewest: () => { void visit.newest(); },
+      onDialogKey: visit.sendDialogKey,
+      onDialogLine: visit.selectDialogLine,
+      onDialogWidth: visit.resizeDialogScreen,
+      onAnswerDialog: visit.answerDialog,
+      onCancelDialog: visit.cancelDialog,
+      onClearServerQueue: delivery.clearQueue,
+      onTakeBack: id => { void this.takeBack(visit, id, view); },
+    }, {
+      startsIn: this.startsIn(),
+      messageNotes: this.selectedSessionNotes(state),
+      activityNotes: this.plugins.getActivityNotes(machineId),
+      onResendMessage: this.handleResendMessage,
+      isPluginCommand: id => this.sessions.isPluginCommand(id),
+      onFocusComposer: () => { void this.focusChatComposer(); },
+      onQuoteSelection: quoted => { this.createPromptEditor().insertText(quoted); },
+      onSendMessage: text => this.sendFromRenderer(delivery, text),
+      onInsertIntoComposer: this.handleRendererInsert,
+      findMessageRenderer: tag => this.plugins.findMessageRenderer(tag, machineId),
+      pluginsIncomplete: this.pluginHost.pluginsIncomplete(machineId),
+      findCodeFenceRenderer: language => this.plugins.findCodeFenceRenderer(language, machineId),
+      findToolRenderer: toolName => this.plugins.findToolRenderer(toolName, machineId),
+      rendererSession: (pluginId, renderer) => this.conversation.current() === visit ? this.pluginSessions.ofRenderer(pluginId, renderer) : undefined,
+      messageActions: this.plugins.getMessageActions(machineId),
+      pluginName: pluginId => this.plugins.pluginName(pluginId, machineId),
+      onMessageActionFailed: this.handleMessageActionFailed,
+      machineSocketConnecting: this.realtime.phaseFor(machineId).kind === "connecting",
+    });
   }
 
-  private sessionPromptsMemo: { source: ChatLine[]; prompts: PromptHistoryEntry[] } | undefined;
-  /**
-   * The session's own user messages as history, newest first - the history a fresh browser has none
-   * of locally: words alone once each, and a message with images with them, an image read from
-   * history by the address its bytes are fetched from when the entry is recalled (r158). Memoized on
-   * the messages reference because the transcript changes on every streaming delta.
-   */
-  private sessionPromptsFor(state: AppState): PromptHistoryEntry[] {
-    if (this.sessionPromptsMemo?.source === state.messages) return this.sessionPromptsMemo.prompts;
-    const session = state.selectedSession;
-    const machineId = selectedMachineId(state);
-    const prompts: PromptHistoryEntry[] = [];
-    const seen = new Set<string>();
-    for (let index = state.messages.length - 1; index >= 0 && prompts.length < PROMPT_HISTORY_PROP_LIMIT; index -= 1) {
-      const line = state.messages[index];
-      if (line?.role !== "user" || line.meta?.echo === true) continue;
-      const trimmed = (line.parts.find((part) => part.type === "text")?.text ?? "").trim();
-      const images = sentPromptOf(line, (ref) => (session === undefined ? undefined : deferredImagePath(session, ref, machineId)))?.images ?? [];
-      if (images.length > 0) {
-        prompts.push({ text: trimmed, attachments: { kept: "transcript", images } });
-        continue;
-      }
-      if (trimmed === "" || seen.has(trimmed)) continue;
-      seen.add(trimmed);
-      prompts.push({ text: trimmed });
-    }
-    this.sessionPromptsMemo = { source: state.messages, prompts };
-    return prompts;
-  }
-
-  /** What the session on screen reports about declared surfaces; undefined is unknown. */
-  private openSessionSurfaces(): PluginSurfacePresence | undefined {
-    const session = this.state.selectedSession;
-    if (session === undefined || this.state.status?.sessionId !== session.id) return undefined;
-    return this.state.status.pluginSurfaces;
-  }
-
-  /**
-   * What the open session's extensions left standing, only while the status in hand is that
-   * session's: a value read for one session never draws under another.
-   */
-  private openSessionStanding(state: AppState): ExtensionUiStanding | undefined {
-    const session = state.selectedSession;
-    if (session === undefined || state.status?.sessionId !== session.id) return undefined;
-    return state.status.extensionUi;
+  private renderComposer(state: AppState, session: SessionInfo) {
+    if (session.archived === true) return this.renderArchivedComposerSlot(session);
+    const conversation = this.displayedConversation(state, session);
+    if (conversation === undefined) return nothing;
+    return composerView(conversation.view, {
+      location: { cwd: composerCwd(state), projectId: state.selectedWorkspace?.projectId, workspaceId: state.selectedWorkspace?.id },
+      delivery: conversation.delivery,
+      onLocalCommand: this.handleLocalCommand,
+      onSelectModel: this.handleSelectModel,
+      onSelectThinking: this.handleSelectThinking,
+      composerContributions: this.plugins.getComposerContributions(conversation.view.machineId),
+      onPluginNotice: message => { this.setState(noticePatch(noticeForReader(message))); },
+    });
   }
 
   private renderStatusBar(state: AppState) {
@@ -7050,13 +6060,19 @@ export class PiWebApp extends LitElement {
     return { machineId: selectedMachineId(this.state), sessionId: this.state.selectedSession?.id };
   }
 
+  private heardClocks(): HeardClocks {
+    return { link: ackWatch.heardAt(), machine: id => Math.max(this.realtime.heardAt(id), this.sessions.heardAt(id)) };
+  }
+
   private renderUnansweredRow(noticeShown: boolean): RowView | null {
     const machineId = selectedMachineId(this.state);
     const messageStatus = messageStatusUnanswered(this.state.messageStatusUnanswered, { machineId, sessionId: this.state.selectedSession?.id });
-    const heard: HeardClocks = { link: ackWatch.heardAt(), machine: (machineId) => this.realtime.heardAt(machineId) };
-    const sources = [this.projects.unanswered(), this.machines.unanswered(), targetUnanswered(this.namedTargetInScope()), messageStatus, this.realtime.unanswered(machineId), ackWatch.waiting()];
+    const heard = this.heardClocks();
+    const sources = [this.projects.unanswered(), this.machines.unanswered(), targetUnanswered(this.namedTargetInScope()), messageStatus, ackWatch.waiting()];
     const outbox: Unanswered[] = this.state.outboxUnanswered.map((entry) => ({ since: entry.since, miss: outboxMiss(entry, heard) }));
-    const unanswered = [...sources.map((source) => stillUnheard(source, heard)), ...outbox].reduce(earliestUnanswered, undefined);
+    const reconnect = reconnectSilence(this.realtime.unanswered(machineId), heard);
+    const read = sources.map((source) => stillUnheard(source, heard)).reduce(earliestUnanswered, reconnect);
+    const unanswered = outbox.reduce<Unanswered | undefined>(earliestUnanswered, read);
     const now = Date.now();
     const shown = this.unansweredShown?.machineId === machineId ? this.unansweredShown.row : undefined;
     const decision = rowDecision({ notice: noticeShown, unanswered, shown, lookingSince: this.lookingSince, now });
@@ -7067,7 +6083,7 @@ export class PiWebApp extends LitElement {
       return null;
     }
     const { miss } = decision.claim;
-    this.unansweredShown = { machineId, row: { at: shown?.at ?? Date.now(), miss } };
+    this.unansweredShown = { machineId, row: { at: shown?.at ?? Date.now(), miss }, read: unanswered === read ? read : undefined };
     const named = this.unansweredMachineNames(miss, now);
     return unansweredRowView(miss, (machineId) => (miss.kind === "machine-unanswering" && machineId === miss.machineId ? named : this.machineName(machineId)));
   }
@@ -7290,20 +6306,22 @@ export class PiWebApp extends LitElement {
   private activeSurfaceLabel(): string {
     const view = this.displayMainView();
     if (view === "chat" || view === "navigation") return "";
-    return this.pageTitleOf(view);
+    return this.pageTitleOf(this.shownPageId());
   }
 
   /** The pages a scope offers, as Go to's lines (scopePages). */
   private shellToolTabs(scope: GoToScope): ShellToolTab[] {
+    const view = this.displayMainView();
+    const selected = this.columnGoTo() || (view !== "chat" && view !== "navigation") ? this.shownPageId() : undefined;
     return scopePages(scope, this.visibleWorkspacePanels(), this.visibleGlobalPanels()).map((panel) => {
-      const badge = this.pageBadge(panel);
+      const badge = this.offeredPages.badge(panel.id);
       const usableBadge = badge === "" ? undefined : badge;
       return {
         id: panel.id,
         label: panel.title,
         icon: panel.icon ?? renderPluginIcon(),
         ...(usableBadge === undefined ? {} : { badge: usableBadge }),
-        selected: (this.columnGoTo() ? this.shownPageId() : this.state.mainView) === panel.id,
+        selected: selected === panel.id,
       };
     });
   }
@@ -7380,10 +6398,10 @@ export class PiWebApp extends LitElement {
           <div class="mobile-navigation-panel">${this.appShell.isMobileNavigationLayout ? this.renderNavigatePage(false) : null}</div>
           ${state.selectedSession ? html`
             ${this.renderChatView(state, state.selectedSession)}
-            ${state.selectedSession.archived === true ? this.renderArchivedComposerSlot(state.selectedSession) : html`<prompt-editor .rowedMessageIds=${rowedClientMessageIds(state.messages, state.status?.queuedMessages ?? [])} .sessionId=${state.selectedSession.id} .cwd=${composerCwd(state)} .sessionPrompts=${this.sessionPromptsFor(state)} .machineId=${selectedMachineId(state)} .projectId=${state.selectedWorkspace?.projectId} .workspaceId=${state.selectedWorkspace?.id} .canSteer=${state.status?.isStreaming === true} .isCompacting=${state.status?.isCompacting === true} .canStop=${isSessionActive(state.status, state.activity)} .status=${state.status} .statusArrival=${state.statusArrival} .availableThinkingLevels=${state.availableThinkingLevels} .sending=${state.sendingPrompts[state.selectedSession.id] === true}  .onLocalCommand=${this.handleLocalCommand} .onOutgoingWritten=${this.handleOutgoingWritten} .onStop=${this.handleStopActiveWork} .onSelectModel=${this.handleSelectModel} .onSelectThinking=${this.handleSelectThinking} .composerContributions=${this.plugins.getComposerContributions(selectedMachineId(state))} .onPluginNotice=${(message: string) => { this.setState(noticePatch(noticeForReader(message))); }}></prompt-editor>`}
+            ${this.renderComposer(state, state.selectedSession)}
             ${this.renderStatusBar(state)}
             ${this.fileDropFrame === undefined ? nothing : html`<div class="file-drop-frame" style=${this.fileDropFrame} aria-hidden="true"><span>Drop files to attach</span></div>`}
-            ${state.commandDialog !== undefined ? html`<command-picker ?abovedialog=${this.settingsOpen} .title=${state.commandDialog.title} .options=${state.commandDialog.options} .onPick=${(value: string) => this.sessions.respondToCommand(state.commandDialog?.requestId ?? "", value)} .onCancel=${() => { this.sessions.cancelCommand(); }}></command-picker>` : null}
+            ${this.renderCommandChoice()}
             ${state.modelDialog !== undefined ? html`<model-picker ?abovedialog=${this.settingsOpen} title=${state.modelDialog.title} .options=${state.modelDialog.options} .catalog=${state.modelDialog.catalog} .selectedValue=${state.modelDialog.selectedValue} .onPick=${(value: string) => { void this.pickModel(value); }} .onToggleEnabled=${this.handleToggleModelEnabled} .initialQuery=${state.modelDialog.query ?? ""} .initialMode=${state.modelDialog.mode ?? "enabled"} .onCancel=${() => { this.setState({ modelDialog: undefined }); }}></model-picker>` : null}
             ${state.thinkingDialog !== undefined ? html`<command-picker ?abovedialog=${this.settingsOpen} title=${state.thinkingDialog.title} .options=${state.thinkingDialog.options} .selectedValue=${state.thinkingDialog.selectedValue} .onPick=${(value: string) => { void this.pickThinking(value); }} .onCancel=${() => { this.setState({ thinkingDialog: undefined }); }}></command-picker>` : null}
           ` : this.renderNoSession()}
@@ -7442,7 +6460,7 @@ export class PiWebApp extends LitElement {
         ${this.renderSessionTreeNavigator(state)}
         ${this.sessionCleanupDialog !== undefined ? html`<session-cleanup-dialog .preview=${this.sessionCleanupDialog.preview} .previewRequest=${this.sessionCleanupDialog.previewRequest} .result=${this.sessionCleanupDialog.result} .loading=${this.sessionCleanupDialog.loading === true} .running=${this.sessionCleanupRunning()} .error=${this.sessionCleanupDialog.error ?? ""} .onPreview=${(request: SessionCleanupRequest) => { void this.previewSessionCleanup(request); }} .onRun=${(request: SessionCleanupRequest) => { this.runSessionCleanup(request); }} .onClose=${() => { this.closeSessionCleanupDialog(); }}></session-cleanup-dialog>` : null}
         ${state.themeDialog !== undefined ? html`<command-picker ?abovedialog=${this.settingsOpen} title=${state.themeDialog.title} .options=${state.themeDialog.options} .selectedValue=${state.themeDialog.selectedValue} .onPick=${(value: string) => { this.pickTheme(value); }} .onCancel=${() => { this.setState({ themeDialog: undefined }); }}></command-picker>` : null}
-        ${this.settingsOpen ? html`<settings-dialog .accessGate=${supportsPiWebCapability(state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)} .section=${this.settingsSection} .reveal=${this.settingsReveal} .onRevealed=${() => { this.settingsReveal = undefined; }} .machine=${state.selectedMachine} .machineRuntime=${this.selectedMachineRuntime()} .actions=${this.getDefaultActions()} .onNavigate=${(section: SettingsSection) => { this.navigateSettings(section); }} .onBackToList=${() => { this.backToSettingsList(); }} .pluginSections=${this.plugins.getSettingsSections(selectedMachineId(state))} .pluginRuntimeContext=${this.createPluginRuntimeContext()} .onClose=${() => { this.closeSettings(); }} .onConfigSaved=${(config: PiWebConfigValues) => { this.applyClientConfig(config); }} ?reloadOnClose=${this.reloadAfterSettings} .onPluginsChanged=${() => { if (!this.settingsMachineFollowsToggles()) this.reloadAfterSettings = true; }} .onRefreshMachineRuntime=${async (machineId: string) => { await this.machines.refreshMachineRuntime(machineId, { requireSelected: false }); }} .machines=${this.shownMachines()} .machineAvailability=${Object.fromEntries(state.machines.map((machine) => [machine.id, this.machineProbes.view(machine)]))} .machinesForeground=${this.foregroundMachineList() === "settings"} .onMachinesVisibilityChange=${(owner: HTMLElement, visible: boolean) => { this.machineProbes.setVisible(owner, visible); }} .onAddMachine=${() => { this.openMachineDialog(); }} .pluginLoadFailures=${this.pluginLoadFailures} .onRenameMachine=${async (machine: Machine, name: string) => { await this.renameMachine(machine, name); }} .onRemoveMachine=${(machine: Machine) => { this.removeMachine(machine); }} .fleetReport=${this.shownFleetReport()} .fleetStatuses=${this.fleetStatuses} .instantActions=${this.instantActions.list()} .onRemovePiPackage=${(target: SettingsMachineTarget, source: string, scope: PiPackageScope) => { this.removePiPackage(target, source, scope); }} .onForgetPageAccess=${(entry: ApprovedMachineOrigin) => { this.forgetPageAccess(entry); }} ?fleetLoading=${this.fleetLoading} .fleetError=${this.fleetError} .onRefreshFleet=${() => this.refreshFleet()} .onRunFleet=${(operation: "restart" | "update", machineIds?: readonly string[]) => this.runFleetOperation(operation, machineIds)} .themes=${selectableThemeContributions(this.plugins.getThemes())} .selectedThemeId=${this.selectedThemePreferenceId()} .activeThemeId=${this.activeThemeId} ?followSystemTheme=${this.themePreference.auto} .onSelectTheme=${(themeId: QualifiedContributionId) => { this.selectTheme(themeId); }} .onToggleFollowSystem=${(follow: boolean) => { this.setFollowSystemTheme(follow); }} .sharedTheme=${this.sharedTheme} .sharedThemeError=${this.sharedThemeError} .onToggleSharedTheme=${(share: boolean) => { this.setSharedTheme(share); }}></settings-dialog>` : null}
+        ${this.settingsOpen ? html`<settings-dialog .accessGate=${supportsPiWebCapability(state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)} .section=${this.settingsSection} .reveal=${this.settingsReveal} .onRevealed=${() => { this.settingsReveal = undefined; }} .machine=${state.selectedMachine} .machineRuntime=${this.selectedMachineRuntime()} .actions=${this.getDefaultActions()} .onNavigate=${(section: SettingsSection) => { this.navigateSettings(section); }} .onBackToList=${() => { this.backToSettingsList(); }} .pluginSections=${this.plugins.getSettingsSections(selectedMachineId(state))} .pluginRuntimeContext=${this.createPluginRuntimeContext()} .onClose=${() => { this.closeSettings(); }} .onConfigSaved=${(config: PiWebConfigValues) => { this.applyClientConfig(config); }} ?reloadOnClose=${this.reloadAfterSettings} .onPluginsChanged=${() => { if (!this.settingsMachineFollowsToggles()) this.reloadAfterSettings = true; }} .onRefreshMachineRuntime=${async (machineId: string) => { await this.machines.refreshMachineRuntime(machineId, { requireSelected: false }); }} .machines=${this.shownMachines()} .machineAvailability=${Object.fromEntries(state.machines.map((machine) => [machine.id, this.machineProbes.view(machine)]))} .machinesForeground=${this.foregroundMachineList() === "settings"} .onMachinesVisibilityChange=${(owner: HTMLElement, visible: boolean) => { this.machineProbes.setVisible(owner, visible); }} .onAddMachine=${this.hasAddMachineEntry() ? () => { this.openMachineDialog(); } : undefined} .pluginLoadFailures=${this.pluginHost.loadFailures} .providerChoices=${(machineId: string) => this.plugins.providerChoices(machineId)} .onProviderChange=${() => { this.requestUpdate(); }} .onRenameMachine=${async (machine: Machine, name: string) => { await this.renameMachine(machine, name); }} .onRemoveMachine=${(machine: Machine) => { this.removeMachine(machine); }} .fleetReport=${this.shownFleetReport()} .fleetStatuses=${this.fleetStatuses} .instantActions=${this.instantActions.list()} .onRemovePiPackage=${(target: SettingsMachineTarget, source: string, scope: PiPackageScope) => { this.removePiPackage(target, source, scope); }} .onForgetPageAccess=${(entry: ApprovedMachineOrigin) => { this.forgetPageAccess(entry); }} ?fleetLoading=${this.fleetLoading} .fleetError=${this.fleetError} .onRefreshFleet=${() => this.refreshFleet()} .onRunFleet=${(operation: "restart" | "update", machineIds?: readonly string[]) => this.runFleetOperation(operation, machineIds)} .themes=${selectableThemeContributions(this.plugins.getThemes())} .selectedThemeId=${this.appearance.selectedThemeId()} .activeThemeId=${this.appearance.appliedThemeId} ?followSystemTheme=${this.appearance.preference.auto} .onSelectTheme=${(themeId: QualifiedContributionId) => { this.appearance.selectTheme(themeId); }} .onToggleFollowSystem=${(follow: boolean) => { this.appearance.setFollowSystemTheme(follow); }} .sharedTheme=${this.appearance.shared} .sharedThemeError=${this.appearance.sharedError} .onToggleSharedTheme=${(share: boolean) => { this.appearance.setSharedTheme(share); }}></settings-dialog>` : null}
         ${this.pluginDialogs.map((entry) => html`<div class=${PLUGIN_DIALOG_CLASS[entry.dialog.presentation ?? "overlay"]}><modal-surface .label=${entry.dialog.label} .onClose=${entry.close}>${entry.dialog.content}</modal-surface></div>`)}
       </div>
       ${this.renderNewSessionSheet()}
@@ -7502,79 +6520,8 @@ export class PiWebApp extends LitElement {
 }
 
 
-const PLUGIN_DIALOG_CLASS: Record<NonNullable<PluginDialog["presentation"]>, string> = {
-  overlay: "plugin-dialog",
-  fullscreen: "plugin-dialog plugin-dialog-fullscreen",
-  alert: "plugin-dialog plugin-dialog-alert",
-};
-
-function createPluginRegistry(dialogHost: PluginDialogHost, readPiWebStatus: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>, openPage: (pageId: QualifiedContributionId) => void, fleet: PluginFleetSource, updateStarted: (machineId: string) => void): PluginRegistry {
-  const registry = new PluginRegistry({
-    ui: createPluginHostUi(dialogHost),
-    readPiWebStatus,
-    savePiWebAutoUpdate: async (machineId, enabled) => { await configApi.saveConfig({ autoUpdate: enabled }, machineId); },
-    savePiWebUpdateModes: async (machineId, modes) => { await configApi.saveConfig({ updates: modes }, machineId); },
-    applyPiWebUpdate: async (machineId) => {
-      await fleetApi.start(machineId, "update");
-      updateStarted(machineId);
-    },
-    openPage,
-    fleet,
-    fetchJson: (path, init) => request<unknown>(path, (value) => value, {
-      ...(init?.method === undefined ? {} : { method: init.method }),
-      ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-    }),
-  });
-  registry.register({ id: "core", plugin: corePlugin });
-  return registry;
-}
-
-function coreWorkspacePluginBinding(): WorkspacePluginBinding {
-  return { registrationPluginId: "core", sourcePluginId: "core" };
-}
-
-function pluginMachineFromState(state: Pick<AppState, "selectedMachine">): PluginMachine {
-  const machine = state.selectedMachine;
-  if (machine !== undefined) return { id: machine.id, name: machine.name, kind: machine.kind };
-  return { id: "local", name: "local", kind: "local" };
-}
-
-function unreadChatIdentity(machineId: string, session: Pick<SessionInfo, "id" | "cwd">): string {
-  return JSON.stringify([machineId, session.id, session.cwd]);
-}
-
-function selectedChatIdentity(state: Pick<AppState, "selectedMachine" | "selectedSession">): string | undefined {
-  const session = state.selectedSession;
-  return session === undefined ? undefined : unreadChatIdentity(selectedMachineId(state), session);
-}
-
 function machineUnreadInputsChanged(previous: AppState, next: AppState): boolean {
   return previous.machines !== next.machines;
-}
-
-/** The selection the workspace listings follow moved: machine, project or workspace, by any writer. */
-function listingSelectionChanged(previous: AppState, next: AppState): boolean {
-  return selectedMachineId(previous) !== selectedMachineId(next)
-    || previous.selectedProject?.id !== next.selectedProject?.id
-    || previous.selectedWorkspace?.id !== next.selectedWorkspace?.id;
-}
-
-function machineActivitySubscriptionInputsChanged(previous: AppState, next: AppState): boolean {
-  return previous.machines !== next.machines
-    || previous.machineStatuses !== next.machineStatuses
-    || (previous.selectedMachine?.id ?? "local") !== (next.selectedMachine?.id ?? "local");
-}
-
-/** A remote whose web answered with its session daemon down keeps its activity socket, which reconnects once the daemon is back. */
-function shouldRefreshMachineActivity(machine: Machine, health: MachineHealth | undefined): boolean {
-  if (machine.kind === "local") return true;
-  const status = health?.status ?? machine.status;
-  if (status === "error") return health?.web?.available === true;
-  return status === undefined || status === "unknown" || status === "online";
-}
-
-function patchChangesState(state: AppState, patch: Partial<AppState>): boolean {
-  return Object.entries(patch).some(([key, value]) => Reflect.get(state, key) !== value);
 }
 
 interface RouteScope {
@@ -7610,10 +6557,6 @@ export function supersededMoveOwesUrl(facts: { readonly restoring: boolean; read
 
 function sameStringSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
   return left.size === right.size && [...left].every((value) => right.has(value));
-}
-
-function isTerminalEvent(event: BrowserRealtimeEvent): event is TerminalUiEvent {
-  return event.type === "terminal.created" || event.type === "terminal.exited" || event.type === "terminal.closed";
 }
 
 function emptyWorkspaceRouteSurface(): WorkspaceRouteSurface {

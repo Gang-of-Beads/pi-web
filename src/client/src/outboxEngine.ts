@@ -7,6 +7,7 @@ import { delayAfter, driverMove, type DriverEffect, type DriverEvent, type Drive
 import { classifyReadError, type ReadMiss } from "./sync/readPhase";
 import { findOperation, loadPendingPrompts, lostAttachmentsTakeBack, OUTBOX_CHANGED_EVENT, outboxSessionKeyOf, outboxSessionKeys, prepareOutboxAttachments, referencedOutboxAttachments, savesFilesFirst, updateOperation, type OperationKind, type OperationScope, type PayloadLoad, type PendingPrompt, type RewriteOutcome } from "./pendingOutbox";
 import { sweepOutboxAttachments } from "./outboxAttachmentStore";
+import { takeoverWaitMs } from "./outboxPage";
 
 /**
  * Sends every outbox of this browser, wherever the reader is (docs/design/message-states.md,
@@ -14,6 +15,11 @@ import { sweepOutboxAttachments } from "./outboxAttachmentStore";
  * operations go as one ordered batch, numbered from where the machine last said this device
  * stands, and the next batch goes only once the machine has answered. A batch nobody answered is
  * sent again, numbered the same; what the machine already ran it answers by identity.
+ *
+ * Every page of the browser runs an engine over the same outbox. A record is sent, and its answer
+ * settled, by the page that wrote it; another page takes it over when its writer cannot
+ * (outboxPage.ts, `takeoverWaitMs`). A page that hears the machine's word on an operation it does
+ * not settle is told so (`overheard`), for what it shows of that operation itself.
  *
  * The engine owns sending and the outbox's records; what an answer means for the page - a row, a
  * composer, a command's result - is the effects' business, so the engine works the same for the
@@ -25,7 +31,26 @@ export interface OutboxEffects {
   applied(sessionKey: string, record: PendingPrompt, outcome: OperationAppliedOutcome): void;
   /** An operation the machine refused for good: it is cancelled, its words go back. */
   refused(sessionKey: string, record: PendingPrompt, reason: string): void;
+  /**
+   * The machine's word on an operation this page does not settle: another page of the browser
+   * settled its record already, or is the one to. Nothing of the outbox changes; what this page
+   * shows for the operation follows the word. Told on every path that hears it, so more than once.
+   */
+  overheard(sessionKey: string, word: OperationWord): void;
 }
+
+/** The machine's word on one operation, by its identity. */
+export type OperationWord =
+  | { readonly clientMessageId: string; readonly status: "applied"; readonly outcome: OperationAppliedOutcome }
+  | { readonly clientMessageId: string; readonly status: "refused"; readonly reason: string };
+
+/** The word a batch's result carries for a page that does not settle it; none for an operation the machine did not answer. */
+const WORD_OF: Readonly<Record<OperationResult["status"], (result: OperationResult) => OperationWord | undefined>> = {
+  applied: (result) => (result.status === "applied" ? { clientMessageId: result.clientMessageId, status: "applied", outcome: result.outcome } : undefined),
+  refused: (result) => (result.status === "refused" ? { clientMessageId: result.clientMessageId, status: "refused", reason: result.error } : undefined),
+  stopped: () => undefined,
+  notAttempted: () => undefined,
+};
 
 export interface OutboxEngineDeps extends OutboxEffects {
   apply(scope: OperationScope, batch: OperationBatch): Promise<OperationBatchAnswer>;
@@ -51,6 +76,8 @@ interface OutboxRun {
   oneAtATime: boolean;
   /** When the last batch went. */
   sentAt: number;
+  /** How long the first operation was still its writer's to send when the outbox was last held; 0 when it is not held. */
+  heldFor: number;
 }
 
 const MAX_BATCH_OPERATIONS = 32;
@@ -113,7 +140,7 @@ export class OutboxEngine {
   heardFrom(machineId: string): void {
     const now = this.now();
     for (const [sessionKey, run] of this.runs) {
-      if (run.machineId === machineId && run.state === "waiting" && now - run.sentAt >= HEARD_KICK_MS) this.drive(sessionKey, "kick");
+      if (run.machineId === machineId && run.state === "waiting" && run.heldFor === 0 && now - run.sentAt >= HEARD_KICK_MS) this.drive(sessionKey, "kick");
     }
   }
 
@@ -128,14 +155,20 @@ export class OutboxEngine {
   /**
    * The stream confirmed one of this device's operations: the second path of the
    * acknowledgement, so a lost HTTP answer costs nothing. Only an operation still waiting under
-   * that number is settled; the HTTP answer that may follow finds it gone.
+   * that number is settled, and only by a page that sends it; the HTTP answer that may follow
+   * finds it gone. A page that does not settle it - the record is gone, or is another page's -
+   * still hears the word.
    */
   streamApplied(sessionKey: string, frame: { deviceId: string; seq: number; operationSeq?: number; clientMessageId?: string; outcome: OperationAppliedOutcome; appliedThrough: number }): void {
     if (frame.deviceId !== storedDeviceId() || frame.clientMessageId === undefined) return;
     confirmThrough(sessionKey, frame.appliedThrough);
     this.heard(sessionKey);
     const record = findOperation(sessionKey, frame.clientMessageId);
-    if (record?.seq !== (frame.operationSeq ?? frame.seq)) return;
+    if (record === undefined || takeoverWaitMs(record.writer, this.now()) > 0) {
+      this.deps.overheard(sessionKey, { clientMessageId: frame.clientMessageId, status: "applied", outcome: frame.outcome });
+      return;
+    }
+    if (record.seq !== (frame.operationSeq ?? frame.seq)) return;
     this.deps.applied(sessionKey, record, frame.outcome);
     this.deps.changed();
   }
@@ -157,7 +190,7 @@ export class OutboxEngine {
     const existing = this.runs.get(sessionKey);
     if (existing !== undefined) return existing;
     const machineId = sessionKey.split(":")[0] ?? "local";
-    const created: OutboxRun = { state: "idle", delay: 0, timer: undefined, unansweredSince: undefined, miss: { kind: "machine-unanswering", machineId }, machineId, oneAtATime: false, sentAt: 0 };
+    const created: OutboxRun = { state: "idle", delay: 0, timer: undefined, unansweredSince: undefined, miss: { kind: "machine-unanswering", machineId }, machineId, oneAtATime: false, sentAt: 0, heldFor: 0 };
     this.runs.set(sessionKey, created);
     return created;
   }
@@ -177,6 +210,10 @@ export class OutboxEngine {
       clearTimeout(run.timer);
       run.timer = setTimeout(() => { this.drive(sessionKey, "elapsed"); }, run.delay);
     },
+    hold: (sessionKey, run) => {
+      clearTimeout(run.timer);
+      run.timer = setTimeout(() => { this.drive(sessionKey, "elapsed"); }, run.heldFor);
+    },
     none: (sessionKey, run) => {
       clearTimeout(run.timer);
       if (run.state === "idle") this.forget(sessionKey, run);
@@ -189,6 +226,7 @@ export class OutboxEngine {
     if (hadClaim) this.deps.changed();
   }
 
+  /** Nothing of this outbox stands unanswered: the machine was heard on it, or it is held for the page that wrote its first operation. */
   private heard(sessionKey: string): void {
     const run = this.runs.get(sessionKey);
     if (run?.unansweredSince === undefined) return;
@@ -205,6 +243,12 @@ export class OutboxEngine {
       return;
     }
     const run = this.runOf(sessionKey);
+    run.heldFor = takeoverWaitMs(head.writer, this.now());
+    if (run.heldFor > 0) {
+      this.heard(sessionKey);
+      this.drive(sessionKey, "held");
+      return;
+    }
     const claimedNow = run.unansweredSince === undefined;
     if (claimedNow) {
       run.unansweredSince = this.now();
@@ -244,7 +288,9 @@ export class OutboxEngine {
   /**
    * The next batch: numbered from where the machine last said this device stands, each record
    * stored with its number before it goes. Only the head is prepared, so a failure to save files is
-   * always the head's; a later record that saves files first ends the batch before it. The batch
+   * always the head's; a later record that saves files first ends the batch before it, and so does
+   * one that is still another page's to send: that page carries it once what is before it is
+   * answered. The batch
    * ends, too, at a record that changed while it was read - a message withdrawn into its take-back -
    * and is undefined when even the head did, so the next round reads it again. Storage that refuses
    * the number fails the batch, which waits and tries again, rather than going round at once. A
@@ -257,10 +303,11 @@ export class OutboxEngine {
     const acked = ackedThrough(sessionKey);
     const limit = this.runOf(sessionKey).oneAtATime ? 1 : MAX_BATCH_OPERATIONS;
     const numbered: PendingPrompt[] = [];
+    const now = this.now();
     let bytes = 0;
     for (const record of records) {
       const size = fileBytes(record);
-      if (numbered.length >= limit || (numbered.length > 0 && (bytes + size > MAX_BATCH_FILE_BYTES || savesFilesFirst(record)))) break;
+      if (numbered.length >= limit || (numbered.length > 0 && (bytes + size > MAX_BATCH_FILE_BYTES || savesFilesFirst(record) || takeoverWaitMs(record.writer, now) > 0))) break;
       const loaded: PayloadLoad = CARRIES_FILES[record.kind] ? await prepareOutboxAttachments(record) : { kind: "ready", record };
       const outgoing = SENDS_AS[loaded.kind](loaded.record);
       if (outgoing === undefined) {
@@ -278,14 +325,24 @@ export class OutboxEngine {
     return { records: numbered, request: { deviceId: deviceId(), ackedThrough: acked, operations: numbered.map(deviceOperation) } };
   }
 
-  /** Apply the machine's answer to the records it names; anything not applied stays for the next batch. */
+  /**
+   * Apply the machine's answer to the records it names; anything not applied stays for the next
+   * batch. A record that is gone was settled on another path - this page's stream, or another page
+   * that took the batch over - and the answer is then only its word, for what this page shows.
+   */
   private settle(sessionKey: string, records: readonly PendingPrompt[], answer: OperationBatchAnswer): void {
     confirmThrough(sessionKey, answer.standing.appliedThrough);
     this.runOf(sessionKey).oneAtATime = false;
     for (const result of answer.results) {
       const sent = records.find((record) => record.clientMessageId === result.clientMessageId);
-      const record = sent === undefined ? undefined : findOperation(sessionKey, sent.clientMessageId);
-      if (record?.seq !== result.seq) continue;
+      if (sent === undefined) continue;
+      const record = findOperation(sessionKey, sent.clientMessageId);
+      if (record === undefined) {
+        const word = WORD_OF[result.status](result);
+        if (word !== undefined) this.deps.overheard(sessionKey, word);
+        continue;
+      }
+      if (record.seq !== result.seq) continue;
       this.resultEffects[result.status](sessionKey, record, result);
     }
   }

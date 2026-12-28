@@ -1,5 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { QueuedPromptKind } from "./promptDelivery.js";
+import { hasImagePayload } from "../../../shared/promptAttachments.js";
 import { getProperty, getString, isRecord } from "../../../shared/unknownValues.js";
 
 /**
@@ -37,7 +38,7 @@ export function senderMarks(entry: { readonly sentVia?: string; readonly sentBy?
   return { ...(entry.sentVia === undefined ? {} : { sentVia: entry.sentVia }), ...(entry.sentBy === undefined ? {} : { sentBy: entry.sentBy }) };
 }
 
-/** Pending: still in agent-core's queue. Loop-held: drained by the agent loop, which commits it even on abort. */
+/** Pending: still in agent-core's queue. Loop-held: drained by the agent loop, which commits it even on abort unless it is cut while it prepares its next turn (turnPreparation.ts). */
 export type SdkQueuePhase = "pending" | "loop-held" | "unknown";
 
 export interface SdkQueuedPrompt {
@@ -183,16 +184,14 @@ export class SdkPromptQueue {
     return read;
   }
 
+  /** A cut can return a follow-up to steering. Its origin still names it, but either lane proves it is pending. */
   partition(snapshot: SdkQueueSnapshot): Record<SdkQueuePhase, SdkQueuedPrompt[]> {
     this.observe(snapshot);
     const result: Record<SdkQueuePhase, SdkQueuedPrompt[]> = { pending: [], "loop-held": [], unknown: [] };
-    const pending = {
-      steer: snapshot.steer === undefined ? undefined : new Set(snapshot.steer),
-      followUp: snapshot.followUp === undefined ? undefined : new Set(snapshot.followUp),
-    };
+    const pending = new Set(snapshot.steer);
+    for (const message of snapshot.followUp ?? []) pending.add(message);
     for (const prompt of this.queued.values()) {
-      const lane = pending[prompt.kind];
-      const phase: SdkQueuePhase = lane === undefined ? "unknown" : lane.has(prompt.message) ? "pending" : "loop-held";
+      const phase: SdkQueuePhase = pending.has(prompt.message) ? "pending" : snapshot[prompt.kind] === undefined ? "unknown" : "loop-held";
       result[phase].push(prompt);
     }
     return result;
@@ -215,6 +214,19 @@ export class SdkPromptQueue {
     for (const prompt of pending) this.queued.delete(prompt.message);
     for (const [message, prompt] of this.queued) this.queued.set(message, { ...prompt, listed: false });
     return pending;
+  }
+
+  /** What is known of a message the agent loop holds: its lane and owner, when it was seen waiting. */
+  held(message: object): SdkQueuedPrompt | undefined {
+    return this.queued.get(message);
+  }
+
+  /**
+   * The agent loop gave these up before it wrote them (turnPreparation.ts): they are returned like
+   * pending ones, and no commit of theirs will come to be stamped.
+   */
+  release(messages: readonly object[]): void {
+    for (const message of messages) this.queued.delete(message);
   }
 
   /**
@@ -255,7 +267,7 @@ export function sdkQueuedImages(message: unknown): ImageContent[] {
     if (getProperty(part, "type") !== "image") return [];
     const data = getString(part, "data");
     const mimeType = getString(part, "mimeType");
-    if (data === undefined || mimeType === undefined) throw new Error("Runtime queued image payload is unavailable");
+    if (data === undefined || mimeType === undefined || !hasImagePayload(data, mimeType)) throw new Error("Runtime queued image payload is unavailable");
     return [{ type: "image", data, mimeType }];
   });
 }

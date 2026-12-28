@@ -29,7 +29,11 @@ describe("PiWebApp extension-dialog wiring", () => {
     const onAnswer = templateDialogCallback(firstRender, ".onAnswerDialog=");
     const onCancel = templateDialogCallback(firstRender, ".onCancelDialog=");
 
-    expect(templateValueAfterMarker(firstRender, ".pendingDialogs=")).toBe(state.pendingDialogs);
+    const dialogs = templateValueAfterMarker(firstRender, ".pendingDialogs=");
+    expect(dialogs).toEqual(state.pendingDialogs);
+    expect(dialogs).not.toBe(state.pendingDialogs);
+    expect(Object.isFrozen(dialogs)).toBe(true);
+    expect(templateValueAfterMarker(secondRender, ".pendingDialogs=")).toBe(dialogs);
     expect(templateDialogCallback(secondRender, ".onAnswerDialog=")).toBe(onAnswer);
     expect(templateDialogCallback(secondRender, ".onCancelDialog=")).toBe(onCancel);
 

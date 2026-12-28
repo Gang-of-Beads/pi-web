@@ -2,19 +2,13 @@ import { LitElement, css, html, nothing, type PropertyValues, type TemplateResul
 import { barKeyStyles } from "./appShell/panelHeaderStyles";
 import { renderCrossIcon, uiIconStyle } from "./uiIcons.js";
 import { customElement, property, state } from "lit/decorators.js";
+import type { ModelPickerMode } from "../../../ui/pickers.js";
 import type { CommandOption, SessionModelCatalogEntry } from "../api";
 import { keyBelongsToInputMethod, keyboardEventOriginatesFromNativeActivationControl } from "./keyboardEventTarget";
 import { matchesAllQueryWords, normalizeSearchQuery } from "../searchMatching";
 import "./ModalSurface";
 import { scrollWhenSelected } from "./scrollWhenSelected";
 import { interactiveSurfaceStyles } from "./shared";
-
-/**
- * Scope the model dialog lists: `enabled` is the session's pickable model list
- * (pi's enabled-models scope); `all` is the session machine's full catalog
- * with per-model membership controls.
- */
-export type ModelPickerMode = "enabled" | "all";
 
 /** Filtered All-mode catalog view: unfiltered, the catalog's order (enabled first); search matches in rank order. */
 export interface ModelCatalogView {
@@ -87,9 +81,9 @@ interface ModelPickerRow {
 export class ModelPicker extends LitElement {
   @property() override title = "Select model";
   /** Enabled-mode rows: the session's pickable models, pre-labeled by the host. */
-  @property({ attribute: false }) options: CommandOption[] = [];
+  @property({ attribute: false }) options: readonly CommandOption[] = [];
   /** All-mode rows: the machine's catalog, already grouped enabled-first by the server. */
-  @property({ attribute: false }) catalog: SessionModelCatalogEntry[] = [];
+  @property({ attribute: false }) catalog: readonly SessionModelCatalogEntry[] = [];
   @property({ attribute: false }) selectedValue?: string;
   @property({ attribute: false }) onPick?: (value: string) => void;
   @property({ attribute: false }) onCancel?: () => void;
@@ -204,7 +198,7 @@ export class ModelPicker extends LitElement {
         <input
           type="checkbox"
           .checked=${entry.enabled}
-          ?disabled=${pending}
+          ?disabled=${pending || this.onToggleEnabled === undefined}
           aria-label=${`${entry.enabled ? "Disable" : "Enable"} ${value}`}
           @click=${(event: MouseEvent) => { this.handleEnableToggleClick(entry, event); }}
         />
@@ -266,7 +260,7 @@ export class ModelPicker extends LitElement {
       event.preventDefault();
       const row = rows[this.selectedIndex];
       if (row !== undefined) this.onPick?.(row.value);
-    } else if (event.key === " " && this.mode === "all") {
+    } else if (event.key === " " && this.mode === "all" && this.onToggleEnabled !== undefined) {
       // Space toggles the selected row only when it did not land on an input:
       // a focused checkbox toggles through its own click and the search input
       // inserts the character.

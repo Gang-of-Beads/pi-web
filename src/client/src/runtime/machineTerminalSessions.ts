@@ -1,23 +1,31 @@
-import { machineTerminalSocket, terminalsApi } from "../api";
+import { api, machineTerminalSocket, terminalsApi, type MachineRuntime } from "../api";
 import { HttpError } from "../api/http";
 import { PI_WEB_CAPABILITIES, supportsPiWebCapability, type PiWebCapability } from "../../../shared/capabilities";
 import { SHELL_READY_CAP_MS, SHELL_SETTLED_MS } from "../../../shared/terminalStartCommand";
-import type { MachineTerminalSessions } from "./types";
+import type { MachineTerminalSessions } from "../../../plugin-api";
+import type { ClientRuntime } from "./clientRuntime";
+import { terminalAttachment, visitSocket } from "./terminalAttachment";
 
 /**
  * The host's side of the machine terminal capability handed to global pages: shells in the
  * machine's home folder (docs/design/go-to-scopes.md). The routes and the socket are the host's
  * business; the machine every call belongs to is bound here once.
  */
-export function machineTerminalSessions(machineId: string): MachineTerminalSessions {
+export function machineTerminalSessions(machineId: string, visit?: AbortSignal): MachineTerminalSessions {
+  const connect: MachineTerminalSessions["connect"] = (terminalId, size) => visitSocket(visit, () => machineTerminalSocket(terminalId, size, machineId));
+  const call = async <T>(request: () => Promise<T>): Promise<T> => {
+    visit?.throwIfAborted();
+    return request();
+  };
   return {
-    list: () => terminalsApi.machineTerminals(machineId),
-    start: (options) => terminalsApi.startMachineTerminal(options, machineId),
-    close: async (terminalId) => { await terminalsApi.closeMachineTerminal(terminalId, machineId); },
-    closeAll: async () => { await terminalsApi.closeMachineTerminals(machineId); },
-    continue: (terminalId) => terminalsApi.continueMachineTerminal(terminalId, machineId),
-    rename: (terminalId, name) => terminalsApi.renameMachineTerminal(terminalId, name, machineId),
-    connect: (terminalId, initialSize) => machineTerminalSocket(terminalId, initialSize, machineId),
+    connect,
+    attach: terminalAttachment(connect, visit),
+    list: () => call(() => terminalsApi.machineTerminals(machineId)),
+    start: (options) => call(() => terminalsApi.startMachineTerminal(options, machineId)),
+    close: async (terminalId) => { visit?.throwIfAborted(); await terminalsApi.closeMachineTerminal(terminalId, machineId); },
+    closeAll: async () => { visit?.throwIfAborted(); await terminalsApi.closeMachineTerminals(machineId); },
+    continue: (terminalId) => call(() => terminalsApi.continueMachineTerminal(terminalId, machineId)),
+    rename: (terminalId, name) => call(() => terminalsApi.renameMachineTerminal(terminalId, name, machineId)),
   };
 }
 
@@ -69,6 +77,23 @@ export type StartCommandTypist = "daemon" | "page";
 
 export function startCommandTypist(runtime: { capabilities?: readonly PiWebCapability[] } | undefined): StartCommandTypist {
   return supportsPiWebCapability(runtime, PI_WEB_CAPABILITIES.terminalStartCommand) ? "daemon" : "page";
+}
+
+/**
+ * The machine's runtime for choosing who types a command. One held without the capability is read
+ * again first, and kept when the read fails: it may date from before the daemon was updated, or
+ * from a moment the machine did not answer (reviews b5709bee P2-2, d3c7f62a P2-4).
+ */
+export async function startCommandRuntime(client: Pick<ClientRuntime, "state" | "setState">, machineId: string): Promise<MachineRuntime | undefined> {
+  const cached = client.state.machineRuntimes[machineId];
+  if (startCommandTypist(cached) === "daemon") return cached;
+  try {
+    const read = await api.runtime(machineId, true, { asker: "reader" });
+    client.setState({ machineRuntimes: { ...client.state.machineRuntimes, [read.machineId]: read } });
+    return read;
+  } catch {
+    return cached;
+  }
 }
 
 /**

@@ -10,6 +10,7 @@ import { fetchWithDeadline } from "../api/requestDeadline";
 export interface PluginManifestEntry {
   id: string;
   module: string;
+  bundled?: true;
   backendRevision?: string;
   machineSpecific: boolean;
   /** The plugin's own `plugins.<id>.settings` on the machine that serves the manifest; absent when unconfigured. */
@@ -23,6 +24,7 @@ interface PluginManifest {
 }
 
 export interface LoadExternalPluginsOptions {
+  signal?: AbortSignal;
   machineId?: string;
   shouldLoadPlugin?: (entry: PluginManifestEntry) => boolean;
   moduleLoader?: (moduleUrl: string) => Promise<unknown>;
@@ -46,8 +48,8 @@ export interface ExternalPluginLoadResult {
 
 export async function loadExternalPlugins(manifestUrl = "pi-web-plugins/manifest.json", options: LoadExternalPluginsOptions = {}): Promise<ExternalPluginLoadResult> {
   const resolvedManifestUrl = resolveAppUrl(manifestUrl);
-  const manifest = await fetchPluginManifest(resolvedManifestUrl);
-  if (manifest === undefined) return { registrations: [], failures: [] };
+  const manifest = await fetchPluginManifest(resolvedManifestUrl, options.signal);
+  if (manifest === undefined || options.signal?.aborted === true) return { registrations: [], failures: [] };
 
   const registrations: PiWebPluginRegistration[] = [];
   const failures: ExternalPluginLoadFailure[] = [];
@@ -63,6 +65,7 @@ export async function loadExternalPlugins(manifestUrl = "pi-web-plugins/manifest
       const registration: PiWebPluginRegistration = {
         id: options.machineId === undefined ? entry.id : machineScopedPluginId(options.machineId, entry.id),
         plugin,
+        ...(entry.bundled === true ? { bundled: true } : {}),
         machineSpecific: entry.machineSpecific,
         ...(entry.settings === undefined ? {} : { settings: entry.settings }),
         ...(entry.sessionCommands === undefined ? {} : { sessionCommands: entry.sessionCommands }),
@@ -108,10 +111,10 @@ async function importPluginModule(moduleUrl: string): Promise<unknown> {
   return import(/* @vite-ignore */ moduleUrl);
 }
 
-async function fetchPluginManifest(manifestUrl: string): Promise<PluginManifest | undefined> {
+async function fetchPluginManifest(manifestUrl: string, signal: AbortSignal | undefined): Promise<PluginManifest | undefined> {
   // A third-party origin answering proves nothing about PI WEB's link; a
   // report here let an outside server retire a page claim it has no say in.
-  return fetchWithDeadline(manifestUrl, { cache: "no-store" }, async (response) => {
+  return fetchWithDeadline(manifestUrl, { cache: "no-store", signal: signal ?? null }, async (response) => {
     if (response.status === 404) return undefined;
     if (!response.ok) throw new Error(await pluginManifestResponseError(response));
     return parseManifest(await response.json());
@@ -128,6 +131,7 @@ function parseManifest(value: unknown): PluginManifest {
     return {
       id,
       module: entry["module"],
+      ...(entry["scope"] === "bundled" ? { bundled: true as const } : {}),
       ...(parseBackendRevision(entry["backendRevision"])),
       machineSpecific: parseMachineSpecific(entry["machineSpecific"]),
       ...(isRecord(entry["settings"]) ? { settings: entry["settings"] } : {}),

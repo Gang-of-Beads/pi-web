@@ -105,6 +105,12 @@ export function stillUnheard(unanswered: Unanswered | undefined, heard: HeardClo
   return heardSince(unanswered.miss, heard) > unanswered.since ? undefined : unanswered;
 }
 
+/** A reply on another channel restarts the grace but cannot finish an ongoing reconnect. */
+export function reconnectSilence(pending: Unanswered | undefined, heard: HeardClocks): Unanswered | undefined {
+  if (pending === undefined) return undefined;
+  return { miss: pending.miss, since: Math.max(pending.since, heardSince(pending.miss, heard)) };
+}
+
 /** When the page last heard from what `miss` is about; a server error, or this browser's own storage, is never answered by other traffic. */
 function heardSince(miss: ReadMiss, heard: HeardClocks): number {
   switch (miss.kind) {
@@ -116,5 +122,5 @@ function heardSince(miss: ReadMiss, heard: HeardClocks): number {
 }
 
 function earnsRow(unanswered: Unanswered, graceLeft: number, shown: ShownUnanswered | undefined): boolean {
-  return graceLeft <= 0 || (shown !== undefined && unanswered.since <= shown.at);
+  return graceLeft <= 0 || (shown !== undefined && unanswered.since < shown.at);
 }

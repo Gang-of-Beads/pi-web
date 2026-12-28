@@ -23,6 +23,7 @@ export interface WorkspaceFileViewerIdentity {
 export type FilesPreviewUrlBuilder = (path: string, options?: { modifiedAt?: string; download?: boolean }) => string;
 
 export class WorkspaceFileViewer extends LitElement {
+  @property({ attribute: false }) visit: AbortSignal | undefined;
   @property() machineId = "";
   @property() projectId = "";
   @property() workspaceId = "";
@@ -87,6 +88,10 @@ export class WorkspaceFileViewer extends LitElement {
     document.removeEventListener("selectionchange", this.onDocumentSelectionChange);
     clearTimeout(this.previewRetry);
     super.disconnectedCallback();
+  }
+
+  protected override shouldUpdate(): boolean {
+    return this.visit?.aborted !== true;
   }
 
   protected override willUpdate(): void {

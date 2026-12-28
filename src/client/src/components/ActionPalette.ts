@@ -149,14 +149,34 @@ function opensThisPalette(action: AppAction): boolean {
   return action.id === OPEN_PALETTE_ACTION_ID || action.id.endsWith(`:${OPEN_PALETTE_ACTION_ID}`);
 }
 
+const paletteCollator = new Intl.Collator();
+
+function compareActions(left: AppAction, right: AppAction): number {
+  const byTitle = paletteCollator.compare(left.title, right.title);
+  if (byTitle !== 0 || left.id === right.id) return byTitle;
+  return left.id < right.id ? -1 : 1;
+}
+
+/** Keep the slots of built-ins and groups fixed. Search narrows this order; keyboard arbitration uses the original list. */
+function paletteOrder(actions: readonly AppAction[]): AppAction[] {
+  const groups = new Map<string, AppAction[]>();
+  for (const action of actions) {
+    if (action.externalPlugin !== true) continue;
+    const key = action.group ?? "";
+    const group = groups.get(key) ?? [];
+    group.push(action);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) group.sort(compareActions);
+  return actions.map(action => action.externalPlugin === true ? groups.get(action.group ?? "")?.shift() ?? action : action);
+}
+
 export function filterActionPaletteActions(actions: readonly AppAction[], queryText: string): AppAction[] {
   const query = normalizeSearchQuery(queryText);
-  return actions
-    .filter((action) => !opensThisPalette(action))
-    .filter((action) => action.enabled !== false || action.disabledReason !== undefined)
-    .filter((action) => {
-      if (query === "") return true;
-      const haystack = [action.title, action.description ?? "", action.disabledReason ?? "", action.group ?? "", action.shortcut ?? ""].join(" ");
-      return matchesAllQueryWords(haystack, query);
-    });
+  const visible = actions.filter(action => !opensThisPalette(action) && (action.enabled !== false || action.disabledReason !== undefined));
+  return paletteOrder(visible).filter((action) => {
+    if (query === "") return true;
+    const haystack = [action.title, action.description ?? "", action.disabledReason ?? "", action.group ?? "", action.shortcut ?? ""].join(" ");
+    return matchesAllQueryWords(haystack, query);
+  });
 }

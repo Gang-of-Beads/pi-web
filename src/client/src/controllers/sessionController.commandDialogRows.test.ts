@@ -30,12 +30,12 @@ describe("a command that opens a dialog", () => {
     const { controller, state } = harness(runCommand, respondToCommand);
 
     await controller.runCommand("/model");
-    expect(state().commandDialog).toEqual(select);
+    expect(state().commandLedger.at(-1)?.choice).toEqual(select);
     expect(state().commandLedger.at(-1)).toMatchObject({ text: "/model", state: "pending" });
 
     await controller.respondToCommand("r1", "a");
 
-    expect(state().commandDialog).toBeUndefined();
+    expect(state().commandLedger.at(-1)?.choice).toBeUndefined();
     expect(state().commandLedger.at(-1)).toMatchObject({ state: "ok", resultText: "Model set to A" });
   });
 
@@ -44,7 +44,7 @@ describe("a command that opens a dialog", () => {
     const { controller, state } = harness(runCommand, defaultApi.respondToCommand);
 
     await controller.runCommand("/model");
-    controller.cancelCommand();
+    controller.cancelCommand("r1");
 
     expect(state().commandLedger.at(-1)).toMatchObject({ state: "failed", resultText: "Cancelled without an answer." });
   });

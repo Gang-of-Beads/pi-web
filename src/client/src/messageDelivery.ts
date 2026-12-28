@@ -173,7 +173,7 @@ export function takeBackTarget(line: Pick<ChatLine, "meta">): string | undefined
 }
 
 /** Identities that already have a row in this transcript, so no other surface draws them. */
-export function rowedClientMessageIds(messages: readonly ChatLine[], queued: readonly QueuedSessionMessage[]): Set<string> {
+export function rowedClientMessageIds(messages: readonly Pick<ChatLine, "meta">[], queued: readonly QueuedSessionMessage[]): Set<string> {
   const ids = new Set<string>();
   for (const line of messages) {
     const id = line.meta?.delivery?.clientMessageId ?? line.meta?.clientMessageId ?? (line.meta?.echo === true ? line.meta.echoClientMessageId : undefined);

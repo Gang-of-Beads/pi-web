@@ -53,6 +53,15 @@ export function resolveWorkspacePanelRouteValue(value: string, resolveWorkspaceP
   return resolveWorkspacePanel(value) ?? (isQualifiedContributionId(value) ? value : undefined);
 }
 
+/** Bare legacy names need a page-shaped state key until the reader chooses. No plugin can have an empty id. */
+export function pendingPageId(name: string): QualifiedContributionId {
+  return isQualifiedContributionId(name) ? name : `:${name}`;
+}
+
+export function pageAddress(value: string): string {
+  return value.startsWith(":") ? value.slice(1) : value;
+}
+
 /** `forcePush` is a reader's committed intent: its entry is new even when another write landed less than 400 ms before. */
 export function writeRoute(route: ParsedAppRoute, options?: { replace?: boolean | undefined; forcePush?: boolean | undefined }): void {
   const url = new URL(window.location.href);
@@ -66,8 +75,8 @@ export function writeRoute(route: ParsedAppRoute, options?: { replace?: boolean 
   if (route.projectId !== undefined && route.projectId !== "") url.searchParams.set("project", route.projectId);
   if (route.workspaceId !== undefined && route.workspaceId !== "") url.searchParams.set("workspace", route.workspaceId);
   if (route.sessionId !== undefined && route.sessionId !== "") url.searchParams.set("session", route.sessionId);
-  if (route.tool !== undefined && route.tool !== "") url.searchParams.set("tool", route.tool);
-  if (route.view !== undefined && route.view !== "") url.searchParams.set("view", route.view);
+  if (route.tool !== undefined && route.tool !== "") url.searchParams.set("tool", pageAddress(route.tool));
+  if (route.view !== undefined && route.view !== "") url.searchParams.set("view", pageAddress(route.view));
   const next = `${url.pathname}${url.search}${url.hash}`;
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   if (next === current) return;

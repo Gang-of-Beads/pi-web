@@ -1,3 +1,4 @@
+import { MACHINE_SETTINGS_KEYS } from "../../shared/settingsKeys.js";
 import type { FastifyInstance } from "fastify";
 import { PiWebConfigError, loadPiWebConfig, parsePiWebConfig, parseSharedThemeConfig, resolveEffectivePiWebConfig, savePiWebConfig, saveSharedThemeConfig, type AgentPathHost, type LoadOptions, type PiWebConfig } from "../../config.js";
 import type { PiWebConfigEnvOverrides, PiWebConfigResponse, PiWebConfigValues, PiWebPluginConfigMap, PiWebServerSettingsUpdates, PiWebSharedThemeConfig } from "../../shared/apiTypes.js";
@@ -17,21 +18,6 @@ export interface PiWebConfigService {
    */
   readRawPlugins?: () => PiWebPluginConfigMap | Promise<PiWebPluginConfigMap>;
 }
-
-export const SELECTED_MACHINE_CONFIG_KEYS = [
-  "plugins",
-  "pathAccess",
-  "uploads",
-  "maxUploadBytes",
-  "logging",
-  "agent",
-  "updateCommand",
-  "autoUpdate",
-  "autoUpdatePackages",
-  "updates",
-] as const satisfies readonly (keyof PiWebConfigValues)[];
-
-const SELECTED_MACHINE_CONFIG_KEY_SET = new Set<string>(SELECTED_MACHINE_CONFIG_KEYS);
 
 export function createFilePiWebConfigService(options: LoadOptions = {}): PiWebConfigService {
   return {
@@ -126,7 +112,7 @@ export class SelectedMachineConfigRequestError extends PiWebConfigError {}
 export function parseSelectedMachineConfigRequest(value: unknown, agentPathHost: AgentPathHost = "current"): PiWebConfig {
   if (!isRecord(value)) throw new SelectedMachineConfigRequestError("PI WEB selected-machine config update must include a config object");
   for (const key of Object.keys(value)) {
-    if (!SELECTED_MACHINE_CONFIG_KEY_SET.has(key)) throw new SelectedMachineConfigRequestError(`PI WEB selected-machine config key is not allowed: ${key}`);
+    if (!MACHINE_SETTINGS_KEYS.has(key)) throw new SelectedMachineConfigRequestError(`PI WEB selected-machine config key is not allowed: ${key}`);
   }
   try {
     return pickSelectedMachineConfig(parseConfigRequest(value, agentPathHost));

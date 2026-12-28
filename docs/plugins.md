@@ -93,6 +93,16 @@ To apply such a change:
 
 Restarting the session daemon may interrupt running sessions. Look at active work first.
 
+### When two plugins draw the same thing
+
+If several plugins answer the same page link, PI WEB asks which page to open in the panel itself. Each button shows the plugin name and the full page ID. Choose one to open it without leaving the current session. PI WEB remembers the choice for this machine in this browser. A page's own ID always opens that page.
+
+To change the choice later, go to **Settings → PI WEB Plugins → Display choices**. **Automatic** clears it. The same settings cover plugins that offer to draw the same message type, tool or code language. PI WEB uses its own display for those until you choose. If a chosen plugin goes away, PI WEB keeps the preference rather than silently switching to a different plugin.
+
+### Building a separate application
+
+A browser plugin extends the PI WEB application. For your own page, routes and controls, use [PI WEB Core](core.md) directly. Your application does not register as a plugin and does not load the default application's browser plugins.
+
 ## Built-in plugins
 
 PI WEB ships these plugins in its npm package; no `pi install` is needed. Each can be turned off in **Settings → PI WEB Plugins** or with `plugins.<id>.enabled: false`. After updating PI WEB, restart the session daemon so bundled server halves run the installed revision, then reload the tab.

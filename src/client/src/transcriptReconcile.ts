@@ -61,15 +61,34 @@ export function carryUnsettledForward(previous: readonly ChatLine[], rebuilt: Ch
 }
 
 /**
+ * A `!` command's waiting row stands for its record in this browser's outbox and for nothing
+ * else: the machine writes the run without the identity the row was sent under, so no frame and
+ * no rebuilt transcript can take the row's place the way a message's committed copy does. It
+ * lives as long as the record does, whichever page of the browser settled it; carried past that,
+ * it read "Not confirmed yet" for a command that had run, until the page was loaded again
+ * (owner, 2026-12-21).
+ */
+export function withoutSettledShellRows(messages: ChatLine[], records: readonly PendingPrompt[]): ChatLine[] {
+  const held = new Set(records.map((record) => record.clientMessageId));
+  const kept = messages.filter((line) => {
+    const delivery = line.meta?.delivery;
+    return delivery?.shell !== true || !deliveryWaiting(delivery.state) || held.has(delivery.clientMessageId);
+  });
+  return kept.length === messages.length ? messages : kept;
+}
+
+/**
  * The transcript with this browser's stored outbox drawn at its tail, in the order it was written:
  * a message or shell command not yet in the transcript wears its delivery mark, or "Taking back…" while a
  * take-back for it waits, and one already withdrawn here is not drawn. A message whose attachments
  * this browser lost reads "Sending…" while the take-back that asks the machine about it waits: its
  * fate is not known yet. A row is made when a record is written; after a reload the records are
  * read back from storage, and without this they had no row until the composer's fallback drew them
- * seconds later, while a new session read "Send a message to start it" (QA, 2026-10-14).
+ * seconds later, while a new session read "Send a message to start it" (QA, 2026-10-14). A shell
+ * command's row the outbox no longer backs is not drawn (`withoutSettledShellRows`).
  */
-export function withOutboxRows(messages: ChatLine[], records: readonly PendingPrompt[]): ChatLine[] {
+export function withOutboxRows(drawn: ChatLine[], records: readonly PendingPrompt[]): ChatLine[] {
+  const messages = withoutSettledShellRows(drawn, records);
   const takeBacks = new Map(records.filter((record) => record.kind === "takeBack").map((record) => [record.takeBackOf ?? "", record]));
   const byId = new Map(records.map(record => [record.clientMessageId, record]));
   const hydrated = messages.map(line => {

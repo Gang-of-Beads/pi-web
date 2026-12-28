@@ -74,7 +74,10 @@ export function parseBusRequestAnswer(value: unknown): BusRequestAnswer {
   return { error: { code, message } };
 }
 
-/** Whether a plugin may read or ask a channel addressed this way. */
+/** Outside plugin ID syntax: a standalone service cannot speak for an installed plugin. */
+export const APPLICATION_BUS_READER = "@application";
+
+/** Whether this reader may read or ask a channel addressed this way. */
 export function busReadableBy(address: { readonly plugins?: readonly string[] | undefined }, pluginId: string): boolean {
-  return address.plugins === undefined || address.plugins.includes(pluginId);
+  return address.plugins === undefined || (pluginId !== APPLICATION_BUS_READER && address.plugins.includes(pluginId));
 }

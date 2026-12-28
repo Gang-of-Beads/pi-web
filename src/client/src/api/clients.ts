@@ -1,5 +1,5 @@
 import { getProperty, isRecord } from "../../../shared/unknownValues";
-import { parseBusRequestAnswer, parseBusSnapshot } from "../../../shared/extensionBusFrames";
+import { APPLICATION_BUS_READER, parseBusRequestAnswer, parseBusSnapshot } from "../../../shared/extensionBusFrames";
 import type { ExtensionCompletionItem, ExtensionTerminalKey, SessionInfo, DeleteWorkspaceFileResponse, ExtensionDialogAnswer, FileSuggestion, MoveWorkspaceFileOptions, PiPackageInstallRequest, PiPackageRemoveRequest, PiPackageScope, PiPackageUpdateRequest, PiWebConfigValues, PiWebSharedThemeConfig, PromptAttachment, RunTerminalCommandInput, SessionBulkMutationRef, SessionCleanupRequest, SessionNotificationDismissThrough, SessionRef, SessionTreeForkRequest, SessionTreeForkResult, SessionTreeNavigateRequest, SessionUnreadAcknowledgeRequest, TerminalCommandRun, TerminalCommandRunFilter, WorkspaceRemovalRequest, WriteWorkspaceFileOptions, SessionsRevisionResponse, MachineConnection, ProjectFolderListingRequest } from "../../../shared/apiTypes";
 import { parseProjectFolderListing } from "./projectFolderParser";
 import { resolveAppUrl } from "../appUrl";
@@ -83,7 +83,7 @@ import {
   parseOperationOutcomes,
 } from "./parsers";
 import { messagePath } from "./urls";
-import type { OperationBatch } from "../../../shared/apiTypes";
+import { ROUTE_MISSING_CODE, type ModelChoiceScope, type OperationBatch } from "../../../shared/apiTypes";
 import type { StaleProcess } from "../versionSkew";
 
 const machinePrefix = (machineId = "local") => `api/machines/${encodeURIComponent(machineId)}`;
@@ -164,7 +164,7 @@ export function pluginsPath(machineId?: string): string {
 }
 
 export const configApi = {
-  config: (machineId?: string) => request(configPath(machineId), parsePiWebConfigResponse),
+  config: (machineId?: string, signal?: AbortSignal) => request(configPath(machineId), parsePiWebConfigResponse, { signal: signal ?? null }),
   saveConfig: (config: PiWebConfigValues, machineId?: string) => request(configPath(machineId), parsePiWebConfigResponse, { method: "PUT", body: JSON.stringify({ config }) }),
   /** The gateway's shared theme alone; null stops sharing. */
   saveSharedTheme: (theme: PiWebSharedThemeConfig | null) => request("api/config/theme", parsePiWebConfigResponse, { method: "PUT", body: JSON.stringify({ theme }) }),
@@ -310,7 +310,7 @@ export const projectsApi = {
   projectFolder: (folder: ProjectFolderListingRequest, machineId = "local", init?: RequestInit) => request(projectFolderPath(machineId, folder), parseProjectFolderListing, init),
   /** What renaming the project's folder would meet, and what is wrong with `name` when one is asked about. */
   renamePreview: (projectId: string, name: string | undefined, machineId = "local", init?: RequestInit) => request(projectRenamePath(projectId, machineId, name), parseProjectRenameView, init),
-  renameProject: (projectId: string, name: string, machineId = "local") => requestAllowing(PROJECT_RENAME_TIMEOUT_MS, projectRenamePath(projectId, machineId), parseProjectRenameResult, { method: "POST", body: JSON.stringify({ name }) }),
+  renameProject: (projectId: string, name: string, machineId = "local", from?: string) => requestAllowing(PROJECT_RENAME_TIMEOUT_MS, projectRenamePath(projectId, machineId), parseProjectRenameResult, { method: "POST", body: JSON.stringify(from === undefined ? { name } : { move: { from, name } }) }),
 };
 
 function projectRenamePath(projectId: string, machineId: string, name?: string): string {
@@ -418,7 +418,7 @@ export const sessionsApi = {
   /** The session's extension bus states, or undefined when its runtime is not open. */
   extensionBus: (session: SessionRef, machineId: string) => request(sessionQueryPath(session, "bus", machineId), (value) => { const bus = getProperty(value, "bus"); return bus === null || bus === undefined ? undefined : parseBusSnapshot(bus); }),
   extensionBusRequest: (session: SessionRef, channel: string, input: unknown, pluginId: string, machineId: string) =>
-    request(sessionPath(session, "bus/request", machineId), parseBusRequestAnswer, { method: "POST", body: sessionBody(session, { channel, input, pluginId }) }),
+    request(sessionPath(session, "bus/request", machineId), parseBusRequestAnswer, { method: "POST", body: sessionBody(session, { channel, input, pluginId: pluginId === APPLICATION_BUS_READER ? null : pluginId }) }),
   clearQueue: (session: SessionRef, machineId = "local") => request(sessionPath(session, "queue/clear", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session) }),
   /** A device's operations, as one ordered batch (docs/design/message-states.md, "Operations"). */
   applyOperations: (session: SessionRef, batch: OperationBatch, machineId: string) =>
@@ -434,13 +434,13 @@ export const sessionsApi = {
   resizeDialogScreen: (session: SessionRef, dialogId: string, width: number, machineId = "local") =>
     request(sessionPath(session, "dialog/key", machineId), parseDialogKeyResponse, { method: "POST", body: sessionBody(session, { dialogId, width }) }),
   cancelDialog: (session: SessionRef, dialogId: string, machineId = "local") => request(sessionPath(session, "dialogs/cancel", machineId), parseExtensionDialogCloseResponse, { method: "POST", body: sessionBody(session, { dialogId }) }),
-  models: (session: SessionRef, machineId = "local") => request(sessionQueryPath(session, "models", machineId), parseModelSelectionResponse),
-  modelCatalog: (session: SessionRef, machineId = "local") => request(sessionQueryPath(session, "models/catalog", machineId), parseSessionModelCatalogResponse),
+  models: (session: SessionRef, machineId = "local", signal?: AbortSignal) => request(sessionQueryPath(session, "models", machineId), parseModelSelectionResponse, { signal: signal ?? null }),
+  modelCatalog: (session: SessionRef, machineId = "local", signal?: AbortSignal) => request(sessionQueryPath(session, "models/catalog", machineId), parseSessionModelCatalogResponse, { signal: signal ?? null }),
   setModelEnabled: (session: SessionRef, provider: string, modelId: string, enabled: boolean, machineId = "local") => request(sessionPath(session, "models/enabled", machineId), parseSessionModelCatalogResponse, { method: "POST", body: sessionBody(session, { provider, modelId, enabled }) }),
-  setModel: (session: SessionRef, provider: string, modelId: string, machineId = "local") => request(sessionPath(session, "model", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session, { provider, modelId }) }),
+  setModel: (session: SessionRef, provider: string, modelId: string, machineId = "local", scope: ModelChoiceScope = "remember") => request(sessionPath(session, scope === "remember" ? "model" : "model/session", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session, { provider, modelId }) }),
   cycleModel: (session: SessionRef, direction: "forward" | "backward", machineId = "local") => request(sessionPath(session, "model/cycle", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session, { direction }) }),
-  thinkingLevels: (session: SessionRef, machineId = "local") => request(sessionQueryPath(session, "thinking-levels", machineId), parseThinkingLevelsResponse),
-  setThinkingLevel: (session: SessionRef, level: string, machineId = "local") => request(sessionPath(session, "thinking-level", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session, { level }) }),
+  thinkingLevels: (session: SessionRef, machineId = "local", signal?: AbortSignal) => request(sessionQueryPath(session, "thinking-levels", machineId), parseThinkingLevelsResponse, { signal: signal ?? null }),
+  setThinkingLevel: (session: SessionRef, level: string, machineId = "local", scope: ModelChoiceScope = "remember") => request(sessionPath(session, scope === "remember" ? "thinking-level" : "thinking-level/session", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session, { level }) }),
   cycleThinkingLevel: (session: SessionRef, machineId = "local") => request(sessionPath(session, "thinking-level/cycle", machineId), parseSessionStatus, { method: "POST", body: sessionBody(session) }),
   commands: (session: SessionRef, machineId = "local") => request(sessionQueryPath(session, "commands", machineId), arrayOf(parseSlashCommand)),
   saveAttachments: (session: SessionRef, attachments: PromptAttachment[], machineId = "local", folder?: string) => request(sessionPath(session, "attachments", machineId), parseSavedAttachments, { method: "POST", body: sessionBody(session, { attachments, ...(folder === undefined ? {} : { folder }) }) }),
@@ -457,7 +457,7 @@ export const sessionsApi = {
       return await request(sessionPath(session, "continue-in-folder", machineId), parseSessionInfo, { method: "POST", body: sessionBody(session, { targetCwd }) });
     } catch (error) {
       if (error instanceof HttpError && error.status === 404 && /^Route POST:.*\/continue-in-folder not found$/i.test(error.message)) {
-        throw new Error("This machine's session daemon cannot continue a session in another folder yet. Update PI WEB there and restart its session daemon.", { cause: error });
+        throw new HttpError("This machine's session daemon cannot continue a session in another folder yet. Update PI WEB there and restart its session daemon.", 404, machineId, undefined, ROUTE_MISSING_CODE);
       }
       throw error;
     }
@@ -537,7 +537,7 @@ type SessionForkEndpoint = "tree/fork" | "continue";
 
 const SESSION_FORK_ROUTES: Readonly<Record<SessionForkEndpoint, { missing: RegExp; unavailable: () => Error }>> = {
   "tree/fork": { missing: /^Route POST:.*\/tree\/fork not found$/i, unavailable: () => new SessionTreeForkUnavailableError() },
-  continue: { missing: /^Route POST:.*\/continue not found$/i, unavailable: () => new Error("This machine's session daemon cannot continue a session in a new one yet. Update PI WEB there and restart its session daemon.") },
+  continue: { missing: /^Route POST:.*\/continue not found$/i, unavailable: () => new HttpError("This machine's session daemon cannot continue a session in a new one yet. Update PI WEB there and restart its session daemon.", 404, undefined, undefined, ROUTE_MISSING_CODE) },
 };
 
 async function requestSessionFork(session: SessionRef, endpoint: SessionForkEndpoint, fields: Record<string, unknown>, machineId: string): Promise<SessionTreeForkResult> {

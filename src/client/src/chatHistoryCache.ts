@@ -49,6 +49,7 @@ export interface HistoryStorage {
  */
 export function durablePageStorage(): HistoryStorage {
   const backing = durableStore() ?? perTabStore();
+  if (backing === undefined) return { getItem: () => null, setItem: () => undefined, removeItem: () => undefined, keys: () => [] };
   return {
     getItem: (key) => backing.getItem(key),
     setItem: (key, value) => { backing.setItem(key, value); },
@@ -75,8 +76,12 @@ function durableStore(): Storage | undefined {
   }
 }
 
-function perTabStore(): Storage {
-  return sessionStorage;
+function perTabStore(): Storage | undefined {
+  try {
+    return typeof sessionStorage === "undefined" ? undefined : sessionStorage;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface RawMessagePage {

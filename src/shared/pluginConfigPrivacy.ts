@@ -18,7 +18,7 @@ export const PRIVATE_SETTINGS_OUTCOME_UNCONFIRMED_CODE = "private-settings-outco
 
 export class PluginServerSettingsError extends Error {}
 
-export function isPluginServerSettings(value: unknown): value is PiWebPluginSettings {
+export function isJsonSettingsObject(value: unknown): value is PiWebPluginSettings {
   return isRecord(value) && isJsonValue(value, new Set());
 }
 
@@ -39,7 +39,7 @@ export function parseServerSettingsUpdates(value: unknown): PiWebServerSettingsU
   return Object.fromEntries(Object.entries(value).map(([id, update]): [string, PiWebServerSettingsUpdates[string]] => {
     if (!isPiWebPluginId(id) || !isRecord(update)) throw new PluginServerSettingsError("PI WEB serverSettingsUpdates entries must name a plugin and an operation");
     if (update["operation"] === "clear" && Object.keys(update).length === 1) return [id, { operation: "clear" }];
-    if (update["operation"] === "replace" && Object.keys(update).length === 2 && isPluginServerSettings(update["value"])) {
+    if (update["operation"] === "replace" && Object.keys(update).length === 2 && isJsonSettingsObject(update["value"])) {
       return [id, { operation: "replace", value: update["value"] }];
     }
     throw new PluginServerSettingsError('PI WEB serverSettingsUpdates entries must be exactly { operation: "clear" } or { operation: "replace", value: <JSON object> }');
@@ -69,12 +69,15 @@ export function targetSupportsServerSettings(response: unknown): boolean {
   return isRecord(response) && response["serverSettingsProtocol"] === PLUGIN_SERVER_SETTINGS_PROTOCOL;
 }
 
-export function publicPluginConfig(plugins: PiWebPluginConfigMap): PiWebPluginConfigMap {
+type PublicPlugins = Record<string, PiWebPluginConfig & { serverSettings?: never }>;
+
+export function publicPluginConfig(plugins: PiWebPluginConfigMap): PublicPlugins {
   return Object.fromEntries(Object.entries(plugins).map(([id, config]) => [id, withoutServerSettings(config)]));
 }
 
-export function publicPiWebConfig(config: PiWebConfigValues): PiWebConfigValues {
-  return { ...config, ...(config.plugins === undefined ? {} : { plugins: publicPluginConfig(config.plugins) }) };
+export function publicPiWebConfig(config: PiWebConfigValues): Omit<PiWebConfigValues, "plugins"> & { plugins?: PublicPlugins } {
+  const { plugins, ...fields } = config;
+  return plugins === undefined ? fields : { ...fields, plugins: publicPluginConfig(plugins) };
 }
 
 export function serverSettingsConfigured(config: PiWebConfigValues): Record<string, boolean> {
@@ -121,7 +124,7 @@ function storedActivation(plugin: PiWebPluginConfig): PiWebPluginConfig {
   return plugin.enabled === undefined ? {} : { enabled: plugin.enabled };
 }
 
-function withoutServerSettings(plugin: PiWebPluginConfig): PiWebPluginConfig {
+function withoutServerSettings(plugin: PiWebPluginConfig): PublicPlugins[string] {
   return Object.fromEntries(Object.entries(plugin).filter(([key]) => key !== "serverSettings"));
 }
 

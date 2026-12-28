@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { open, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { hasImagePayload } from "../../../shared/promptAttachments.js";
 import { isPiWebPluginId } from "../../../shared/pluginIds.js";
 import { removeFile, renamePath, replaceFile } from "../../shared/storage/stateFiles.js";
 
@@ -19,6 +20,8 @@ export interface QueuedCommand {
 export interface OwnedQueueEntry {
   clientMessageId?: string;
   command?: QueuedCommand;
+  /** Recovered from pi's runtime queue, not fresh input to dispatch as a slash command. */
+  prepared?: true;
   /** The daemon's own key for a message sent without a client id, minted when it is accepted. */
   inboxId?: string;
   lane: "steer" | "followUp";
@@ -93,7 +96,7 @@ export async function listWaitingInboxes(dataDir: string): Promise<WaitingInbox[
   return waiting;
 }
 
-/** `refused`: entries left out because their command provenance cannot be read; `bytes`, the file as read, must outlive the next write. */
+/** `refused`: entries left out because their provenance or prepared payload cannot be read; `bytes`, the file as read, must outlive the next write. */
 interface InboxFile { cwd?: string; entries: OwnedQueueEntry[]; handed: OwnedQueueEntry[]; refused: number; bytes: Buffer }
 
 /** A file that is there but cannot be parsed, carrying the bytes read so they can be kept (`setCorruptAside`). */
@@ -293,13 +296,15 @@ export class OwnedPromptQueue {
   /**
    * Put entries back ahead of everything waiting: the runtime was momentarily busy, or they
    * were taken back out of the runtime's own queue. They were accepted before anything still
-   * here, so the head is where acceptance order puts them. They leave `handed`.
+   * here, so the head is where acceptance order puts them. They and any recalled runtime
+   * entry leave `handed` in the same write.
    */
-  async restoreFront(sessionId: string, entries: readonly OwnedQueueEntry[]): Promise<void> {
-    if (entries.length === 0) return;
+  async restoreFront(sessionId: string, entries: readonly OwnedQueueEntry[], recalledKey?: string): Promise<void> {
+    if (entries.length === 0 && recalledKey === undefined) return;
     return this.serialize(sessionId, async () => {
       const restored = entries.map(keyed);
       const keys = new Set(restored.map(entryKey));
+      if (recalledKey !== undefined) keys.add(recalledKey);
       const list = (this.perSession.get(sessionId) ?? []).filter((entry) => !keys.has(entryKey(entry)));
       const handed = (this.handedPerSession.get(sessionId) ?? []).filter((entry) => !keys.has(entryKey(entry)));
       const next = [...restored, ...list];
@@ -394,7 +399,7 @@ function contentTag(bytes: Buffer): string {
 }
 
 /**
- * An entry whose command provenance cannot be read is never run, neither as the command nor as a
+ * An entry whose command provenance or prepared payload cannot be read is never run, neither as the command nor as a
  * message to the model; the next write of the inbox would drop it for good, so the file as read is
  * kept beside it for the operator, as a corrupt file is (review of r208, P2). The copy is named by
  * its content and appears under that name only complete: the bytes parsed are written to a staged
@@ -408,7 +413,7 @@ async function keepRefusedEntries(path: string, sessionId: string, count: number
   const outcome = await keepCopy(bytes, kept);
   if (outcome === "already kept") return;
   const where = outcome === "copied" ? `the file as read is kept at ${kept}` : `keeping a copy of ${path} failed; they are dropped when that file is next rewritten or removed`;
-  console.warn(`[ownedPromptQueue] ${String(count)} queued entr${count === 1 ? "y" : "ies"} with unreadable command provenance refused for session ${sessionId}; ${where}`);
+  console.warn(`[ownedPromptQueue] ${String(count)} queued entr${count === 1 ? "y" : "ies"} with unreadable command provenance or prepared payload refused for session ${sessionId}; ${where}`);
 }
 
 type KeepOutcome = "copied" | "already kept" | "failed";
@@ -485,11 +490,14 @@ function parseEntries(value: unknown, refused: { count: number }): OwnedQueueEnt
       continue;
     }
     const command = parseQueuedCommand(rawCommand);
-    if (rawCommand !== undefined && command === undefined) {
+    const prepared = field(raw, "prepared");
+    const invalidPrepared = prepared !== undefined && (prepared !== true || rawCommand !== undefined
+      || !Array.isArray(rawImages) || images.length !== rawImages.length || images.some((image) => !hasImagePayload(image.data, image.mimeType)));
+    if (invalidPrepared || (rawCommand !== undefined && command === undefined)) {
       refused.count += 1;
       continue;
     }
-    entries.push({ ...(clientMessageId === undefined ? {} : { clientMessageId }), ...(command === undefined ? {} : { command }), ...(inboxId === undefined ? {} : { inboxId }), lane, text, images, acceptedAt, ...(sentAt === undefined ? {} : { sentAt }), ...(sentVia === undefined ? {} : { sentVia }), ...(sentBy === undefined ? {} : { sentBy }), echoUserMessage });
+    entries.push({ ...(prepared === true ? { prepared } : {}), ...(clientMessageId === undefined ? {} : { clientMessageId }), ...(command === undefined ? {} : { command }), ...(inboxId === undefined ? {} : { inboxId }), lane, text, images, acceptedAt, ...(sentAt === undefined ? {} : { sentAt }), ...(sentVia === undefined ? {} : { sentVia }), ...(sentBy === undefined ? {} : { sentBy }), echoUserMessage });
   }
   return entries;
 }

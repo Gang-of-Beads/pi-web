@@ -2,6 +2,8 @@ import { browserLocalStorage } from "./browserLocalStorage";
 import type { PromptAttachment } from "./api";
 import type { PromptAttachmentDelivery } from "../../shared/apiTypes";
 import { forgetAckedThrough, moveAckedThrough } from "./operationLog";
+import { renamedSessionId } from "./composerScope";
+import { isOutboxWriter, writtenHere, type OutboxWriter } from "./outboxPage";
 import { machineSessionKey } from "./machineKeys";
 import { writeEssentialBrowserRecord } from "./browserStoragePressure";
 import { isAttachmentShortfall, type AttachmentShortfall } from "./returnedAttachments";
@@ -19,6 +21,9 @@ import { attachmentOwnerMatches, deleteUnwrittenOutboxAttachments, isOutboxAttac
  * A message never fails: it leaves when the machine answers it - accepted, taken back, or refused
  * for good (then cancelled, words back in the composer). Only a write to this browser's storage
  * can fail, and the writers say so to their callers.
+ *
+ * Every page of the profile reads and writes this one outbox, and each record names the page that
+ * wrote it (outboxPage.ts): that page sends it and settles its answer.
  */
 
 const OUTBOX_PREFIX = "pi-web:outbox:";
@@ -32,6 +37,8 @@ export interface OperationScope {
   machineId: string;
   sessionId: string;
   cwd: string;
+  /** Where the file send started. Null means no workspace; absent on earlier records. */
+  uploadWorkspace?: { readonly projectId: string; readonly id: string } | null;
 }
 
 export interface PendingPrompt {
@@ -61,12 +68,17 @@ export interface PendingPrompt {
   seq?: number;
   /** Where it sorts in its outbox; part of its storage key. */
   order: string;
+  /** The page that wrote the operation, and when; a record written by an older build names none. */
+  writer?: OutboxWriter;
 }
 
 const KINDS: ReadonlySet<string> = new Set<OperationKind>(["message", "takeBack", "command", "shell"]);
 
 function isScope(value: unknown): value is OperationScope {
-  return typeof value === "object" && value !== null && typeof Reflect.get(value, "machineId") === "string" && typeof Reflect.get(value, "sessionId") === "string" && typeof Reflect.get(value, "cwd") === "string";
+  if (typeof value !== "object" || value === null) return false;
+  const target: unknown = Reflect.get(value, "uploadWorkspace");
+  if (target != null && (typeof target !== "object" || typeof Reflect.get(target, "projectId") !== "string" || typeof Reflect.get(target, "id") !== "string")) return false;
+  return typeof Reflect.get(value, "machineId") === "string" && typeof Reflect.get(value, "sessionId") === "string" && typeof Reflect.get(value, "cwd") === "string";
 }
 
 function isPendingPrompt(value: unknown): value is PendingPrompt {
@@ -84,6 +96,8 @@ function isPendingPrompt(value: unknown): value is PendingPrompt {
   if (extensionOnly !== undefined && extensionOnly !== true) return false;
   const via: unknown = Reflect.get(value, "via");
   if (via !== undefined && typeof via !== "string") return false;
+  const writer: unknown = Reflect.get(value, "writer");
+  if (writer !== undefined && !isOutboxWriter(writer)) return false;
   return ref === undefined || (isOutboxAttachmentRef(ref) && attachmentOwnerMatches(ref.owner, { machineId: scope.machineId, cwd: scope.cwd, clientMessageId }));
 }
 
@@ -171,9 +185,9 @@ function nextOrder(clientMessageId: string, now: number): string {
   return `${String(now).padStart(15, "0")}.${String(orderCounter).padStart(6, "0")}.${clientMessageId}`;
 }
 
-/** Write a new operation at the end of its session's outbox. Returns the record, or undefined when storage refused it. */
+/** Write a new operation at the end of its session's outbox, as this page's. Returns the record, or undefined when storage refused it. */
 export function appendOperation(sessionKey: string, operation: Omit<PendingPrompt, "order">, storage = browserLocalStorage(), now = Date.now()): PendingPrompt | undefined {
-  const record: PendingPrompt = { ...operation, order: nextOrder(operation.clientMessageId, now) };
+  const record: PendingPrompt = { ...operation, writer: writtenHere(now), order: nextOrder(operation.clientMessageId, now) };
   return writeRecord(sessionKey, record, storage) ? record : undefined;
 }
 
@@ -182,7 +196,11 @@ export async function appendPreparedOperation(sessionKey: string, operation: Omi
   let ref = operation.attachmentRef;
   const ownsNewPayload = ref === undefined && (operation.attachments?.length ?? 0) > 0;
   if (ownsNewPayload) ref = await saveOutboxAttachments(attachmentOwner(operation), operation.attachments ?? []).catch(() => undefined);
-  const written = appendOperation(sessionKey, { ...operation, ...(ref === undefined ? {} : { attachmentRef: ref }) }, storage);
+  const { machineId, sessionId } = operation.scope;
+  const resolved = renamedSessionId(machineId, sessionId);
+  const key = resolved === sessionId ? sessionKey : machineSessionKey(machineId, resolved);
+  const scope = resolved === sessionId ? operation.scope : { ...operation.scope, sessionId: resolved };
+  const written = appendOperation(key, { ...operation, scope, ...(ref === undefined ? {} : { attachmentRef: ref }) }, storage);
   if (written === undefined && ownsNewPayload && ref !== undefined) await deleteUnwrittenOutboxAttachments(ref).catch(() => undefined);
   return written;
 }
@@ -347,9 +365,16 @@ export function forgetPendingPrompt(sessionKey: string, clientMessageId: string,
   announce(sessionKey);
 }
 
+const TAKE_BACK_MARK = ":take-back";
+
 /** The identity of the take-back of one message. */
 export function takeBackId(clientMessageId: string): string {
-  return `${clientMessageId}:take-back`;
+  return `${clientMessageId}${TAKE_BACK_MARK}`;
+}
+
+/** The message a take-back's identity names; undefined for any other identity. */
+export function takenBackMessageId(clientMessageId: string): string | undefined {
+  return clientMessageId.endsWith(TAKE_BACK_MARK) ? clientMessageId.slice(0, -TAKE_BACK_MARK.length) : undefined;
 }
 
 /**
@@ -404,7 +429,7 @@ function withoutCopy(record: PendingPrompt): boolean {
  * message (lostAttachmentsFate).
  */
 export function lostAttachmentsTakeBack(record: PendingPrompt): PendingPrompt {
-  return { kind: "takeBack", takeBackOf: record.clientMessageId, clientMessageId: takeBackId(record.clientMessageId), scope: record.scope, text: record.text, ...(record.behavior === undefined ? {} : { behavior: record.behavior }), attachmentsLost: record.attachmentRef?.count ?? 0, at: record.at, order: record.order };
+  return { kind: "takeBack", takeBackOf: record.clientMessageId, clientMessageId: takeBackId(record.clientMessageId), scope: record.scope, text: record.text, ...(record.behavior === undefined ? {} : { behavior: record.behavior }), attachmentsLost: record.attachmentRef?.count ?? 0, at: record.at, order: record.order, ...(record.writer === undefined ? {} : { writer: record.writer }) };
 }
 
 /**
@@ -414,12 +439,13 @@ export function lostAttachmentsTakeBack(record: PendingPrompt): PendingPrompt {
  * this instant; the take-back reaches the machine before anything written after the message, so
  * the machine refuses the message if it never had it, recalls it if it waits, and says when the
  * agent already has it. Undefined when the message is not in the outbox - the machine answered
- * it, and only the machine can take it back.
+ * it, and only the machine can take it back. The take-back is the pressing page's operation,
+ * whichever page wrote the message.
  */
 export function withdrawLocally(sessionKey: string, clientMessageId: string, storage = browserLocalStorage()): PendingPrompt | undefined {
   const record = sessionRecords(sessionKey, storage).find((entry) => entry.clientMessageId === clientMessageId && entry.kind === "message");
   if (record === undefined) return undefined;
-  const takeBack: PendingPrompt = { kind: "takeBack", takeBackOf: record.clientMessageId, clientMessageId: takeBackId(record.clientMessageId), scope: record.scope, text: record.text, ...(record.behavior === undefined ? {} : { behavior: record.behavior }), wordsReturned: true, at: new Date().toISOString(), order: record.order };
+  const takeBack: PendingPrompt = { kind: "takeBack", takeBackOf: record.clientMessageId, clientMessageId: takeBackId(record.clientMessageId), scope: record.scope, text: record.text, ...(record.behavior === undefined ? {} : { behavior: record.behavior }), wordsReturned: true, at: new Date().toISOString(), order: record.order, writer: writtenHere(Date.now()) };
   if (!writeRecord(sessionKey, takeBack, storage)) return undefined;
   release(record.attachmentRef, storage);
   return record;
@@ -441,6 +467,16 @@ function readReserve(key: string, storage: Storage | undefined): ReservedPrompt 
   if (record === undefined) return undefined;
   const reservedAt: unknown = Reflect.get(record, "reservedAt");
   return typeof reservedAt === "string" ? { ...record, reservedAt } : undefined;
+}
+
+/** Accepted messages survive a page that left before a refusal. Their original write order, not storage key order, orders the returns. */
+export function reservedPromptIds(sessionKey: string, cwd: string, storage = browserLocalStorage()): string[] {
+  return keysWithPrefix(`${RESERVE_PREFIX}${sessionKey}${ORDER_MARK}`, storage).flatMap((key) => {
+    const record = readReserve(key, storage);
+    if (record?.scope.cwd !== cwd || machineSessionKey(record.scope.machineId, record.scope.sessionId) !== sessionKey) return [];
+    if (key !== reserveKey(sessionKey, record.clientMessageId) || Date.now() - Date.parse(record.reservedAt) >= RESERVE_KEEP_MS) return [];
+    return [record];
+  }).sort((a, b) => a.order.localeCompare(b.order)).map((record) => record.clientMessageId);
 }
 
 function sweepExpiredReserves(storage: Storage | undefined, now: number): void {

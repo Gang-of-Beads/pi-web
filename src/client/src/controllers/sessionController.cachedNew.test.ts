@@ -120,7 +120,10 @@ describe("SessionController cached-new sessions", () => {
       selectedWorkspace: workspace,
       selectedSession: oldSession,
       sessions: [oldSession],
-      commandDialog: { type: "select", requestId: "r1", title: "Fork from message", options: [{ value: "m1", label: "fork me" }] },
+      commandLedger: [{
+        id: "fork", sessionKey: sessionKey(oldSession.id), state: "pending", text: "/fork", issuedAt: 1,
+        choice: { type: "select", requestId: "r1", title: "Fork from message", options: [{ value: "m1", label: "fork me" }] },
+      }],
     };
     const urlUpdates: unknown[] = [];
     const api: typeof defaultApi = {
@@ -139,7 +142,7 @@ describe("SessionController cached-new sessions", () => {
 
     await controller.respondToCommand("r1", "m1");
 
-    expect(state.commandDialog).toBeUndefined();
+    expect(state.commandLedger.at(-1)?.choice).toBeUndefined();
     expect(loadDraft(sessionKey(replacementSession.id))).toBe("fork me");
   });
 });

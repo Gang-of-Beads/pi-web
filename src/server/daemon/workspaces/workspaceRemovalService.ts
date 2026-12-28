@@ -1,6 +1,7 @@
 import { isAbsolute, parse, relative, resolve, sep } from "node:path";
-import type { TerminalCommandRun, WorkspaceListing } from "../../../shared/apiTypes.js";
-import { workspaceDeletionMetadata } from "../../../shared/workspaceDeletion.js";
+import type { TerminalCommandRun, TerminalCommandRunFilter, WorkspaceListing } from "../../../shared/apiTypes.js";
+import { targetWorkspaceIdMetadataKey, targetWorkspacePathMetadataKey, workspaceDeletionMetadata, workspaceDeleteOperation, workspaceDeleteOperationMetadataKey } from "../../../shared/workspaceDeletion.js";
+import { folderKey } from "../workingDirectory.js";
 import {
   requireWorkspaceRemovalPrecondition,
   WORKSPACE_REMOVAL_OPERATION_TIMEOUT_MS,
@@ -30,6 +31,7 @@ export interface WorkspaceRemovalProvider {
 export interface WorkspaceRemovalTerminalHost {
   closeForCwd(cwd: string): void;
   runCommand(options: RunTerminalCommandOptions): TerminalCommandRun;
+  listCommandRuns(filter: TerminalCommandRunFilter): TerminalCommandRun[];
 }
 
 export interface WorkspaceRemovalServiceOptions {
@@ -115,6 +117,18 @@ export class WorkspaceRemovalService {
     return await this.waitForFlight(flight, signal);
   }
 
+  /** Check after the last await: another provider id may have scheduled this folder while the plan was being prepared. */
+  private refuseDuplicate(target: WorkspaceListing): void {
+    const active = this.terminals.listCommandRuns({ statuses: ["queued", "running"], metadata: { [workspaceDeleteOperationMetadataKey]: workspaceDeleteOperation } });
+    const duplicate = active.some(run => {
+      if (run.origin !== "core") return false;
+      if (run.projectId === target.projectId && run.metadata[targetWorkspaceIdMetadataKey] === target.id) return true;
+      const path = run.metadata[targetWorkspacePathMetadataKey];
+      return path !== undefined && folderKey(path) === folderKey(target.path);
+    });
+    if (duplicate) throw new WorkspaceRemovalError("Workspace removal is already running", 409);
+  }
+
   private async executeRemoval(
     project: Project,
     workspaceId: string,
@@ -147,6 +161,7 @@ export class WorkspaceRemovalService {
           : plan.command;
         throwIfAborted(signal);
 
+        this.refuseDuplicate(target);
         try {
           this.terminals.closeForCwd(target.path);
         } catch (error) {

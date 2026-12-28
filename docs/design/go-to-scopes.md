@@ -85,7 +85,8 @@ interface GlobalPanelContribution {
 ```
 
 `GlobalPanelContext` carries the machine, the host and the plugin state; it has no workspace, no
-prompt editor and no terminal, so a global page cannot reach a project by accident. Existing
+files and no prompt editor, and its terminals are the machine's in the home folder, so a global
+page cannot reach a project by accident. Existing
 `workspacePanels` are project pages, unchanged: no published plugin changes behaviour.
 
 ## Placement (owner: the desktop runs the phone's logic)

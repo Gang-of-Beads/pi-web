@@ -14,6 +14,7 @@ The TypeScript declarations are the source of truth for shapes: `@gang-of-beads/
 - [Browser entry](#browser-entry)
 - [Contributions](#contributions)
 - [Contexts](#contexts)
+- [Building a separate browser application](core.md)
 - [Host UI](#host-ui)
 - [Workspace helpers](#workspace-helpers)
 - [Server entry](#server-entry)
@@ -50,7 +51,7 @@ Import types with `import type`. If you import one of the runtime values, your b
 
 Within these versions the contract grows by adding optional members. A plugin stays compatible with older hosts by feature detection:
 
-- Optional context members (`on`, `sessions`, `machines`, `fleet`, `callOperation`, `ui`, `ui.confirm`, `ui.renderList`, `ui.renderButton`, `ui.renderOutput`, `ui.renderMessageField`, `ui.renderExpandableRow`, `ui.renderToggle`, `ui.readFailure`, a workspace page's `session`, its `session.runCommand` and `composer`, a page's `host.shown`, `host.workspacePanelFullscreenAvailable`, the composer context's `signal` and others marked optional) are absent on hosts older than the member. Check before calling, and degrade with a sentence the reader can act on ("This page needs a newer PI WEB").
+- Optional context members (`on`, `sessions`, `machines`, `fleet`, `callOperation`, `presents`, `appearance`, `ui`, `ui.confirm`, `ui.renderList`, `ui.renderButton`, `ui.renderOutput`, `ui.renderMessageField`, `ui.renderExpandableRow`, `ui.renderToggle`, `ui.readFailure`, a workspace page's `session`, its `session.runCommand` and `composer`, a page's `host.shown`, `host.visit`, `host.workspacePanelFullscreenAvailable`, a workspace page's `task`, the composer context's `signal` and others marked optional) are absent on hosts older than the member. Check before calling, and degrade with a sentence the reader can act on ("This page needs a newer PI WEB").
 - A browser contribution kind the host does not know is ignored.
 - A server activation field the host does not know is ignored and logged: "server plugin activation carries an unknown field; the running host does not implement it".
 - A `piWeb.plugins[]` field the host does not know is ignored.
@@ -184,6 +185,8 @@ The module's default export has `apiVersion: 2`, a non-empty `name` and `activat
 | `callOperation(name, input)` | Call one of this plugin's own [server operations](#operations) on the machine this copy belongs to; resolves with its JSON result, rejects with the server's error. Optional. |
 | `ui` | [Host UI](#host-ui) helpers. Optional. |
 | `openPage(pageId)` | Show a page by its qualified id, as Go to does (for example `${runtimePluginId}:global.example`). Optional. |
+| `presents(kind)` | Whether the application presents contributions of this kind; see [Kinds the page does not present](#kinds-the-page-does-not-present). Optional. |
+| `appearance` | [The look of the page](#the-look-of-the-page): the themes on offer, the reader's choice, and choosing one. Optional. |
 | `readPiWebStatus()` | **Host-internal, unstable.** The PI WEB status of the machine this copy belongs to. |
 | `savePiWebAutoUpdate(enabled)` | **Host-internal, unstable.** Turns the background update of the machine this copy belongs to on or off (its `autoUpdate` config, which a saved `updates.piWeb` overrides). |
 | `savePiWebUpdateModes(modes)` | **Host-internal, unstable.** Saves how new versions reach the machine this copy belongs to: `{ piWeb, extensions }`, each `"quiet"`, `"ask"` or `"auto"` (its `updates` config). Rejects when the machine could not save them, such as one older than the modes. |
@@ -294,7 +297,31 @@ Where the list contributions draw:
 | [`codeFenceRenderers`](#code-fence-renderers) | The drawing of one fenced code language. |
 | [`navSections`](#navigation-sections) | **Host-internal, legacy.** Reserved project/workspace sections; no default navigation surface. |
 
+The official application presents every kind except the two legacy ones (`workspaceLabels`, `navSections`). See [Kinds the page does not present](#kinds-the-page-does-not-present).
+
 Contributions are scoped to their machine: a remote machine's contributions appear only while that machine is selected. Besides [fleet pages](#global-pages), the Machines list of `listLabels`, `listActions` and `listSections` is an exception: only this PI WEB's own plugins draw on it, whichever machine is selected (see [List labels](#list-labels)). `drawerSections` was removed; returning it fails registration.
+
+### Kinds the page does not present
+
+`context.presents(kind)` says whether the host draws or offers contributions of that kind. If an insertion point is unavailable, a plugin can offer an alternative through a position the host does present:
+
+```ts
+activate: (context) => ({
+  contributions: {
+    settingsSections: [{ id: "settings", title: "Example", render: renderSettings }],
+    globalPanels: [{
+      id: "settings-page",
+      title: "Example settings",
+      scope: "fleet",
+      // Offered only where no Settings dialog draws the section above.
+      visible: () => context.presents?.("settingsSections") === false,
+      render: (page) => renderSettings(page),
+    }],
+  },
+}),
+```
+
+Ask when a page or an action is drawn (`visible`, `enabled`, `render`), not once in `activate`. On a host from before `presents` the member is absent, and every kind that host knows is presented.
 
 ### Actions
 
@@ -314,11 +341,12 @@ interface PluginAction {
 }
 ```
 
-- `enabled` is evaluated when the palette asks for actions. A disabled action with a `disabledReason` stays visible with that explanation.
+- `enabled` is evaluated when the palette asks for actions and again before an enabled action runs. A disabled action with a `disabledReason` stays visible with that explanation.
 - `run` receives the [runtime context](#runtime-context).
 - `shortcut` is a default. The reader can rebind or clear it in **Settings → Keyboard**, where their key wins. A shortcut must start with Ctrl/⌘ (`mod`) or Alt; plain keys are refused so typing is never captured. Sequences are allowed, such as `mod+g p`. Avoid keys PI WEB uses (`mod+shift+p` opens the action palette). A keybinding needs an action: there are no standalone plugin key handlers.
 - `shortcutAliases` lists former qualified action ids whose saved shortcut preference should still apply to this action.
-- **Host-internal, unstable:** PI WEB runs the active action with local id `add-project` from its Add project buttons and the one with id `add-machine` from Add machine; the bundled Workspaces and Machines plugins contribute them. The version strip restarts PI WEB itself, restarting only what has to restart.
+- In the official action palette, actions from non-bundled plugins in the same group are ordered by title, then by qualified action ID. Search filters the list without changing that order. Built-in positions and shortcut priority are unchanged.
+- The official app binds **Add project** to the bundled Workspaces plugin and **Add machine** to the bundled Machines plugin. If the corresponding action is missing or disabled, or the machine's manifest does not identify its bundled origin, the button is hidden. A non-bundled plugin's `add-project` or `add-machine` is an ordinary action in the palette and cannot take over either button. The version strip restarts PI WEB itself.
 
 ### Workspace panels
 
@@ -346,7 +374,7 @@ interface WorkspacePanelContribution {
 - `visible` hides the page for a workspace it does not apply to. `badge` puts a short count or mark on its entry.
 - `fronts` names the agent-side surface the page stands for, as the plugin's server half declares it in [`agentFacts.surfaces`](#agent-facts). Go to leaves the page out while the session on screen reports that surface absent, and keeps it when the surface failed to load or nothing is known yet.
 - `onInvalidate` runs when an action or the host calls `refreshWorkspacePanels()` for this page; refresh the page's data there and call `host.requestRender()`.
-- `routeAliases` are other names that open this page: former URL values, and host slots such as `core:global.terminal`.
+- `routeAliases` are other names that open this page: former URL values, and host slots such as `core:global.terminal`. When pages of two plugins answer the same alias, the panel offers the choice in place. The reader can change it later under [Display choices](plugins.md#when-two-plugins-draw-the-same-thing); a page's own id always opens that page. The same holds for a global page's `routeAliases`.
 - `fullscreen: true` lets the page take the whole app canvas on a wide window. PI WEB draws no enter or exit control for it: draw an enter control while `host.workspacePanelFullscreenAvailable?.()` is true that calls `host.setWorkspacePanelFullscreen(true)`, and an exit control while `host.workspacePanelFullscreen()` is true. PI WEB ignores the request from a page that did not declare `fullscreen`, gives the canvas back when the reader opens another page, Chat or Sessions, and keeps the request while the window is too narrow. The bar above the page keeps the app's corner keys: Back returns to the Go to list, Go to folds the page column away and keeps the request until the column opens again, and over the list the grid key gives the canvas back and opens the navigation panel. Hosts older than `workspacePanelFullscreenAvailable` lack it: offer no enter control there.
 
 What `toolbar` and `render` return is drawn inside the host's panel, which carries the panel styles: classes such as `toolbar`, `viewer`, `empty-state` and `muted` apply to it. Inside your own element's shadow root those styles do not reach; adopt `ui.workspacePanelStyles` there (see [Host UI](#host-ui)).
@@ -613,7 +641,28 @@ interface ThemePairContribution {
 }
 ```
 
-Themes appear in **Settings → Appearance**. `tokens` sets every `LegacyThemeToken` (the CSS custom properties `--pi-bg`, `--pi-surface`, `--pi-text`, `--pi-accent` and the rest of the type) and may set the surface ladder (`--pi-surface-canvas`, `-panel`, `-card`, `-raised`, `-active`, derived from the legacy tokens when absent) and `--pi-on-accent`. It may also colour the conversation's messages by who wrote them: `--pi-msg-user-bg`, `-border` and `-header-bg` and the same three for `assistant` and `system`. Each one it leaves out is derived from its own tokens: user messages from `--pi-selection-bg` and `--pi-accent-border`, assistant messages from `--pi-surface` and `--pi-border`, and system messages from the purple family (`--pi-purple-surface`, `--pi-purple-border`) so they read apart from the assistant's. An assistant or system header fill it leaves out follows that message's own background, so a theme can recolour a card with one token. A theme pair names a light and a dark theme of the same plugin by local id; the reader can let the system's preference choose between them. `replacedBy` names another theme by qualified id (`core:material-dark`, `core:material-light` or `<plugin>:<theme>`): when that theme exists and declares no `replacedBy` of its own, Settings hides this entry and a saved choice of it moves to the target. Otherwise the entry stays selectable with its own tokens, so hosts that predate the field keep working. A `replacedBy` that is not a qualified id fails the plugin's registration, like an invalid theme id. Themes from a remote machine are ignored, because a theme applies to the whole app. Keep `--pi-accent` at least as contrasty against your surface ladder as `--pi-text` is, or a question card's hover edge reads weaker than its resting border.
+Themes appear in **Settings → Appearance** of PI WEB's own frontend, and in whatever a plugin draws from [the look of the page](#the-look-of-the-page). `tokens` sets every `LegacyThemeToken` (the CSS custom properties `--pi-bg`, `--pi-surface`, `--pi-text`, `--pi-accent` and the rest of the type) and may set the surface ladder (`--pi-surface-canvas`, `-panel`, `-card`, `-raised`, `-active`, derived from the legacy tokens when absent) and `--pi-on-accent`. It may also colour the conversation's messages by who wrote them: `--pi-msg-user-bg`, `-border` and `-header-bg` and the same three for `assistant` and `system`. Each one it leaves out is derived from its own tokens: user messages from `--pi-selection-bg` and `--pi-accent-border`, assistant messages from `--pi-surface` and `--pi-border`, and system messages from the purple family (`--pi-purple-surface`, `--pi-purple-border`) so they read apart from the assistant's. An assistant or system header fill it leaves out follows that message's own background, so a theme can recolour a card with one token. A theme pair names a light and a dark theme of the same plugin by local id; the reader can let the system's preference choose between them. `replacedBy` names another theme by qualified id (`core:material-dark`, `core:material-light` or `<plugin>:<theme>`): when that theme exists and declares no `replacedBy` of its own, Settings hides this entry and a saved choice of it moves to the target. Otherwise the entry stays selectable with its own tokens, so hosts that predate the field keep working. A `replacedBy` that is not a qualified id fails the plugin's registration, like an invalid theme id. Themes from a remote machine are ignored, because a theme applies to the whole app. Keep `--pi-accent` at least as contrasty against your surface ladder as `--pi-text` is, or a question card's hover edge reads weaker than its resting border.
+
+### The look of the page
+
+The host paints the reader's theme and keeps the choice in this browser. `context.appearance` lets a plugin draw a theme picker of its own.
+
+| Member | Description |
+|---|---|
+| `read()` | What is on offer, chosen and painted now. The same object until something it reports changes. |
+| `chooseTheme(themeId)` | Choose a theme by its qualified id. It is painted and remembered, and stops following the system, as a pick in Settings does. `false` for a theme that is not on offer; nothing changes then. |
+| `followSystem(follow)` | Follow the system's light and dark with the chosen theme and its partner, or stop. A theme without a partner stays as it is. |
+| `onDidChange(listener)` | Called after anything `read()` reports changed, and possibly when nothing did: read and compare. Returns the unsubscribe function. |
+
+| Snapshot member | Description |
+|---|---|
+| `themes` | Every theme the reader may choose, PI WEB's own two first: `{ id, name, description?, colorScheme, partnerThemeId?, tokens }`. `partnerThemeId` is the theme it changes places with while the system is followed. `tokens` are the ones the theme declares, enough to draw a sample; those it leaves out are derived when it is painted and are not listed. |
+| `chosenThemeId` | The reader's choice. It need not be among `themes`: a theme whose plugin is not loaded stays chosen. |
+| `appliedThemeId` | The theme painted now: the chosen one, its partner while the system is followed and prefers the other side, or PI WEB's own look while the chosen theme is not loaded. `undefined` before the first paint of a page whose chosen theme has not loaded yet. |
+| `followsSystem` | Whether the choice follows the system's light and dark: it does until the reader picks a theme or switches it off. `true` also for a chosen theme without a partner, where nothing switches. |
+| `sharedAcrossBrowsers` | Whether this PI WEB keeps one choice for every browser that opens it (**Same theme on every device** in Settings): a choice made here is then made for all of them. A choice this PI WEB could not keep for them is taken back here too: the page returns to what the config holds, and `onDidChange` tells. `undefined` until its config has been read. |
+
+The look belongs to the browser's page, not to a machine: every copy of a plugin reads the same one.
 
 ### Message actions
 
@@ -673,7 +722,7 @@ The view carries `sessionId`, `messageId`, `tag`, `payload` (the extension's dat
 - `sendMessage(text)`: send text to the session as the reader, exactly as typing it would;
 - `session`: the session the row belongs to, `{ id, cwd, path?, bus }`, with the [extension bus](#reading-the-sessions-extensions) read as this plugin; absent on older hosts.
 
-The host draws the card chrome around `render`'s output. An unclaimed type is drawn by the extension's own renderer or as Pi's default. One plugin claims a tag per machine; a second claim fails registration ("Message tag … is already rendered by …").
+The host draws the card chrome around `render`'s output. An unclaimed type is drawn by the extension's own renderer or as Pi's default. When several plugins claim the same tag, PI WEB keeps them active and shows the basic content until you select a renderer in **Settings → PI WEB Plugins → Display choices**. Choices apply to this machine in this browser. Removing a preferred renderer restores basic content, not a different plugin. Reinstalling the same provider restores the choice. Choose **Automatic** to reset it.
 
 ### Tool renderers
 
@@ -685,7 +734,7 @@ interface ToolRendererContribution {
 }
 ```
 
-A tool renderer draws one tool's calls in the transcript, claiming the tool by the name the agent calls it. `details` is what the tool's last update or its result carried, so the drawing follows the call live; read it defensively. `session` is the session the row belongs to, with its [extension bus](#reading-the-sessions-extensions) read as this plugin: a row can follow what its extension publishes, ask it, and load the files it names with `session.bus.resourceUrl`. It has no `runCommand` (a row draws, a page acts) and is absent on older hosts. `interrupted` is a call the turn left unfinished. Return `undefined` for a call you cannot draw yet, and the host's tool card draws it; a `render` that throws does the same and is logged, so a tool row is never empty. One plugin claims a tool name per machine; a second claim fails registration. [pi-web-workflows](https://github.com/Gang-of-Beads/pi-web-workflows) draws the pi-dynamic-workflows `workflow` tool this way.
+A tool renderer draws one tool's calls in the transcript, claiming the tool by the name the agent calls it. `details` is what the tool's last update or its result carried, so the drawing follows the call live; read it defensively. `session` is the session the row belongs to, with its [extension bus](#reading-the-sessions-extensions) read as this plugin: a row can follow what its extension publishes, ask it, and load the files it names with `session.bus.resourceUrl`. It has no `runCommand` (a row draws, a page acts) and is absent on older hosts. `interrupted` is a call the turn left unfinished. Return `undefined` for a call you cannot draw yet, and the host's tool card draws it; a `render` that throws does the same and is logged, so a tool row is never empty. Competing renderers use the same display choices as message tags. [pi-web-workflows](https://github.com/Gang-of-Beads/pi-web-workflows) draws the pi-dynamic-workflows `workflow` tool this way.
 
 ### Code-fence renderers
 
@@ -697,7 +746,7 @@ interface CodeFenceRendererContribution {
 }
 ```
 
-Claims one fenced code language (matched lowercase). Once a code block has settled, `render` receives the fence's source and returns a DOM node drawn in the block's place; the source block stays underneath for copying. Only a reply the agent is still writing waits for its text: earlier replies, and a reply whose tools are running, are settled while the session works. A thrown error or rejected promise leaves the plain code block. One plugin claims a language per machine; a second claim fails registration. The bundled `mermaid` plugin is the reference.
+Claims one fenced code language (matched lowercase). Once a code block has settled, `render` receives the fence's source and returns a DOM node drawn in the block's place; the source block stays underneath for copying. Only a reply the agent is still writing waits for its text: earlier replies, and a reply whose tools are running, are settled while the session works. A thrown error or rejected promise leaves the plain code block. If several plugins claim a language, the source remains visible until you choose a renderer. The bundled `mermaid` plugin is the reference.
 
 ### Navigation sections
 
@@ -730,6 +779,8 @@ Actions and settings sections receive a `PluginRuntimeContext`:
 | `createProject`, `createMachine`, `removeMachine`, `refreshMachine`, `openMachine`, `renameMachine`, `projectDirectories`, `projectTrust`, `projectFolders` | **Host-internal, unstable.** The add-project and add-machine dialogs of the bundled plugins. A page manages machines through [the fleet](#fleet). The `projectFolders()` face's optional `projectAt(path)` names the project its machine already has at exactly that folder, from the host's project list for that machine, or is `undefined`. |
 
 `state` is a snapshot taken when the context was built. Other `state` fields may exist at runtime; they are not part of the contract.
+
+These actions target the host application's interface. Independent [Core](core.md) clients provide their own controls.
 
 ### Prompt editor
 
@@ -764,7 +815,7 @@ Use `label` for presentation. `provider.pluginId` is the owning plugin's stable 
 
 ### Workspace page and label contexts
 
-Workspace panels receive a `WorkspacePanelContext`; workspace labels receive a `WorkspaceLabelContext`, which has the same members except `prompt` and `terminal`.
+Workspace panels receive a `WorkspacePanelContext`; workspace labels receive a `WorkspaceLabelContext`, which has the same members except those marked panels only.
 
 | Member | Description |
 |---|---|
@@ -776,11 +827,15 @@ Workspace panels receive a `WorkspacePanelContext`; workspace labels receive a `
 | `host.requestRender()` | Re-evaluate `visible`, `badge`, `items` and `render` after your own state changed. |
 | `host.workspacePanelFullscreen()`, `host.setWorkspacePanelFullscreen(on)`, `host.workspacePanelFullscreenAvailable?()` | See `fullscreen` under [workspace panels](#workspace-panels). |
 | `host.refreshAppData?()` | Ask the host to read the project and workspaces again after the page changed them on disk (a worktree added). |
+| `host.visit?` | An `AbortSignal` for a workspace visit. It ends when the reader leaves the workspace or disables the plugin, not when a panel is hidden. Check it before applying late results. |
 | `host.shown?()` | Whether this page is on screen now. Pages only. See [Whether the page is shown](#whether-the-page-is-shown). |
+| `task?()` | The same workspace's `files`, `backend` and terminal commands for work that goes on after the reader leaves the page. Panels only. See [Work that goes on after a page](#work-that-goes-on-after-a-page). |
 | `prompt` | The [prompt editor](#prompt-editor). Panels only. |
 | `terminal` | [Workspace terminals](#terminals). Panels only. |
 | `session?` | The session on screen, for every page of the workspace it belongs to: `{ id, cwd, path?, runCommand? }`. `cwd` is the session's working directory and `path` its session file, when PI WEB knows it. `runCommand(request)` is present only when the package declares `sessionCommands`; feature-detect it. Absent with no session open, while the session on screen is another workspace's, while its folder is not known yet, and on older hosts. Unlike `state.selectedSession`, which is the open session wherever it lives, `session` belongs to this page's workspace. Panels only. See [Running a session command](#running-a-session-command). |
 | `composer?` | The draft and Send of the session on screen, for any page: `{ draft(), setDraft(text), insertText(text), send(text?) }`. Absent with no session open, for an archived session, and on older hosts. Panels only. See [Writing the draft and sending from a page](#writing-the-draft-and-sending-from-a-page). |
+
+Use the context from the latest render. After leaving a workspace, old file and backend calls are refused even on returning to that folder. `previewUrl` and `stagedFile` throw synchronously when called after the visit ends. Previously started uploads keep their batch handle and progress across navigation. Cancel explicitly to stop the remaining transfers. If the browser’s connection target changes, the batch stops rather than sending the next file there. A workspace label follows the listed folder it describes, not the currently selected sibling.
 
 ### Whether the page is shown
 
@@ -793,10 +848,35 @@ context.on?.("page-hidden", ({ pageId }) => { if (pageId === myPageId) stopPolli
 
 - `host.shown()` on a workspace or global page's context is true while all of these hold: the page is the selected page, the browser tab is visible, and the page's column is on screen: not behind the phone's chat, under a dialog or other modal (one the page opened too), under the Go to list or one of PI WEB's full-screen pages (Navigate, a machine access request), or in a folded column.
 - A workspace page answers for the workspace its context was built for: once the reader switches to another workspace, a context kept from the old one answers false.
-- `page-shown` and `page-hidden` (see [lifecycle events](#lifecycle-events)) announce each change of `host.shown()`, once per change, with the page's qualified id, the machine it is drawn for and, for a workspace page, the workspace. Switching the workspace under the same page sends `page-hidden` for the old workspace, then `page-shown` for the new one. Only the plugin whose page it is hears them. The page and the events never disagree: a listener that reads `host.shown()` reads the new answer.
+- `page-shown` and `page-hidden` (see [lifecycle events](#lifecycle-events)) announce each change of `host.shown()`, once per change, with the page's qualified id, the machine it is drawn for and, for a workspace page, the workspace. Switching the workspace under the same page sends `page-hidden` for the old workspace, then `page-shown` for the new one. Only the plugin whose page it is hears them. Read `host.shown()` from the current context. An expired context always answers false. Disabling a plugin ends its visit without a final visibility event; release resources on disposal too.
 - Start reads or timers on `page-shown` and stop them on `page-hidden`. When the page's element connects, read `host.shown()` for where it starts; a page opened while hidden hears `page-shown` later.
 - While the page stays drawn, PI WEB also calls its `render` again after each change, so a page that reads `host.shown()` while it draws, and hands the answer to its element, sees every change without subscribing. A page replaced by another is removed instead: stop reads when its element disconnects, too.
 - Hosts older than these lack `host.shown` and the events: keep your own fallback there, or count the page as shown.
+
+### Work that goes on after a page
+
+PI WEB has no background policy of its own. Where a piece of work runs decides how long it lives, and the plugin chooses:
+
+| Where it runs | Lives until | Use it for |
+|---|---|---|
+| A page's context (`files`, `backend`, `terminal`, `session`, `composer`) | The reader leaves the workspace (`host.visit`); `session` and `composer` end with their session | What the reader does on the page. An upload or a terminal command it already started still finishes. |
+| `context.task?.()` on a workspace page | The plugin is turned off, the tab closes, or the machine is removed or reached another way (`task.ended`, one signal for all the plugin's tasks on that machine) | Follow-up steps the page started: a build that then runs the tests. |
+| The browser half's activation ([`on`](#lifecycle-events), [`sessions` and `machines`](#session-and-machine-facts), [`fleet`](#fleet), `callOperation`, module state) | The plugin is turned off or the tab closes (`dispose`) | Work across machines or sessions that needs no page. |
+| The [server half](#server-entry) (`start`, `stop`, [facts](#server-facts), [storage](#storage), [operations](#operations)) | The plugin is turned off or the session daemon stops | Work that must go on with no browser open. |
+| A Pi extension | Its session's runtime closes | Work that belongs to one session. It talks to the page over the [extension bus](#reading-the-sessions-extensions). |
+
+`task()` returns the same workspace's `files`, optional `backend`, and `terminal.runCommand` and `terminal.sessions`, bound once to that machine, project and workspace:
+
+```ts
+const task = context.task?.();
+const build = await context.terminal.runCommand({ title: "Build", command: "pnpm build" });
+void build.completed.then(async (run) => {
+  if (run.status !== "succeeded" || task === undefined) return;
+  await task.terminal.runCommand({ title: "Test", command: "pnpm test" });
+}).catch(() => undefined);
+```
+
+A task never opens, selects or focuses anything, so `open: true` on its commands is ignored and the reader stays where they went. Each `runCommand` starts its own shell: a later step inherits no directory or environment from an earlier one, so chain what must share them in one command, or keep one shell with `task.terminal.sessions`. `completed` rejects when the run can no longer be followed, so handle that as "outcome unknown". Keep the outcome in your plugin's own state and call `host.requestRender()` on the latest context it was drawn with; while none of its surfaces is on screen, the outcome shows the next time one is drawn. Nothing in the browser survives the tab. Work that must belongs in the server half, with its progress in `storage`. Hosts older than `task` lack it: finish there with what the page's own context still allows.
 
 ### Running a session command
 
@@ -806,7 +886,7 @@ A page runs one of its package's declared extension commands in the session on s
 const outcome = await context.session?.runCommand?.({ sessionId: rowsReadFor, name: "deploy-stop", args: deploy.id });
 ```
 
-- `sessionId` is the session the page's rows were read for. Another session on screen when the call is made refuses it (`session-changed`), so rows read for one session never act on another.
+- `sessionId` is the session the page's rows were read for. Leaving that session or disabling the plugin before dispatch refuses the command (`session-changed`), even if the same session or plugin returns while the host checks the command list.
 - The host builds the text, `/name args`, and runs it through this device's outbox like a typed command: at most once, and kept sending while the machine cannot be reached (the promise stays pending). No command row is drawn in the chat; the extension's own notices still appear there.
 - While the machine holds the command before running it (during a compaction, for example), the page that ran it does not list it among the reader's queued messages, and Stop or Clear queue there does not put it in the reader's composer. Stop and Clear queue drop it like the rest of the queue, and the promise resolves `refused` (`machine-refused`) if it has not resolved yet.
 - Only extension commands by their invocation name are run. A built-in (`/new`, `/compact`, even when an extension registers the same name), a skill, a prompt template, a name two extensions share (pi lists them as `name:1`, `name:2`), a name the package did not declare and words with a line break are refused before anything is sent.
@@ -815,7 +895,7 @@ const outcome = await context.session?.runCommand?.({ sessionId: rowsReadFor, na
 | `kind` | Meaning |
 |---|---|
 | `ran` | The command's handler returned. `notices` are the `notify` lines it showed the reader while it ran, oldest first; an empty list means it said nothing, not that it succeeded. |
-| `waiting` | The machine took the command and no answer came within 10 seconds: the session is compacting, the handler waits on a dialog, or the machine's PI WEB is older. It also means another tab of this browser profile sent the command and heard the machine's answer. Read your own state for what happened. |
+| `waiting` | The machine took the command and no answer came within 10 seconds: the session is compacting, the handler waits on a dialog, or the machine's PI WEB is older. It also means another tab of this browser profile took the command over (yours had not been answered for 15 seconds) and this page did not hear the machine's answer. Read your own state for what happened. |
 | `refused` | Not run. `reason` names why (`not-declared`, `not-extension-command`, `commands-unknown`, `session-changed`, `no-session`, `args-not-one-line`, `not-stored`, `machine-refused`) and `words` say it to the reader. Later releases may add reasons. |
 | `unknown` | The machine took the command and its answer was lost. Read your own state. |
 
@@ -849,10 +929,10 @@ await bus?.request("deploy:stop", { id });
 | `resource` | answers a request the same way, with `result: { path }`, an absolute path of a file on its machine | `resourceUrl(channel, input, { download? })` gives a URL to load the file from; see below |
 
 - A channel is `<owner>:<name>` in lower case. By default only the plugins declared in the same `package.json` may read or ask it; `"access": "public"` opens it to every plugin.
-- `{ known: false }` is not empty: nothing was published since the session was opened or its extensions were reloaded, the page's first read has not answered yet, the session is not open on its machine, the machine's PI WEB is older than the bus, or the channel is not this plugin's. The host draws the page again when a state changes, and `onState` hears it.
+- `{ known: false }` is not empty: nothing was published since the session was opened or its extensions were reloaded, the page's first read has not answered yet, the session is not open on its machine, the machine's PI WEB is older than the bus, or the channel is not this plugin's. The host draws the page again when a state changes. If the channel stops including the plugin, `onState` receives `{ known: false }` even when the published value stayed the same.
 - A fast state is carried at most four times a second, the latest value last.
-- The handle belongs to the session it was read from. Once another session is on screen it reads unknown, its listeners are dropped and a request rejects `session-changed`; read `context.session.bus` again from the new context. A request already sent still resolves with that session's answer.
-- Keep each unsubscribe function and call it when the page goes away: the host drops listeners only when the session changes.
+- The handle belongs to one visit and one plugin activation. Leaving the session or disabling the plugin ends both reads and subscriptions for that handle. It reads unknown and new requests reject with `session-changed`. Even when returning to the same session, read `context.session.bus` again from the new context. A request already sent still resolves with that session's answer.
+- Keep each unsubscribe function and call it when the page goes away. Closing a panel alone does not end a session visit.
 - A request rejects with `timeout` after 20 seconds without an answer, `no-runtime` when the session is not open (asking never opens it), `not-declared`, `not-allowed`, `too-large` or `not-json` (a value is JSON of at most 64 KiB, both ways), `extension-error` when the extension answered `error` (a string, or an object with a `message`), and `unreachable` when the machine did not answer at all.
 - Access is a contract the host keeps, not a sandbox: a request names the plugin that asks.
 - Values are not stored: after a session-daemon restart the extension publishes again when its session starts.
@@ -893,7 +973,7 @@ composer.setDraft(transcript);
 const sent = await composer.send();
 ```
 
-- `context.composer` belongs to the machine and session on screen when the context was made. Once another session is on screen, `setDraft`, `insertText` and `send` do nothing and answer `"left"`; `draft()` still reads that session's draft. Use the context each `render` receives.
+- `context.composer` belongs to the machine and session on screen when the context was made. After leaving that visit or disabling the plugin, even after returning, `setDraft`, `insertText` and `send` do nothing and answer `"left"`; `draft()` still reads that session's draft. Use the context each `render` receives.
 - `draft()` is the session's draft: the composer's while it shows the session, else the stored one.
 - `setDraft(text)` replaces the draft and `insertText(text)` appends to it after a space, as a composer control's `replaceDraft` and `insertText` do. They answer `"written"`, `"left"`, or `"not-stored"` (this browser could not store the draft).
 - `send()` sends the session's draft and its attachments and clears them, as the Send button does. `send(text)` sends those words as a message of their own and leaves the draft alone.
@@ -916,9 +996,9 @@ Later releases may add answers: treat one you do not know as not sent. A file st
 | Member | Description |
 |---|---|
 | `machine`, `state`, `host` | As for workspace pages. |
-| `terminal.sessions` | The machine's own terminals, in its home folder: `list`, `start`, `close`, `closeAll`, `continue`, `rename`, `connect`. |
+| `terminal.sessions` | The machine's own terminals, in its home folder: `list`, `start`, `close`, `closeAll`, `continue`, `rename`, `attach`, `connect`. |
 | `terminal.open({ terminalId? })` | Show the global Terminal page. |
-| `terminal.runInNewTerminal({ title, command })` | Start a shell in the home folder, type the command once the shell has drawn its prompt, and show it. The machine's session daemon types it; an older one leaves it to the page. Resolves once the machine has the command, or the page has typed it, not when it finishes. Rejects after the page has told the reader what became of the command. In the notice row: the machine refused the shell (nothing ran), or gave no answer or a server error (the command may have started; the Terminal page opens, while that machine is still on screen, to look before running it again). In a dialog: the page could not type it (the dialog names the machine and shows the command with a copy key; Open Terminal moves to that machine and shows the shell). |
+| `terminal.runInNewTerminal({ title, command })` | Start a shell in the home folder, type the command once the shell has drawn its prompt, and show it. The machine's session daemon types it; an older one leaves it to the page. Resolves once the machine has the command, or the page has typed it, not when it finishes. Rejects with what became of a command that was not typed; PI WEB has told the reader by then, as follows. In the notice row: the machine refused the shell (nothing ran), or gave no answer or a server error (the command may have started; the Terminal page opens, while that machine is still on screen, to look before running it again). In a dialog: the page could not type it (the dialog names the machine and shows the command with a copy key; Open Terminal moves to that machine and shows the shell). |
 | `terminal.selectedId`, `terminal.autoStart`, `terminal.select(id)` | The terminal selection. |
 | `fleet` | [The fleet](#fleet), the same as the activation context's. Optional. |
 | `checkForPiWebUpdates()`, `openUpdateCommandSetting()` | **Host-internal, unstable.** Optional. |
@@ -981,8 +1061,8 @@ The session opened is the one the machine's board lists, or else the one the mac
 
 | Member | Description |
 |---|---|
-| `confirm({ title, message, confirmLabel, tone? })` | Ask on the host's dialog. Resolves `true` only for the confirming key; Cancel, Escape, the backdrop and the back gesture resolve `false`. Name the thing in `title`, the consequence in `message`, and use `tone: "danger"` for what cannot be undone. Optional. |
-| `showDialog({ label, content, presentation?, onClose? })` | Present your own dialog over the app's modal layer; returns `{ close() }`. `presentation` is `"overlay"` (default), `"alert"` (the compact card, at most 480px wide) or `"fullscreen"` (edge to edge; the content must draw its own close control). |
+| `confirm({ title, message, confirmLabel, tone? })` | Ask on the host's dialog. Resolves `true` only for the confirming key; Cancel, Escape, the backdrop, the back gesture and your plugin being turned off resolve `false`. It waits its turn like `showDialog`. Name the thing in `title`, the consequence in `message`, and use `tone: "danger"` for what cannot be undone. Optional. |
+| `showDialog({ label, content, presentation?, onClose? })` | Present your own dialog over the app's modal layer; returns `{ close() }`. While another plugin's dialog is open, yours waits its turn, first asked first shown; a dialog you open from your own open dialog stacks on it. `onClose` runs once however the dialog ends, including when your plugin is turned off before a waiting dialog was shown. Ask through the `ui` of the current activation: a dialog asked through an earlier activation's `ui` is still shown, but ends only when the reader closes it. `presentation` is `"overlay"` (default), `"alert"` (the compact card, at most 480px wide) or `"fullscreen"` (edge to edge; the content must draw its own close control). |
 | `registerModal({ element, … })` | Register a modal you render yourself with the app's focus and stacking. |
 | `renderList(model)` | Draw a status list the way every status page draws it. See [Drawing a status list](#drawing-a-status-list). Optional. |
 | `renderButton(button)`, `renderOutput(view)`, `renderMessageField(field)`, `renderExpandableRow(row)`, `renderToggle(toggle)` | The host's button, output view, one-line message field, row that opens and labelled checkbox, each usable on its own. See [Building a row](#building-a-row). Optional. |
@@ -1114,13 +1194,15 @@ Draw from `state` and `subscribe(listener)`: `status` (`idle`, `loading`, `retry
 
 ### Terminals
 
+`terminal.sessions.attach?.(id, { ready, message, closed }, size)` returns one reader. `message` receives a JSON frame as text. Call `input(text)` or `resize({ cols, rows })` while connected; false means the frame was not sent. `detach()` disconnects this reader without closing the shell. Older hosts only have `connect`, which returns a WebSocket. A workspace visit ends on leaving its folder, while a machine terminal follows the machine across folder changes. Both detach on plugin disposal. After the visit ends, `attach` and `connect` throw `AbortError` synchronously. Other new operations reject, including `runInNewTerminal` while it is still checking the machine before dispatch.
+
 `terminal` on a workspace page runs in the current workspace on the page's machine.
 
 | Member | Description |
 |---|---|
-| `runCommand({ title, command, metadata?, open? })` | Start a command run in a terminal of the workspace; resolves with `{ run, completed }`, where `completed` resolves when the run ends. `open: true` shows it. |
+| `runCommand({ title, command, metadata?, open? })` | Start a command run in a terminal of the workspace; resolves with `{ run, completed }`, where `completed` resolves when the run ends. `open: true` shows it if the reader has not moved on. Leaving the workspace does not stop the command. `completed` rejects if its record becomes unavailable or the plugin stops observing it; that does not mean the command failed. |
 | `open({ terminalId? })` | Show the Terminal page. |
-| `sessions` | The workspace's terminals: `list`, `start`, `close`, `closeAll`, `continue`, `rename`, `connect`, `listCommandRuns`, `cancelCommandRun`. |
+| `sessions` | The workspace's terminals: `list`, `start`, `close`, `closeAll`, `continue`, `rename`, `attach`, `connect`, `listCommandRuns`, `cancelCommandRun`. |
 | `activeCount`, `selectedId`, `autoStart`, `select(id)` | The terminal state of the workspace. |
 
 Commands are shell source, typed into a terminal as written.
@@ -1469,7 +1551,7 @@ Operation calls (`callOperation`, `api/plugins/<plugin-id>/<operation>`):
 
 Routes of a plugin that is not active answer `409` with `code: "plugin-not-active"`; a route new since the web server started answers `404`.
 
-Registration errors appear in **Settings → PI WEB Plugins** and the browser console: invalid plugin or contribution id, duplicate contribution id, unsupported API version, a second claim on a message tag, tool name or code-fence language, a removed contribution kind. Package errors appear on the plugin's card and in `pi-web logs`: an invalid or reserved id, a missing module, an unsafe path, a browser path that does not match the package's directory entries exactly, `runs` without `serverModule`, an unknown host fact, a package over the size limit, a duplicate id.
+Registration errors appear in **Settings → PI WEB Plugins** and the browser console: invalid plugin or contribution id, duplicate contribution id, unsupported API version, a repeated claim on a message tag, tool name or code-fence language within one plugin, a removed contribution kind. Package errors appear on the plugin's card and in `pi-web logs`: an invalid or reserved id, a missing module, an unsafe path, a browser path that does not match the package's directory entries exactly, `runs` without `serverModule`, an unknown host fact, a package over the size limit, a duplicate id.
 
 ## Manifest and browser assets
 

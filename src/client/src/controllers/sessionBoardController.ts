@@ -290,7 +290,7 @@ function defaultSources(knownProjects: SessionBoardControllerDependencies["known
 }
 
 /** Where a session is, from the daemon's machine-wide locate (B49): the session, gone, or a throw when there was no answer (a daemon without the route has none). */
-export async function locateSessionOnMachine(sessionId: string, machineId: string, asker: ReadAsker = "reader"): Promise<SessionInfo | "gone"> {
+async function locateSessionOnMachine(sessionId: string, machineId: string, asker: ReadAsker = "reader"): Promise<SessionInfo | "gone"> {
   try {
     const location = await sessionsApi.locateSession({ id: sessionId, cwd: MACHINE_WIDE_LOCATE_START }, machineId, asker);
     if (location.kind === "found") return location.session;

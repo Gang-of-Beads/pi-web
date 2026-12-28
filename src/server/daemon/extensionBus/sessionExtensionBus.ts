@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { createEventBus, type EventBus } from "@earendil-works/pi-coding-agent";
 import { parseDeclaredStates, SESSION_STATES_CHANNEL_PREFIX, type DeclaredSessionState } from "../../../shared/declaredSessionStates.js";
-import type { BusRequestAnswer, BusRequestErrorCode, ExtensionBusFrame, ExtensionBusSnapshot } from "../../../shared/extensionBusFrames.js";
+import { busReadableBy, type BusRequestAnswer, type BusRequestErrorCode, type ExtensionBusFrame, type ExtensionBusSnapshot } from "../../../shared/extensionBusFrames.js";
 import { isRecord } from "../../../shared/unknownValues.js";
 import type { DeclaredBusChannel } from "./busDeclarations.js";
 
@@ -184,7 +184,7 @@ export class SessionExtensionBus {
   private ask(channel: string, input: unknown, pluginId: string, kind: "request" | "resource"): Promise<BusRequestAnswer> {
     const declaration = this.declared.get(channel);
     if (declaration?.kind !== kind) return Promise.resolve(refusedAnswer("not-declared", `No loaded extension declares ${channel} as a ${kind} channel.`));
-    if (declaration.access !== "public" && !declaration.ownPlugins.includes(pluginId)) return Promise.resolve(refusedAnswer("not-allowed", `${channel} is for its own package's plugins.`));
+    if (!busReadableBy(addressOf(declaration), pluginId)) return Promise.resolve(refusedAnswer("not-allowed", `${channel} is for its own package's plugins.`));
     const sent = carried(input ?? null);
     if ("refusal" in sent) return Promise.resolve(refusedAnswer(sent.refusal, `What was asked on ${channel} ${REFUSAL_WORDS[sent.refusal]}.`));
     const id = randomUUID();

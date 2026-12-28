@@ -3,6 +3,14 @@ import { join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 
 const publicApiDeclarationPaths = [
+  "core.d.ts",
+  "transcript.d.ts",
+  "ui/pickers.d.ts",
+  "ui/transcript.d.ts",
+  "ui/composer.d.ts",
+  "ui/sessions.d.ts",
+  "ui/settings.d.ts",
+  "ui/tokens.css.d.ts",
   "plugin-api.d.ts",
   "server-plugin-api.d.ts",
   "shared/activeAgentProfile.d.ts",
@@ -44,6 +52,9 @@ const pluginConsumerCompilerModes = [
 export async function smokeInstalledPluginApi({ packageRoot, fixtureRoot, repoRoot }) {
   await assertPublicApiBaseline(packageRoot, repoRoot);
   await assertInstalledDeclarationArtifacts(packageRoot);
+  for (const asset of ["core.js", "ui/pickers.js", "ui/transcript.js", "ui/composer.js", "ui/sessions.js", "ui/settings.js", "ui/tokens.css"]) {
+    if (!(await readFile(join(packageRoot, "dist", asset))).length) throw new Error(`Empty installed browser entry: ${asset}`);
+  }
   await assertExampleCompatibilityFloor(packageRoot);
 
   const consumerRoot = join(fixtureRoot, "plugin-api-consumers");
@@ -67,7 +78,7 @@ export async function smokeInstalledPluginApi({ packageRoot, fixtureRoot, repoRo
   ];
 
   for (const mode of pluginConsumerCompilerModes) {
-    assertPluginApiResolution(browserPath, mode.options, packageRoot);
+    assertPublicApiResolution(browserPath, mode.options, packageRoot);
     assertStrictPluginConsumer("browser-only", [browserPath], mode, packageRoot, repoRoot, [
       "dist/plugin-api.d.ts",
       "dist/shared/apiTypes.d.ts",
@@ -107,7 +118,7 @@ async function assertPublicApiBaseline(packageRoot, repoRoot) {
   for (const declarationPath of publicApiDeclarationPaths) {
     const [actual, baseline] = await Promise.all([
       readFile(join(packageRoot, "dist", declarationPath), "utf8"),
-      readFile(join(repoRoot, "test-fixtures", "plugin-api-baseline", declarationPath), "utf8"),
+      readFile(declarationPath === "core.d.ts" || declarationPath === "transcript.d.ts" || declarationPath.startsWith("ui/") ? join(repoRoot, "src", declarationPath) : join(repoRoot, "test-fixtures", "plugin-api-baseline", declarationPath), "utf8"),
     ]);
     if (normalizeLineEndings(actual) !== normalizeLineEndings(baseline)) {
       throw new Error(`Installed public API declaration differs from its committed baseline; update it only for an intentional API change: ${declarationPath}`);
@@ -154,8 +165,15 @@ function isDeclarationPath(path) {
   return path.endsWith(".d.ts") || path.endsWith(".d.mts") || path.endsWith(".d.cts");
 }
 
-function assertPluginApiResolution(consumerPath, compilerOptions, packageRoot) {
+function assertPublicApiResolution(consumerPath, compilerOptions, packageRoot) {
   const expectedDeclarations = new Map([
+    ["@gang-of-beads/pi-web/core", join(packageRoot, "dist", "core.d.ts")],
+    ["@gang-of-beads/pi-web/ui/pickers", join(packageRoot, "dist", "ui", "pickers.d.ts")],
+    ["@gang-of-beads/pi-web/ui/sessions", join(packageRoot, "dist", "ui", "sessions.d.ts")],
+    ["@gang-of-beads/pi-web/ui/settings", join(packageRoot, "dist", "ui", "settings.d.ts")],
+    ["@gang-of-beads/pi-web/ui/composer", join(packageRoot, "dist", "ui", "composer.d.ts")],
+    ["@gang-of-beads/pi-web/ui/transcript", join(packageRoot, "dist", "ui", "transcript.d.ts")],
+    ["@gang-of-beads/pi-web/ui/tokens.css", join(packageRoot, "dist", "ui", "tokens.css.d.ts")],
     ["@gang-of-beads/pi-web/plugin-api", join(packageRoot, "dist", "plugin-api.d.ts")],
     ["@gang-of-beads/pi-web/server-plugin-api", join(packageRoot, "dist", "server-plugin-api.d.ts")],
   ]);
@@ -168,6 +186,13 @@ function assertPluginApiResolution(consumerPath, compilerOptions, packageRoot) {
 
   for (const specifier of [
     "@gang-of-beads/pi-web/plugin-api/unstable",
+    "@gang-of-beads/pi-web/dist/core",
+    "@gang-of-beads/pi-web/dist/ui/pickers",
+    "@gang-of-beads/pi-web/dist/ui/sessions",
+    "@gang-of-beads/pi-web/dist/ui/settings",
+    "@gang-of-beads/pi-web/dist/ui/composer",
+    "@gang-of-beads/pi-web/dist/ui/transcript",
+    "@gang-of-beads/pi-web/dist/ui/tokens.css",
     "@gang-of-beads/pi-web/dist/plugin-api",
     "@gang-of-beads/pi-web/dist/shared/pluginApiTypes",
     "@gang-of-beads/pi-web/package.json",

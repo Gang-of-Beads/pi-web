@@ -1,5 +1,5 @@
 import type { SessionInfo } from "../api";
-import { sessionRowKind } from "../sessionOrder";
+import { sessionRowKind } from "../sessionRowKind";
 import { browserSessionStorage, parseStoredString, PersistentValueMap, type KeyValueStorage } from "./sessionStorageMemory";
 
 export interface SessionSelectionMemory {

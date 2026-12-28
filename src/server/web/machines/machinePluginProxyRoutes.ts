@@ -8,6 +8,7 @@ import { DEFAULT_REMOTE_REQUEST_TIMEOUT_MS, RemoteMachineRequestError } from "..
 import type { MachineRegistryFace } from "./localMachineRegistry.js";
 import { gatewayTransport } from "../../shared/transportFailure.js";
 import { isRecord } from "../../../shared/unknownValues.js";
+import { isSessionCommandList } from "../../../shared/pluginSessionCommandNames.js";
 import { readRemoteGateRefusal, remoteGateRefusal, sendRemoteGateRefusal } from "./machineProxyRoutes.js";
 
 interface RemotePluginManifestEntry {
@@ -18,6 +19,8 @@ interface RemotePluginManifestEntry {
   scope?: string;
   machineSpecific?: boolean;
   settings?: Record<string, unknown>;
+  /** The extension commands the remote package declares; without them its pages could run none on that machine. */
+  sessionCommands?: string[];
 }
 
 interface RemotePluginManifest {
@@ -189,6 +192,7 @@ function parseRemoteManifest(value: unknown): RemotePluginManifest {
       ...(typeof entry["scope"] === "string" ? { scope: entry["scope"] } : {}),
       ...(parseRemoteMachineSpecific(entry["machineSpecific"])),
       ...(isRecord(entry["settings"]) ? { settings: entry["settings"] } : {}),
+      ...(isSessionCommandList(entry["sessionCommands"]) ? { sessionCommands: entry["sessionCommands"] } : {}),
     };
   });
   const ids = new Set<string>();

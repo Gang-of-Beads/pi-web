@@ -476,6 +476,7 @@ function terminalHost(calls: string[] = [], closeFailure?: Error): WorkspaceRemo
   return {
     closedCwds,
     runOptions,
+    listCommandRuns: () => [],
     closeForCwd(cwd) {
       calls.push("close");
       if (closeFailure !== undefined) throw closeFailure;

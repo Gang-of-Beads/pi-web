@@ -1,4 +1,5 @@
+import { PiWebApp } from "./components/PiWebApp";
 import { installPromptCapture } from "./installPromptCapture";
-import "./components/PiWebApp";
 
+document.body.append(new PiWebApp());
 installPromptCapture.start(window);

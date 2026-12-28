@@ -1,3 +1,4 @@
+import { getString } from "../../shared/unknownValues";
 import { normalizeMessages } from "./chatMessages";
 import { applyTranscriptEvent, seedStreamingPartial } from "./chatTranscript";
 import {
@@ -22,20 +23,18 @@ export interface ChatTranscriptView {
 
 export const MAX_IN_MEMORY_TRANSCRIPTS = 12;
 
-/**
- * The merged in-memory span is capped so a long walk through history cannot
- * pin ten thousand rendered rows to the DOM. The full span still reaches the
- * persisted cache, so an evicted side reloads from the cache, not the wire.
- *
- * The cap has to leave room for both prefetch ends at once. At 400 a session
- * whose rows are collapsed to a few pixels each stayed shorter than the top
- * threshold plus the viewport plus the bottom one; every load then trimmed the
- * end it had just reached, so both ends stayed short and the window replaced
- * itself with its own complement for ever (8504, 499 messages, 2026-11-20).
- * A thousand rows is about two to three times what a phone shows and still
- * bounds a walk through a long history.
- */
+/** The normal raw-entry budget. Hundreds of tool calls can occupy just one folded row. */
 export const TRANSCRIPT_SPAN_CAP = 1000;
+
+export type TrimSide = "top" | "bottom";
+
+/** An entry to keep on the side being trimmed. Without a usable id, keep the edge the reader already has. */
+export interface ReadingFence {
+  readonly entryId: string | undefined;
+  readonly edge: number;
+}
+
+export type ReadFence = (sessionKey: string, side: TrimSide) => ReadingFence | undefined;
 
 export interface ChatHistoryCacheAdapter {
   read(sessionId: string): RawMessagePage | undefined;
@@ -52,11 +51,13 @@ const browserChatHistoryCache: ChatHistoryCacheAdapter = {
 export class ChatTranscriptStore {
   private readonly rawHistoryPages = new Map<string, RawMessagePage>();
   private readonly maxInMemoryTranscripts: number;
+  private readonly readFence: ReadFence | undefined;
 
   constructor(
     private readonly cache: ChatHistoryCacheAdapter = browserChatHistoryCache,
-    options: { maxInMemoryTranscripts?: number } = {},
+    options: { maxInMemoryTranscripts?: number; readFence?: ReadFence | undefined } = {},
   ) {
+    this.readFence = options.readFence;
     this.maxInMemoryTranscripts = Math.max(1, options.maxInMemoryTranscripts ?? MAX_IN_MEMORY_TRANSCRIPTS);
   }
 
@@ -73,7 +74,9 @@ export class ChatTranscriptStore {
     // live-appended) side is the one to let go.
     const incomingReachesBottom = existing === undefined
       || page.start + page.messages.length >= existing.start + existing.messages.length;
-    const bounded = capTranscriptSpan(history, incomingReachesBottom ? "top" : "bottom");
+    const side = incomingReachesBottom ? "top" : "bottom";
+    const fence = history.messages.length > TRANSCRIPT_SPAN_CAP && existing !== undefined ? this.readFence?.(sessionId, side) : undefined;
+    const bounded = capTranscriptSpan(history, side, fence);
     this.cache.write(sessionId, history);
     this.remember(sessionId, bounded);
     return transcriptViewFromHistory(bounded);
@@ -138,17 +141,29 @@ export class ChatTranscriptStore {
 }
 
 /**
- * Keep at most `TRANSCRIPT_SPAN_CAP` raw entries in memory, dropping the far
- * side from the reader's current focus. Dropped rows survive in the persisted
- * cache written by the caller, and the view's start/end offsets keep the
- * existing "load earlier" and the new "load newer" boundaries honest.
+ * Measure the protected span in raw entries, not display rows: one entry can split into several
+ * rows, or absorb the tool results that immediately follow it. A later page can reclaim the
+ * excess once the reader moves.
  */
-export function capTranscriptSpan(history: RawMessagePage, trimSide: "top" | "bottom"): RawMessagePage {
-  if (history.messages.length <= TRANSCRIPT_SPAN_CAP) return history;
-  const dropped = history.messages.length - TRANSCRIPT_SPAN_CAP;
+function protectedSpan(history: RawMessagePage, side: TrimSide, fence: ReadingFence | undefined): number {
+  if (fence === undefined) return 0;
+  const edge = fence.edge - history.start;
+  if (edge < 0 || edge >= history.messages.length) return 0;
+  const found = fence.entryId === undefined ? -1 : history.messages.findIndex(message => getString(message, "entryId") === fence.entryId);
+  const index = found < 0 ? edge : found;
+  if (side === "top") return history.messages.length - index;
+  let end = index + 1;
+  while (end < history.messages.length && getString(history.messages[end], "role") === "toolResult") end++;
+  return end;
+}
+
+export function capTranscriptSpan(history: RawMessagePage, trimSide: TrimSide, fence?: ReadingFence): RawMessagePage {
+  const limit = Math.max(TRANSCRIPT_SPAN_CAP, protectedSpan(history, trimSide, fence));
+  if (history.messages.length <= limit) return history;
+  const dropped = history.messages.length - limit;
   return trimSide === "top"
     ? { start: history.start + dropped, total: history.total, messages: history.messages.slice(dropped) }
-    : { start: history.start, total: history.total, messages: history.messages.slice(0, TRANSCRIPT_SPAN_CAP) };
+    : { start: history.start, total: history.total, messages: history.messages.slice(0, limit) };
 }
 
 export function transcriptViewFromHistory(history: RawMessagePage | undefined): ChatTranscriptView {

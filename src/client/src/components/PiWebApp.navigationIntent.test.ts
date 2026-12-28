@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PiWebApp, supersededMoveOwesUrl } from "./PiWebApp";
+import { piWebAppMemberOwner } from "./piWebAppClient.testSupport";
 import type { Machine, SessionInfo } from "../api";
 import { HttpError } from "../api/http";
 
@@ -33,8 +34,8 @@ function createApp(search = ""): PiWebApp {
   vi.stubGlobal("fetch", () => new Promise<Response>(() => undefined));
   const app = new PiWebApp();
   replace(app, "updateUrl", () => undefined);
-  replace(app, "ensureGatewayPluginsLoaded", () => Promise.resolve());
-  replace(app, "loadPluginsForMachine", () => Promise.resolve());
+  replace(piWebAppMemberOwner(app, "ensureGatewayPluginsLoaded"), "ensureGatewayPluginsLoaded", () => Promise.resolve());
+  replace(piWebAppMemberOwner(app, "loadPluginsForMachine"), "loadPluginsForMachine", () => Promise.resolve());
   return app;
 }
 
@@ -400,7 +401,7 @@ describe("a route restore the reader has overtaken", () => {
     call(app, "setState", { machines: [local], selectedMachine: local, mainView: "chat", selectedSession: sessionNamed("reading") });
     const machineRestored = deferred();
     replace(app, "restoreRouteMachine", () => machineRestored.promise);
-    replace(app, "loadPluginsForSelectedMachine", () => Promise.resolve());
+    replace(piWebAppMemberOwner(app, "loadPluginsForSelectedMachine"), "loadPluginsForSelectedMachine", () => Promise.resolve());
 
     const restoring = call(app, "restoreRouteFor", { machineId: "local", projectId: undefined, workspaceId: undefined, sessionId: undefined, tool: undefined, view: undefined }, undefined, "navigation");
     call(app, "selectMainView", "chat");

@@ -3,6 +3,7 @@ import type { Machine, SessionInfo, SessionUnreadEvent, SessionUnreadSummary } f
 import { initialAppState, type AppState } from "../appState";
 import type { BrowserRealtimeEvent } from "../sessionSocket";
 import { PiWebApp } from "./PiWebApp";
+import { piWebAppMemberOwner } from "./piWebAppClient.testSupport";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -230,7 +231,7 @@ describe("PiWebApp session unread wiring", () => {
 });
 
 type SetAppState = (this: PiWebApp, patch: Partial<AppState>) => void;
-type HandleRealtimeEvent = (this: PiWebApp, machineId: string, event: BrowserRealtimeEvent) => void;
+type HandleRealtimeEvent = (machineId: string, event: BrowserRealtimeEvent) => void;
 type UpdatedHook = (this: PiWebApp) => void;
 type DisconnectedHook = (this: PiWebApp) => void;
 type RefreshUnread = (machineId: string) => Promise<void>;
@@ -259,8 +260,7 @@ function createApp(storedValues: Record<string, string> = {}, mobileNavigation =
     // The app polls the open session's activity, so the fake window has to be
     // able to hand out and cancel a timer.
     setInterval: () => 0,
-    // The app also runs a socket liveness interval; the fake only has to hand
-    // out and cancel timers.
+    // The fake only has to hand out and cancel timers.
     clearInterval: () => undefined,
     clearTimeout: () => undefined,
   });
@@ -282,9 +282,10 @@ function setState(app: PiWebApp, patch: Partial<AppState>): void {
 }
 
 function handleRealtimeEvent(app: PiWebApp, event: BrowserRealtimeEvent): void {
-  const method: unknown = Reflect.get(app, "handleRealtimeEvent");
-  if (!isHandleRealtimeEvent(method)) throw new Error("PiWebApp.handleRealtimeEvent is not callable");
-  method.call(app, "local", event);
+  const client = piWebAppMemberOwner(app, "handleRealtimeEvent");
+  const method: unknown = Reflect.get(client, "handleRealtimeEvent");
+  if (!isHandleRealtimeEvent(method)) throw new Error("The client's handleRealtimeEvent is not callable");
+  method.call(client, "local", event);
 }
 
 function enableUnread(app: PiWebApp): void {

@@ -1,6 +1,6 @@
 import { getBoolean, getProperty, getString } from "../../shared/unknownValues";
 import { recordedDurationMs } from "../../shared/toolDuration";
-import { appendText, appendThinking, normalizeMessage, normalizeMessages, parseSkillReadPath, previewFromDetails, summarizeArgs, textMessage } from "./chatMessages";
+import { appendText, appendThinking, joinSkillReadResult, normalizeMessage, normalizeMessages, parseSkillReadPath, previewFromDetails, summarizeArgs, textMessage } from "./chatMessages";
 import { deliveryTaken } from "./messageDelivery";
 import { deferredImageKey } from "./deferredImageLoad";
 import { resolveArrival } from "./transcriptArrival";
@@ -32,6 +32,24 @@ interface ToolResultUpdate {
   presentation: ToolResultPresentation;
 }
 
+/** A hidden extension turn can put two finished replies next to each other. Only a live row is writable. */
+const partialReplies = new WeakSet<ChatLine>();
+
+function partialLines(lines: ChatLine[]): ChatLine[] {
+  for (const line of lines) if (line.role === "assistant") partialReplies.add(line);
+  return lines;
+}
+
+type ReplyDelta = Extract<SessionUiEvent, { type: "assistant.delta" | "assistant.thinking.delta" }>;
+
+function appendReplyDelta(messages: ChatLine[], event: ReplyDelta): ChatLine[] {
+  const { start, end } = replyRange(messages);
+  const draft = messages.slice(start, end);
+  const next = event.type === "assistant.delta" ? appendText(draft, "assistant", event.text) : appendThinking(draft, event.text, event.contentIndex);
+  if (next === draft) return messages;
+  return [...messages.slice(0, start), ...partialLines(next), ...messages.slice(end)];
+}
+
 /**
  * Seed the in-flight partial assistant message on top of committed history at
  * join time. `partial` is the browser-projected `AssistantMessage` from the
@@ -48,14 +66,13 @@ export function seedStreamingPartial(messages: ChatLine[], partial: unknown): Ch
   // Normalize the same way committed history is (coalescing an in-progress tool
   // call into a `toolExecution` line) so the seeded partial renders identically
   // to its finalized form and live `tool.*` events can target it by call id.
-  const lines = normalizeMessages([partial]);
+  const lines = partialLines(normalizeMessages([partial]));
   return lines.length === 0 ? messages : [...messages, ...lines];
 }
 
 export function applyTranscriptEvent(messages: ChatLine[], event: SessionUiEvent, now: number = Date.now()): ChatLine[] | undefined {
   if (event.type === "message.append") return appendNewMessage(messages, event.message, event.clientMessageId, event.echo === true);
-  if (event.type === "assistant.delta") return appendText(messages, "assistant", event.text);
-  if (event.type === "assistant.thinking.delta") return appendThinking(messages, event.text, event.contentIndex);
+  if (event.type === "assistant.delta" || event.type === "assistant.thinking.delta") return appendReplyDelta(messages, event);
   if (event.type === "tool.start") return appendToolExecutionStart(messages, event);
   if (event.type === "tool.update") return updateToolExecution(messages, event.toolCallId, (part) => mergeToolExecutionUpdate(part, event));
   if (event.type === "tool.end") {
@@ -132,14 +149,7 @@ function settleCutReply(messages: ChatLine[], reply: ChatLine | undefined, settl
   const stamp = settled[0]?.meta?.timestamp;
   const earlierCopy = (line: ChatLine): boolean => stamp !== undefined && line.role === "system" && line.meta?.timestamp === stamp && settled.some((row) => sameMessageContent(row, line));
   const rest = messages.filter((line) => !earlierCopy(line));
-  if (reply === undefined) {
-    const at = queuedTail(rest);
-    return [...rest.slice(0, at), ...settled, ...rest.slice(at)];
-  }
-  const at = turnTail(rest);
-  const head = rest.slice(0, at);
-  const kept = head.at(-1)?.role === "assistant" ? head.slice(0, -1) : head;
-  return [...kept, reply, ...settled, ...rest.slice(at)];
+  return settleReply(rest, reply, settled);
 }
 
 /** The sender-minted id the daemon stamped onto the committed copy. */
@@ -168,24 +178,38 @@ function applyFinalLine(messages: ChatLine[], displayEnded: ChatLine, committedI
     if (previous !== undefined && isUnansweredUser(previous)) return [...messages.slice(0, target), ...messages.slice(target + 1), carryDeliveryForward(previous, displayEnded)];
     if (previous !== undefined) return [...messages.slice(0, target), carryDeliveryForward(previous, displayEnded), ...messages.slice(target + 1)];
   }
-  // The half-done streaming line lives at the unanswered tail, the same place
-  // appendText grows it - not necessarily at the end, because a message queued
-  // mid-turn lands after it. Finalizing against the end alone left the
-  // half-done line standing and appended a twin behind the queued message.
-  // The reply's own tool rows also land behind the half-done line and belong
-  // to the same turn: the walk steps over them, or the finalized copy appended
-  // behind the tools and the same text stood twice.
-  if (displayEnded.role === "assistant") {
-    const at = turnTail(messages);
-    const head = messages.slice(0, at);
-    const tail = messages.slice(at);
-    if (head.at(-1)?.role === "assistant") return [...head.slice(0, -1), displayEnded, ...tail];
-    return [...head, displayEnded, ...tail];
-  }
+  if (displayEnded.role === "assistant") return settleReply(messages, displayEnded);
   const last = messages.at(-1);
   if (last?.role !== displayEnded.role) return [...messages, displayEnded];
   if (isReplayOf(last, displayEnded)) return [...messages.slice(0, -1), displayEnded];
   return [...messages, displayEnded];
+}
+
+function settleReply(messages: ChatLine[], reply: ChatLine | undefined, following: ChatLine[] = []): ChatLine[] {
+  const { start, end } = replyRange(messages, reply);
+  const rows = reply === undefined ? following : [reply, ...following];
+  return [...messages.slice(0, start), ...rows, ...messages.slice(end)];
+}
+
+/** Only the unfinished reply or an identifiable replay owns the slot before its tools. */
+function replyRange(messages: ChatLine[], final?: ChatLine): { start: number; end: number } {
+  const at = turnTail(messages);
+  const previous = messages[at - 1];
+  if (previous?.role === "assistant" && (partialReplies.has(previous) || (final !== undefined && sameStampedReply(previous, final)))) {
+    return { start: at - 1, end: at };
+  }
+  const end = queuedTail(messages);
+  return { start: end, end };
+}
+
+function sameStampedReply(previous: ChatLine, reply: ChatLine): boolean {
+  const a = previous.meta;
+  const b = reply.meta;
+  if (a === undefined || b === undefined) return false;
+  if (a.entryId !== undefined && b.entryId !== undefined) return a.entryId === b.entryId;
+  if (a.timestamp !== b.timestamp) return false;
+  if (a.responseId !== undefined && b.responseId !== undefined) return a.responseId === b.responseId;
+  return a.timestamp !== undefined && JSON.stringify(previous.parts) === JSON.stringify(reply.parts);
 }
 
 /**
@@ -193,8 +217,8 @@ function applyFinalLine(messages: ChatLine[], displayEnded: ChatLine, committedI
  * reply's own tool rows, both of which land behind the half-done streaming
  * line without ending the turn that produced them.
  */
-function turnTail(messages: ChatLine[]): number {
-  let index = messages.length;
+function turnTail(messages: ChatLine[], before = messages.length): number {
+  let index = before;
   while (index > 0) {
     const line = messages[index - 1];
     if (line?.role !== "tool" && !isUnansweredUser(line)) break;
@@ -269,6 +293,8 @@ function finalizeToolExecution(messages: ChatLine[], result: ToolResultUpdate): 
   }, (line) => reconcileToolResultPresentation(line, presentation));
 
   if (updated !== messages) return updated;
+  const joined = joinSkillReadResult(messages, toolCallId, { text, isError });
+  if (joined !== undefined) return joined;
   const preview = previewFromDetails(details);
   const part: ToolExecutionPart = {
     type: "toolExecution",
@@ -373,24 +399,46 @@ function replaceSkillReadLines(messages: ChatLine[], indexes: number[], replacem
   const insertIndex = replacementIndexes[0];
   if (insertIndex === undefined) return messages;
   const replaced = new Set(replacementIndexes);
+  const settled = withReadResultsOf(replacement, replacementIndexes.flatMap((index) => skillReads(messages[index])));
   const next: ChatLine[] = [];
   for (let index = 0; index < messages.length; index++) {
-    if (index === insertIndex) next.push(replacement);
+    if (index === insertIndex) next.push(settled);
     const message = messages[index];
     if (message !== undefined && !replaced.has(index)) next.push(message);
   }
   return next;
 }
 
+/**
+ * The line with what the rows it replaces already knew of its reads: the call's id and what the
+ * read returned. A reply applied after its read came back names the call only, and one that names
+ * no id is matched to its row as the replacement was (`sameSkillRead`). Each replaced read gives
+ * to one part only, so two reads of skills of one name keep their own.
+ */
+function withReadResultsOf(line: ChatLine, replaced: readonly SkillRead[]): ChatLine {
+  const left = [...replaced];
+  return {
+    ...line,
+    parts: line.parts.map((part) => {
+      if (part.type !== "skillRead") return part;
+      const at = left.findIndex((read) => sameSkillRead(read, part));
+      const earlier = at < 0 ? undefined : left.splice(at, 1)[0];
+      const toolCallId = part.toolCallId ?? earlier?.toolCallId;
+      const result = part.result ?? earlier?.result;
+      return { ...part, ...(toolCallId === undefined ? {} : { toolCallId }), ...(result === undefined ? {} : { result }) };
+    }),
+  };
+}
+
 function indexesWithAdjacentAssistantFragment(messages: ChatLine[], indexes: number[], replacement: ChatLine): number[] {
   const firstIndex = indexes[0];
   if (replacement.role !== "assistant" || firstIndex === undefined) return indexes;
-  const previousIndex = firstIndex - 1;
+  const previousIndex = turnTail(messages, firstIndex) - 1;
   return isStreamedAssistantFragment(messages[previousIndex]) ? [previousIndex, ...indexes] : indexes;
 }
 
 function isStreamedAssistantFragment(message: ChatLine | undefined): boolean {
-  return message?.role === "assistant" && message.parts.length > 0 && message.parts.every((part) => part.type === "text" || part.type === "thinking");
+  return message !== undefined && partialReplies.has(message) && message.parts.every((part) => part.type === "text" || part.type === "thinking");
 }
 
 function skillReads(message: ChatLine | undefined): SkillRead[] {
@@ -523,7 +571,8 @@ function hasMatchingSkillRead(messages: ChatLine[], read: SkillRead, lowerBound:
 
 function lastUserBoundaryIndex(messages: ChatLine[]): number {
   for (let index = messages.length - 1; index >= 0; index--) {
-    if (messages[index]?.role === "user") return index;
+    const line = messages[index];
+    if (line?.role === "user" && !isUnansweredUser(line)) return index;
   }
   return -1;
 }

@@ -735,7 +735,7 @@ export interface PluginPanelSession {
     readonly runCommand?: (request: PluginSessionCommandRequest) => Promise<PluginSessionCommandOutcome>;
     /**
      * What this session's Pi extensions publish on the channels they declared (`piWeb.bus`), and a way
-     * to ask them. Bound to this session: once another is on screen it reads unknown, its listeners
+     * to ask them. When this visit or plugin activation ends it reads unknown, its listeners
      * hear nothing more and a request rejects. Absent on hosts older than the extension bus.
      */
     readonly bus?: PluginSessionBus;
@@ -772,7 +772,7 @@ export type ComposerSendResult = "sent" | "empty" | "left" | "not-stored";
 /**
  * The draft and Send of the session on screen as a workspace page may use them
  * (`WorkspacePanelContext.composer`): present while a session is open, for any plugin. It belongs to
- * the machine and session on screen when the context was made; once another session is on screen,
+ * the visit and plugin activation that supplied the context; once either ends,
  * its writes and sends are answered "left" and do nothing. It works whether or not the composer is
  * drawn: on a phone a page replaces the chat, and the session's stored draft is used instead.
  */
@@ -814,7 +814,7 @@ export interface PluginSessionCommandRequest {
  * - `ran`: the command's handler returned; `notices` are what it told the reader while it ran, oldest first (may be empty).
  * - `waiting`: the machine has it and no answer came within 10 seconds (the session is compacting, the
  *   handler waits on a dialog, or the machine's PI WEB is older), or another tab of this browser
- *   profile sent it and heard the machine's answer. Final: read your own state for the rest.
+ *   profile took it over and this page did not hear the machine's answer. Final: read your own state for the rest.
  * - `refused`: not run, by the host's admission or the machine; `words` say why.
  * - `unknown`: the machine took it and its answer was lost. Read your own state.
  */
