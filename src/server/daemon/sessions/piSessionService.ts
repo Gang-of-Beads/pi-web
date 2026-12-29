@@ -32,10 +32,6 @@ import {
   type ProjectTrustEvent,
   type ProjectTrustEventResult,
   type ResourceDiagnostic,
-  CURRENT_SESSION_VERSION,
-  migrateSessionEntries,
-  parseSessionEntries,
-  type FileEntry,
 } from "@earendil-works/pi-coding-agent";
 import type { ModelChoiceScope, DeferredImageRef, ExtensionCompletionApplied, ExtensionCompletionItem, ExtensionCompletionSuggestions, ExtensionTerminalKey, TranscriptHead } from "../../../shared/apiTypes.js";
 import type { BackgroundWorkSession } from "../../../server-plugin-api.js";
@@ -130,7 +126,7 @@ import { returnToSteeringLane, watchTurnPreparation, type PreparingAgent, type T
 import { messageSentAt } from "./messageSentAt.js";
 import { lastSessionActivityAt, sessionTreeLeafMatches } from "./sessionEntryActivity.js";
 import { LOCAL_HOLD_ID_PREFIX, OwnedPromptQueue, dataDirInboxLocation, entryKey, listWaitingInboxes, memoryInboxLocation, type OwnedQueueEntry, type QueuedCommand } from "./ownedPromptQueue.js";
-import { branchFromFileEntries, isCurrentVersionFile } from "./fileBranch.js";
+import { SessionFileReads } from "./sessionFileReads.js";
 import { applyProviderSafeToolSchemas } from "./providerSafeToolSchema.js";
 import { buildTranscriptView } from "./subsessionTranscript.js";
 import { archiveInputFromListEntry, planSessionCleanup, summarizeSessionCleanupExecution, type NormalizedSessionCleanupRequest, type SessionCleanupPlan } from "./sessionCleanup.js";
@@ -1549,6 +1545,7 @@ export class PiSessionService implements SessionRouteService {
   private readonly active = new Map<string, ActiveSession<PiSessionRuntime>>();
   /** Transcript heads by session manager, valid while its leaf is the one they were computed at. */
   private readonly transcriptHeads = new WeakMap<object, { leafId: string | null; head: TranscriptHead }>();
+  private readonly sessionFiles = new SessionFileReads();
   private readonly pendingSessionOpens = new Map<string, PendingSessionOpen>();
   private readonly creations = new SessionCreations();
   /** The phase a running startup last reported, so a joining repeat re-states it rather than a generic label. */
@@ -3039,7 +3036,7 @@ export class PiSessionService implements SessionRouteService {
     const open = this.activeForRef(ref)?.runtime.session;
     if (open !== undefined) return this.openTranscriptPage(open, page);
     const closed = await this.closedSessionFile(ref);
-    const branch = closed === undefined ? undefined : await closedBranch(closed.path);
+    const branch = closed === undefined ? undefined : await this.sessionFiles.branch(closed.path);
     if (branch !== undefined) return transcriptPage(branch, page);
     const session = await this.getOrOpen(ref);
     return this.openTranscriptPage(session, page);
@@ -3135,10 +3132,8 @@ export class PiSessionService implements SessionRouteService {
     if (active !== undefined) return this.openTranscriptPage(active.runtime.session, page);
     const listed = await this.sessionManager.findSession(ref.cwd, ref.id);
     if (listed === undefined) return undefined;
-    const entries = await readSessionFileEntries(listed.path);
-    if (entries === undefined) return undefined;
-    migrateSessionEntries(entries);
-    return transcriptPage(branchFromFileEntries(entries), page);
+    const branch = await this.sessionFiles.branch(listed.path, "plugin");
+    return branch === undefined ? undefined : transcriptPage(branch, page);
   }
 
   /**
@@ -3158,7 +3153,7 @@ export class PiSessionService implements SessionRouteService {
     if (open !== undefined) return { page: this.openTranscriptPage(open, page), stream: this.streamSnapshotOf(open) };
     const file = await this.closedSessionFile(ref);
     const stream = file === undefined ? undefined : { ...this.streamPosition(file.id), partial: null };
-    const branch = file === undefined ? undefined : await closedBranch(file.path);
+    const branch = file === undefined ? undefined : await this.sessionFiles.branch(file.path);
     if (stream === undefined || branch === undefined) return { page: await this.messages(ref, page), stream: await this.streamSnapshot(ref) };
     return { page: transcriptPage(branch, page), stream };
   }
@@ -3173,7 +3168,7 @@ export class PiSessionService implements SessionRouteService {
     const open = this.activeForRef(ref)?.runtime.session;
     if (open !== undefined) return findDeferredImage(allEntriesOf(open), image);
     const closed = await this.closedSessionFile(ref);
-    const entries = closed === undefined ? undefined : await closedEntries(closed.path);
+    const entries = closed === undefined ? undefined : await this.sessionFiles.entries(closed.path);
     if (entries !== undefined) return findDeferredImage(entries, image);
     return findDeferredImage(allEntriesOf(await this.getOrOpen(ref)), image);
   }
@@ -3723,7 +3718,7 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * A session the daemon does not hold, known from its file as a closed session's transcript read
-   * knows it (`closedSessionFile`, `closedBranch`): no file is a session that does not exist (404),
+   * knows it (`closedSessionFile`, `sessionFiles.branch`): no file is a session that does not exist (404),
    * as opening it would answer, and the file's branch names every identity already committed, so a
    * resend of one is answered and never queued again. Undefined when the daemon holds the session,
    * or the file is not one the SDK reads as it is (an older version, which opening migrates): the
@@ -3734,7 +3729,7 @@ export class PiSessionService implements SessionRouteService {
     await this.closingSessions.get(ref.id)?.catch(() => undefined);
     const file = await this.sessionManager.resolveSessionFile(ref.cwd, ref.id);
     if (file === undefined) throw new SessionNotFoundError();
-    const branch = await closedBranch(file.path);
+    const branch = await this.sessionFiles.branch(file.path, "delivery");
     if (branch === undefined || this.activeForRef(ref) !== undefined) return undefined;
     const committed = committedClientMessageIds(branch);
     return { sessionId: file.id, cwd: file.cwd, committed: () => committed };
@@ -8412,21 +8407,6 @@ function historyMessagesFromEntries(entries: readonly unknown[]): unknown[] {
   return branchMessages(entries).map(boundToolResultMessage);
 }
 
-/**
- * A transcript page with the head it was read at, each message naming its entry.
- *
- * Ids are attached to the page's slice only: a 69k-message branch is not copied a second time
- * to label messages nobody asked for.
- */
-/** A session file's entries as the SDK parses them, or undefined when it cannot be read. */
-async function readSessionFileEntries(path: string): Promise<FileEntry[] | undefined> {
-  try {
-    return parseSessionEntries(await readFile(path, "utf8"));
-  } catch {
-    return undefined;
-  }
-}
-
 /** What a session's extensions draw with, when its runtime is open: their renderers and its directory. */
 interface TranscriptDrawing {
   readonly renderers: ExtensionRenderers;
@@ -8445,6 +8425,9 @@ const PI_DEFAULT_OUTPUT_PAD = 1;
  * become rows, and the page's custom rows and extension tool rows carry what the extensions draw
  * for them. Only the page's slice is drawn. A session read without its runtime has none
  * (pi-insertion-points.md).
+ *
+ * The page includes the head it was read at. Ids are attached to its slice only, so a
+ * 69k-message branch is not copied a second time to label messages nobody asked for.
  */
 function transcriptPage(entries: readonly unknown[], page?: { before?: number; limit?: number }, drawing?: TranscriptDrawing, retrying?: ReadonlySet<string>): ClientMessagePage {
   const rows = branchTranscript(entries, shownEntriesOf(drawing?.renderers), retrying);
@@ -8804,22 +8787,6 @@ function stringifyPrimitive(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
   return "";
-}
-
-/**
- * A closed session's branch read from its file the way the SDK reads it, or undefined when the
- * file is unreadable or not a current-version file: an older one takes the runtime path, which
- * migrates it on disk (P2 slice c).
- */
-async function closedBranch(path: string): Promise<ReturnType<typeof branchFromFileEntries> | undefined> {
-  const entries = await closedEntries(path);
-  return entries === undefined ? undefined : branchFromFileEntries(entries);
-}
-
-/** A closed session's entries, off-branch ones included, when its file is a current-version file the SDK reads as it is. */
-async function closedEntries(path: string): Promise<FileEntry[] | undefined> {
-  const entries = await readSessionFileEntries(path);
-  return entries !== undefined && isCurrentVersionFile(entries, CURRENT_SESSION_VERSION) ? entries : undefined;
 }
 
 /** Every entry a held session has, off-branch ones included, so an image on a branch left behind still answers. */
