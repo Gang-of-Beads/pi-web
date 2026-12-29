@@ -99,7 +99,7 @@ export class ServerFactChannel {
     this.step(state);
   }
 
-  async close(): Promise<void> {
+  async close(): Promise<"timed-out" | undefined> {
     if (this.closed) return;
     this.closed = true;
     this.entries.clear();
@@ -109,7 +109,11 @@ export class ServerFactChannel {
     const timedOut = new Promise<"timed-out">((resolve) => { timer = setTimeout(() => { resolve("timed-out"); }, this.timeoutMs); });
     try {
       const drained = await Promise.race([Promise.allSettled([...this.running]).then((): "settled" => "settled"), timedOut]);
-      if (drained === "timed-out") this.logger.warn({ pluginId: this.pluginId }, "server plugin fact listeners did not settle before stop");
+      if (drained === "timed-out") {
+        this.logger.warn({ pluginId: this.pluginId }, "server plugin fact listeners did not settle before stop");
+        return drained;
+      }
+      return undefined;
     } finally {
       clearTimeout(timer);
     }

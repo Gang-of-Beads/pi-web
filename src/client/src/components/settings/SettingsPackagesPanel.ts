@@ -1,4 +1,5 @@
 import { css, html, LitElement, type TemplateResult } from "lit";
+import type { ResourceWorkspace } from "../../api/resourceSessions";
 import { settingsControlStyles } from "./settingsControlStyles.js";
 import { customElement, property, state } from "lit/decorators.js";
 import type { PiPackageInfo, PiPackageScope, PiPackagesResponse } from "../../api";
@@ -20,6 +21,9 @@ export class SettingsPackagesPanel extends LitElement {
   @property({ attribute: false }) onInstallPackage?: (source: string) => void | Promise<void>;
   @property({ attribute: false }) onRemovePackage?: (source: string, scope: PiPackageScope) => void | Promise<void>;
   @property({ attribute: false }) onUpdatePackage?: (source?: string) => void | Promise<void>;
+  @property({ attribute: false }) workspace?: ResourceWorkspace;
+  @property() currentSession = "";
+  @property({ attribute: false }) newSessionsOnly = new Set<string>();
   @state() private installSource = "";
   @state() private validationMessage = "";
 
@@ -62,7 +66,14 @@ export class SettingsPackagesPanel extends LitElement {
     if (this.packagesResponse === undefined) {
       return html`<div class="loading-card">${this.loading ? `Loading Pi packages from ${targetLabel}…` : `Pi package list not loaded yet for ${targetLabel} · trying again…`}</div>`;
     }
+    const scope = JSON.stringify([target.id, this.workspace?.projectId, this.workspace?.id, this.workspace?.path]);
+    const adopt = (key: string) => (value: boolean) => { if (value) this.newSessionsOnly.delete(key); else this.newSessionsOnly.add(key); };
     return html`
+      ${this.workspace === undefined ? null : html`<pi-session-resources manage .machineId=${target.id} .currentSession=${this.currentSession}
+        .workspace=${this.workspace} .onlyNew=${this.newSessionsOnly.has(scope)} .onAdopt=${adopt(scope)}></pi-session-resources>`}
+      <pi-session-resources .machineId=${target.id} .currentSession=${this.currentSession} .refreshKey=${this.packagesResponse}
+        .onlyNew=${this.newSessionsOnly.has(target.id)}
+        .onAdopt=${adopt(target.id)}></pi-session-resources>
       ${this.renderInstallForm(targetLabel)}
       ${this.renderPackageList(packages, target)}
     `;

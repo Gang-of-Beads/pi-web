@@ -6,7 +6,7 @@ import type { ExtensionLoadCheck } from "./extensionLoadProbe.js";
 /**
  * The background pi package (extension) update (owner, 2026-11-30): with its own switch on, newer
  * extensions are installed without asking, through pi's own package manager, and nothing restarts:
- * a new version reaches the next session, so the sessions running keep the modules they loaded.
+ * a verified version also reaches affected open sessions when they are idle.
  *
  * It is separate from PI WEB's own background update because an extension runs inside every session
  * of the account. What it updates is what it can put back exactly: npm packages of the user's scope,
@@ -91,7 +91,7 @@ export interface PackageCandidate {
   /** What is installed, exactly: an npm version, or a git checkout's full commit, which a failed try puts back. */
   readonly installed: string;
   readonly available: string;
-  /** The PI WEB processes that load a server plugin the package brings: they keep the old one until restarted. */
+  /** The processes that may need attention if a server plugin cannot be replaced live. */
   readonly restarts: readonly PiPackageServerProcess[];
 }
 
@@ -243,6 +243,7 @@ export interface PackagesUpdaterDeps {
   readonly installAt: (source: string, version: string) => Promise<void>;
   /** Whether an installed source's extensions load, as a new session would load them. */
   readonly loads?: (source: string) => Promise<ExtensionLoadCheck>;
+  readonly adopted?: (source: string) => Promise<void>;
   readonly file: string;
   /** Told after each record is written, so the status reads it at once. */
   readonly changed: () => void;
@@ -302,6 +303,7 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
     return entry !== undefined && entry.localChanges !== true && exactInstalled(entry) === candidate.installed;
   };
 
+  const verified = new Set<string>();
   const tryOne = async (candidate: PackageCandidate): Promise<TryOutcome> => {
     let reason: string | undefined;
     try {
@@ -314,7 +316,10 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
     if (reason === undefined && moved) {
       const check = await (deps.loads?.(candidate.source) ?? Promise.resolve<ExtensionLoadCheck>({ kind: "loads" }));
       if (check.kind === "unknown") deps.log.warn({ source: candidate.source, reason: check.reason }, "background pi package update could not check that the new version loads");
-      if (check.kind !== "fails") return { candidate, installed: true };
+      if (check.kind !== "fails") {
+        if (check.kind === "loads") verified.add(candidate.source);
+        return { candidate, installed: true };
+      }
       reason = check.reason;
     }
     const why = reason ?? (after === candidate.installed ? NOTHING_NEW[candidate.kind] : "the package is not installed after the update");
@@ -357,9 +362,15 @@ export function createPackagesUpdater(deps: PackagesUpdaterDeps): PackagesUpdate
     const counted = nextRecord(record, packages, due.map((candidate) => ({ candidate, installed: false, reason: "the run was cut off before it ended", left: candidate.installed })), at, new Date(at).toISOString());
     await writePackagesUpdate(deps.file, counted);
     const outcomes: TryOutcome[] = [];
+    verified.clear();
     for (const candidate of due) {
       if (candidate.kind === "git" && !(await stillAsListed(candidate))) continue;
       outcomes.push(await tryOneSafely(candidate));
+    }
+    for (const source of verified) {
+      await deps.adopted?.(source).catch((error: unknown) => {
+        deps.log.warn({ source, error }, "Installed package but could not schedule session reloads");
+      });
     }
     const next = nextRecord(record, packages, outcomes, at, new Date(now()).toISOString());
     await writePackagesUpdate(deps.file, next);
@@ -456,9 +467,9 @@ function installedNotice(outcomes: readonly TryOutcome[], at: string): PackagesI
   if (installed.length === 0) return undefined;
   const names = installed.map((outcome) => `${outcome.candidate.source} ${outcome.candidate.available}`).join(", ");
   const restarts = [...new Set(installed.flatMap((outcome) => outcome.candidate.restarts))].map((process) => RESTART_WORDS[process]);
-  const plugin = restarts.length === 0 ? "" : ` Its PI WEB plugin changes after a restart of the ${restarts.join(" and the ")}.`;
+  const plugin = restarts.length === 0 ? "" : ` Check PI WEB Plugins before restarting the ${restarts.join(" and the ")}.`;
   return {
-    words: `Updated ${names}. New sessions use the new version; a running one keeps its own until /reload.${plugin}`,
+    words: `Updated ${names}. Check loaded sessions for pending or failed reloads.${plugin}`,
     at,
     versions: Object.fromEntries(installed.map((outcome) => [outcome.candidate.source, outcome.candidate.available])),
   };

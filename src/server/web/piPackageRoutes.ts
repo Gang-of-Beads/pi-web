@@ -2,11 +2,12 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import type { PiPackageScope } from "../../shared/apiTypes.js";
 import { ActiveAgentProfileAccessError } from "./activeAgentProfileProvider.js";
 import type { PiPackageService } from "./piPackageService.js";
+import { piPackageSourceFacts } from "./piPackageUpdateCheck.js";
 import { errorMessage, isRecord } from "../../shared/unknownValues.js";
 
 class PiPackageRequestValidationError extends Error {}
 
-export function registerPiPackageRoutes(app: FastifyInstance, service: PiPackageService, prefix = "/api"): void {
+export function registerPiPackageRoutes(app: FastifyInstance, service: PiPackageService, prefix = "/api", changed?: (cwd: undefined, source: string | undefined, adopt: boolean) => Promise<void>): void {
   const routePrefix = normalizeRoutePrefix(prefix);
 
   app.get(`${routePrefix}/pi-packages`, async (_request, reply) => {
@@ -19,7 +20,10 @@ export function registerPiPackageRoutes(app: FastifyInstance, service: PiPackage
 
   app.post<{ Body: unknown }>(`${routePrefix}/pi-packages/install`, async (request, reply) => {
     try {
-      return await service.install(parseRequiredSourceRequest(request.body));
+      const source = parseRequiredSourceRequest(request.body);
+      const result = await service.install(source);
+      await changed?.(undefined, piPackageSourceFacts(source).kind === "local" ? undefined : source, adoptChange(request.body));
+      return result;
     } catch (error) {
       return sendPiPackageError(reply, error);
     }
@@ -28,7 +32,10 @@ export function registerPiPackageRoutes(app: FastifyInstance, service: PiPackage
   app.post<{ Body: unknown }>(`${routePrefix}/pi-packages/remove`, async (request, reply) => {
     try {
       const body = requireRequestObject(request.body);
-      return await service.remove(parseRequiredSource(body["source"]), parseOptionalScope(body["scope"]));
+      const source = parseRequiredSource(body["source"]);
+      const result = await service.remove(source, parseOptionalScope(body["scope"]));
+      if (result.removed === true) await changed?.(undefined, source, adoptChange(body));
+      return result;
     } catch (error) {
       return sendPiPackageError(reply, error);
     }
@@ -37,11 +44,17 @@ export function registerPiPackageRoutes(app: FastifyInstance, service: PiPackage
   app.post<{ Body: unknown }>(`${routePrefix}/pi-packages/update`, async (request, reply) => {
     try {
       const source = parseOptionalUpdateSource(request.body);
-      return source === undefined ? await service.update() : await service.update(source);
+      const result = source === undefined ? await service.update() : await service.update(source);
+      await changed?.(undefined, source, adoptChange(request.body));
+      return result;
     } catch (error) {
       return sendPiPackageError(reply, error);
     }
   });
+}
+
+function adoptChange(body: unknown): boolean {
+  return !isRecord(body) || body["adopt"] !== false;
 }
 
 function normalizeRoutePrefix(prefix: string): string {

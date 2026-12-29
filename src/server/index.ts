@@ -39,6 +39,11 @@ const credentials = tls === undefined ? undefined : readTlsCredentials(tls);
 const httpsServer = credentials === undefined ? undefined : createServer({ cert: credentials.cert, key: credentials.key });
 const access = accessTokenConfig();
 const port = config.port ?? 8504;
+/** Keep a listener through startup and shutdown. Plugin copies of signal-exit
+ * re-raise a signal when they see no other listener during dispatch. */
+const stopping = new AbortController();
+process.on("SIGTERM", () => { stopping.abort(); });
+process.on("SIGINT", () => { stopping.abort(); });
 const app = await buildApp({
   bodyLimit: maxUploadBytes(process.env, config),
   ...(httpsServer === undefined ? {} : { serverFactory: httpsServerFactory(httpsServer) }),
@@ -47,6 +52,14 @@ const app = await buildApp({
 });
 startProcessLogging(app, "web.log");
 await app.listen({ port, host: config.host ?? "127.0.0.1" });
+function shutdown(): void {
+  void app.close().catch((error: unknown) => {
+    app.log.error({ err: error }, "Web shutdown failed");
+    process.exitCode = 1;
+  });
+}
+if (stopping.signal.aborted) shutdown();
+else stopping.signal.addEventListener("abort", shutdown, { once: true });
 if (access !== undefined) app.log.info(`Access token required: ${String(access.tokens.length)} token(s) from ${describeAccessTokenSource(access.source)}`);
 if (httpsServer !== undefined && tls !== undefined && credentials !== undefined && served !== undefined) {
   app.log.info(`Serving HTTPS with ${tls.certFile} for ${credentials.names}, valid until ${credentials.validTo}`);

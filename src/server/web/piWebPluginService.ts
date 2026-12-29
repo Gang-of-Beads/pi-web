@@ -316,7 +316,7 @@ function dockerModeFromEnv(): "runtime" | "dev" | undefined {
   return undefined;
 }
 
-function contentTypeFor(path: string): string {
+export function contentTypeFor(path: string): string {
   const lowerPath = path.toLowerCase();
   if (lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs")) return "application/javascript; charset=utf-8";
   if (lowerPath.endsWith(".json")) return "application/json; charset=utf-8";

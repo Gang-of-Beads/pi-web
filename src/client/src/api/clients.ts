@@ -198,16 +198,16 @@ function piPackagePath(endpoint = "", machineId?: string): string {
 
 export const piPackagesApi = {
   packages: (machineId?: string) => request(piPackagePath("", machineId), parsePiPackagesResponse),
-  install: (source: string, machineId?: string) => {
-    const body: PiPackageInstallRequest = { source };
+  install: (source: string, machineId?: string, adopt = true) => {
+    const body: PiPackageInstallRequest & { adopt?: boolean } = { source, ...(!adopt ? { adopt } : {}) };
     return request(piPackagePath("install", machineId), parsePiPackageMutationResponse, { method: "POST", body: JSON.stringify(body) });
   },
-  remove: (source: string, scope?: PiPackageScope, machineId?: string, init?: Pick<RequestInit, "keepalive">) => {
+  remove: (source: string, scope?: PiPackageScope, machineId?: string, init?: Pick<RequestInit, "keepalive">, adopt = true) => {
     const body: PiPackageRemoveRequest = scope === undefined ? { source } : { source, scope };
-    return request(piPackagePath("remove", machineId), parsePiPackageMutationResponse, { ...init, method: "POST", body: JSON.stringify(body) });
+    return request(piPackagePath("remove", machineId), parsePiPackageMutationResponse, { ...init, method: "POST", body: JSON.stringify(adopt ? body : { ...body, adopt }) });
   },
-  update: (source?: string, machineId?: string) => {
-    const body: PiPackageUpdateRequest | undefined = source === undefined ? undefined : { source };
+  update: (source?: string, machineId?: string, adopt = true) => {
+    const body: (PiPackageUpdateRequest & { adopt?: boolean }) | undefined = source === undefined && adopt ? undefined : { ...(source === undefined ? {} : { source }), ...(!adopt ? { adopt } : {}) };
     return request(piPackagePath("update", machineId), parsePiPackageMutationResponse, { method: "POST", ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   },
 };

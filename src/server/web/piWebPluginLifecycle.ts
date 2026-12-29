@@ -92,7 +92,7 @@ export function reconcilePiWebPluginLifecycle(
           : runs === "both"
             ? mergeBothRoleInfo(webInfo(), daemonInfo())
             : webInfo();
-      const record = onWeb ? webRecord : daemonRecord;
+      const record = onWeb ? webRecord ?? daemonRecord : daemonRecord ?? webRecord;
       const restart = plugin === undefined ? "none" : pluginRestartVerdict({
         hasPage: plugin.enabled && plugin.browserModule !== undefined && plugin.serverModule !== undefined && !conflictIds.has(pluginId) && serverEnabledForSafeStart(plugin, effectiveDesiredSafeStart),
         runs,

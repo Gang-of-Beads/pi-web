@@ -8,6 +8,8 @@ import { runWithConcurrency } from "../../shared/concurrency.js";
 import { isRecord } from "../../shared/unknownValues.js";
 import type { PiWebPluginRuns } from "../shared/piWebPluginCatalog.js";
 import { isNewerPackageVersion, skipVersionCheck } from "../shared/piWebStatus.js";
+import { piPackageSourceFacts } from "../shared/piPackageSource.js";
+export { piPackageSourceFacts } from "../shared/piPackageSource.js";
 
 /**
  * Which of this machine's pi packages have a newer version, for the Updates page.
@@ -102,82 +104,6 @@ interface ProfileChecks {
   running: RunningCheck | undefined;
 }
 
-/** A source's kind, name and pin; an npm source also carries what `npm view` is asked: the spec with its range or tag, else the bare name. */
-type SourceFacts =
-  | { readonly kind: "npm"; readonly displayName: string; readonly pinned: boolean; readonly npmSpec: string }
-  | { readonly kind: Exclude<PiPackageSourceKind, "npm">; readonly displayName: string; readonly pinned: boolean };
-
-/**
- * The source's kind, name and pin, mirroring pi's private `parseSource`.
- * shortcut: this copies pi's source grammar; switch to pi's export if pi ever exports one.
- */
-export function piPackageSourceFacts(source: string): SourceFacts {
-  const trimmed = source.trim();
-  if (trimmed.startsWith("npm:")) return npmSourceFacts(trimmed.slice("npm:".length).trim());
-  if (isLocalPathSource(trimmed)) return { kind: "local", displayName: trimmed, pinned: false };
-  const hasGitPrefix = trimmed.startsWith("git:");
-  const spec = hasGitPrefix ? trimmed.slice("git:".length).trim() : trimmed;
-  if (!hasGitPrefix && !/^(https?|ssh|git):\/\//iu.test(spec)) return { kind: "local", displayName: trimmed, pinned: false };
-  const ref = gitRef(spec);
-  return { kind: "git", displayName: gitDisplayName(spec, ref), pinned: ref !== undefined };
-}
-
-function npmSourceFacts(spec: string): SourceFacts {
-  const match = /^(@?[^@]+(?:\/[^@]+)?)(?:@(.+))?$/u.exec(spec);
-  const name = match?.[1] ?? spec;
-  const version = match?.[2];
-  return {
-    kind: "npm",
-    displayName: name,
-    pinned: version !== undefined && EXACT_VERSION.test(version),
-    npmSpec: version === undefined ? name : spec,
-  };
-}
-
-const EXACT_VERSION = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
-
-function isLocalPathSource(source: string): boolean {
-  return !["npm:", "git:", "github:", "http:", "https:", "ssh:", "builtin:"].some((prefix) => source.startsWith(prefix));
-}
-
-function gitRepositoryPath(spec: string): string {
-  const scp = /^git@[^:]+:(.+)$/u.exec(spec);
-  if (scp?.[1] !== undefined) return scp[1];
-  if (spec.includes("://")) {
-    try {
-      return new URL(spec).pathname.replace(/^\/+/u, "");
-    } catch {
-      return "";
-    }
-  }
-  return spec.slice(spec.indexOf("/") + 1);
-}
-
-function gitRef(spec: string): string | undefined {
-  const hash = spec.indexOf("#");
-  if (hash >= 0) return nonEmpty(spec.slice(hash + 1));
-  const path = gitRepositoryPath(spec);
-  const at = path.indexOf("@");
-  return at > 0 ? nonEmpty(path.slice(at + 1)) : undefined;
-}
-
-/**
- * The repository as host and path, without the credentials a URL may carry, whatever characters
- * they hold: everything up to the last "@" before the path goes, and an scp-like `user@host:path`
- * keeps `host/path`. A ref was cut off before, so no "@" of the path is left to cut at.
- */
-function gitDisplayName(spec: string, ref: string | undefined): string {
-  const withoutRef = ref === undefined ? spec : spec.slice(0, spec.length - ref.length - 1);
-  const scheme = /^[a-z][a-z0-9+.-]*:\/\//iu.exec(withoutRef)?.[0];
-  const rest = withoutRef.slice(scheme?.length ?? 0);
-  const hostAndPath = rest.slice(rest.lastIndexOf("@") + 1);
-  return (scheme === undefined ? hostAndPath.replace(/^([^/:]+):/u, "$1/") : hostAndPath).replace(/\.git$/u, "");
-}
-
-function nonEmpty(value: string): string | undefined {
-  return value === "" ? undefined : value;
-}
-
 interface RowFacts {
   readonly kind: PiPackageSourceKind;
   readonly pinned: boolean;
@@ -210,7 +136,7 @@ function newestVersionTarget(entry: ConfiguredPiPackage): NewestVersionTarget | 
 }
 
 export function createPiPackageUpdateCheck(options: PiPackageUpdateCheckOptions = {}): PiPackageUpdateCheck {
-  const readers = options.readers ?? defaultPiPackageVersionReaders;
+  const readers = options.readers ?? packageVersionReaders();
   const now = options.now ?? Date.now;
   const skipped = options.skipped ?? skipVersionCheck;
   const deadlineMs = options.forcedDeadlineMs ?? FORCED_CHECK_DEADLINE_MS;
@@ -370,7 +296,7 @@ async function readPackageJson(installedPath: string): Promise<Record<string, un
   }
 }
 
-async function gitOutput(installedPath: string, args: readonly string[], remote: boolean): Promise<string> {
+async function runGit(installedPath: string, args: readonly string[], remote: boolean): Promise<string> {
   const { stdout } = await execFileAsync("git", [...args], {
     cwd: installedPath,
     encoding: "utf8",
@@ -380,7 +306,7 @@ async function gitOutput(installedPath: string, args: readonly string[], remote:
   return stdout.trim();
 }
 
-async function remoteGitHead(installedPath: string): Promise<string> {
+async function remoteGitHead(installedPath: string, gitOutput: typeof runGit): Promise<string> {
   const upstream = await gitOutput(installedPath, ["rev-parse", "--abbrev-ref", "@{upstream}"], false).catch(() => "");
   const branch = upstream.startsWith("origin/") ? upstream.slice("origin/".length) : "";
   if (branch !== "") {
@@ -394,10 +320,10 @@ async function remoteGitHead(installedPath: string): Promise<string> {
   return head;
 }
 
-async function newestNpmVersion(spec: string, agentDir: string): Promise<string> {
-  const [command = "npm", ...args] = SettingsManager.create(process.cwd(), agentDir).getNpmCommand() ?? [];
+async function newestNpmVersion(spec: string, agentDir: string, project?: string): Promise<string> {
+  const [command = "npm", ...args] = SettingsManager.create(project ?? agentDir, agentDir, { projectTrusted: project !== undefined }).getNpmCommand() ?? [];
   const { stdout } = await execFileAsync(command, [...args, "view", spec, "version", "--json"], {
-    cwd: process.cwd(),
+    cwd: project ?? agentDir,
     encoding: "utf8",
     timeout: NETWORK_TIMEOUT_MS,
     shell: process.platform === "win32",
@@ -441,62 +367,73 @@ export function ownChanges(porcelain: string): boolean {
   });
 }
 
-export const defaultPiPackageVersionReaders: PiPackageVersionReaders = {
-  settingsStamp: async (agentDir) => {
-    try {
-      const settings = await stat(join(agentDir, "settings.json"));
-      return `${String(settings.mtimeMs)}:${String(settings.size)}`;
-    } catch {
-      return "absent";
-    }
-  },
-  configuredUserPackages: (agentDir) => {
-    const settingsManager = SettingsManager.create(process.cwd(), agentDir);
-    return new DefaultPackageManager({ cwd: process.cwd(), agentDir, settingsManager })
-      .listConfiguredPackages()
-      .filter((entry) => entry.scope === "user")
-      .map((entry) => ({ source: entry.source, ...(entry.installedPath === undefined ? {} : { installedPath: entry.installedPath }) }));
-  },
-  installedVersion: async (kind, installedPath) => {
-    if (kind === "git") return await gitOutput(installedPath, ["rev-parse", "HEAD"], false).catch(() => undefined);
-    const version = (await readPackageJson(installedPath))?.["version"];
-    return typeof version === "string" && version !== "" ? version : undefined;
-  },
-  serverPluginProcesses: async (installedPath) => {
-    const piWeb = (await readPackageJson(installedPath))?.["piWeb"];
-    const plugins: unknown[] = isRecord(piWeb) && Array.isArray(piWeb["plugins"]) ? piWeb["plugins"] : [];
-    const processes = new Set(plugins.flatMap((plugin) => {
-      if (!isRecord(plugin) || typeof plugin["serverModule"] !== "string" || plugin["serverModule"] === "") return [];
-      const runs = pluginRuns(plugin["runs"]);
-      return runs === undefined ? [] : SERVER_PLUGIN_PROCESSES[runs];
-    }));
-    return PROCESS_ORDER.filter((name) => processes.has(name));
-  },
-  newestVersion: async (target, agentDir) => (target.kind === "npm" ? await newestNpmVersion(target.spec, agentDir) : await remoteGitHead(target.installedPath)),
-  gitLocalChanges: async (installedPath) => {
-    try {
-      const changed = ownChanges(await gitOutput(installedPath, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignored=matching"], false));
-      return changed || await notOnOrigin(installedPath);
-    } catch {
-      return true;
-    }
-  },
-  gitHasCommit: async (installedPath, commit) => {
-    try {
-      await gitOutput(installedPath, ["merge-base", "--is-ancestor", commit, "HEAD"], false);
-      return true;
-    } catch {
-      return false;
-    }
-  },
-};
+export function packageVersionReaders(project?: { root: string; check: () => void }): PiPackageVersionReaders {
+  const git: typeof runGit = (path, args, remote) => {
+    project?.check();
+    return runGit(path, args, remote);
+  };
+  return {
+    settingsStamp: async (agentDir) => {
+      try {
+        const settings = await stat(join(agentDir, "settings.json"));
+        return `${String(settings.mtimeMs)}:${String(settings.size)}`;
+      } catch {
+        return "absent";
+      }
+    },
+    configuredUserPackages: (agentDir) => {
+      const settingsManager = SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false });
+      return new DefaultPackageManager({ cwd: process.cwd(), agentDir, settingsManager })
+        .listConfiguredPackages()
+        .filter((entry) => entry.scope === "user")
+        .map((entry) => ({ source: entry.source, ...(entry.installedPath === undefined ? {} : { installedPath: entry.installedPath }) }));
+    },
+    installedVersion: async (kind, installedPath) => {
+      if (kind === "git") return await git(installedPath, ["rev-parse", "HEAD"], false).catch(() => undefined);
+      project?.check();
+      const version = (await readPackageJson(installedPath))?.["version"];
+      return typeof version === "string" && version !== "" ? version : undefined;
+    },
+    serverPluginProcesses: async (installedPath) => {
+      project?.check();
+      const piWeb = (await readPackageJson(installedPath))?.["piWeb"];
+      const plugins: unknown[] = isRecord(piWeb) && Array.isArray(piWeb["plugins"]) ? piWeb["plugins"] : [];
+      const processes = new Set(plugins.flatMap((plugin) => {
+        if (!isRecord(plugin) || typeof plugin["serverModule"] !== "string" || plugin["serverModule"] === "") return [];
+        const runs = pluginRuns(plugin["runs"]);
+        return runs === undefined ? [] : SERVER_PLUGIN_PROCESSES[runs];
+      }));
+      return PROCESS_ORDER.filter((name) => processes.has(name));
+    },
+    newestVersion: async (target, agentDir) => {
+      project?.check();
+      return target.kind === "npm" ? await newestNpmVersion(target.spec, agentDir, project?.root) : await remoteGitHead(target.installedPath, git);
+    },
+    gitLocalChanges: async (installedPath) => {
+      try {
+        const changed = ownChanges(await git(installedPath, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignored=matching"], false));
+        return changed || await notOnOrigin(installedPath, git);
+      } catch {
+        return true;
+      }
+    },
+    gitHasCommit: async (installedPath, commit) => {
+      try {
+        await git(installedPath, ["merge-base", "--is-ancestor", commit, "HEAD"], false);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
 
 /**
  * Whether the checkout's commit is somewhere pi's update would not keep: commits ahead of an
  * `origin/` upstream, an upstream on another remote (pi's update moves it onto origin's), or a
  * detached HEAD no origin branch contains. A detached HEAD an origin branch contains is clean.
  */
-async function notOnOrigin(installedPath: string): Promise<boolean> {
+async function notOnOrigin(installedPath: string, gitOutput: typeof runGit): Promise<boolean> {
   const branch = await gitOutput(installedPath, ["rev-parse", "--abbrev-ref", "HEAD"], false);
   if (branch === "HEAD") return (await gitOutput(installedPath, ["branch", "-r", "--contains", "HEAD"], false)).split("\n").every((line) => !line.trim().startsWith("origin/"));
   const upstream = await gitOutput(installedPath, ["rev-parse", "--abbrev-ref", "@{upstream}"], false);

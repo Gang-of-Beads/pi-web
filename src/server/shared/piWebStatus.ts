@@ -394,7 +394,7 @@ async function detectPiPackageInstallation(realRoot: string, displayPath: string
     const packageManager = new DefaultPackageManager({
       cwd: process.cwd(),
       agentDir,
-      settingsManager: SettingsManager.create(process.cwd(), agentDir),
+      settingsManager: SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false }),
     });
     for (const configuredPackage of packageManager.listConfiguredPackages()) {
       const installedPath = configuredPackage.installedPath ?? packageManager.getInstalledPath(configuredPackage.source, configuredPackage.scope);

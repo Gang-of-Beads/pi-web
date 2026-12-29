@@ -164,17 +164,17 @@ type ServerProcess = PiPackageUpdateFact["serverPluginProcesses"][number];
 
 const PROCESS_WORDS: Readonly<Record<ServerProcess, string>> = { web: "the web server", sessiond: "the session daemon" };
 
-const RELOAD_NOTE = "Running sessions keep the old version until you type /reload in them; new sessions use the new one.";
-const PROVIDER_NOTE = "If an updated package adds a model provider, restart the session daemon.";
-const USER_SCOPE_NOTE = "Packages a project declares in .pi/settings.json are not checked here.";
+const RELOAD_NOTE = "Check loaded sessions for pending or failed reloads. Use /reload to refresh the current session.";
+const PROVIDER_NOTE = "Check PI WEB Plugins for restart requirements. Machine providers and startup routes can require a restart.";
+const USER_SCOPE_NOTE = "The Extensions group checks user packages. A trusted workspace has its own package list and update check.";
 
-/** What an update leaves to do: always a /reload in running sessions; a restart of each process that loads a server plugin it brings; a provider cannot be detected, so it is said. */
+/** A package declaration alone cannot tell whether a running plugin needs a restart. */
 export function packageRestartNotes(packages: readonly PiPackageUpdateFact[], updater: PiPackageUpdater | undefined): string[] {
   const updated = packages.filter((update) => updater?.outcome(update)?.kind === "updated");
   if (updated.length === 0) return [];
   const serverPlugins = updated
     .filter((update) => update.serverPluginProcesses.length > 0)
-    .map((update) => `${packageNaming(update).name} brings a PI WEB server plugin: restart ${update.serverPluginProcesses.map((name) => PROCESS_WORDS[name]).join(" and ")}, then reload the tab.`);
+    .map((update) => `${packageNaming(update).name} has a plugin for ${update.serverPluginProcesses.map((name) => PROCESS_WORDS[name]).join(" and ")}.`);
   return [RELOAD_NOTE, ...serverPlugins, PROVIDER_NOTE];
 }
 

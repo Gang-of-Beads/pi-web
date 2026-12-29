@@ -1,3 +1,4 @@
+import type { PiWebPluginRegistration } from "./types";
 import { deepFrozen } from "../runtime/deepFrozen";
 import type { MachineAddedFact, MachineReachabilityChangedFact, MachineRemovedFact, PluginMachineFacts, PluginSessionFacts, SessionCreatedFact, SessionRenamedFact, SessionReplacedFact, SessionRunEndedFact, SessionRunStartedFact } from "../../../shared/pluginApiTypes";
 
@@ -86,13 +87,19 @@ export class PluginFactBus {
   }
 
   /** The `sessions` namespace one plugin is handed. */
-  sessionFacts(pluginId: string): PluginSessionFacts {
+  sessionFacts(pluginId: string, binding?: PiWebPluginRegistration["workspaceBinding"]): PluginSessionFacts {
+    const matches = ({ machineId, sessionId, workspaceId, projectId }: SessionCreatedFact["session"]) => binding === undefined
+      || machineId === binding.machineId && sessionId === binding.sessionId
+        && (workspaceId === undefined || workspaceId === binding.workspaceId) && (projectId === undefined || projectId === binding.projectId);
+    const scoped = <T extends SessionCreatedFact>(listener: (event: T) => void) => (event: T) => {
+      if (matches(event.session)) listener(event);
+    };
     const facts: PluginSessionFacts = {
-      onDidCreate: (listener) => this.subscribe(pluginId, "session.created", listener),
-      onDidRename: (listener) => this.subscribe(pluginId, "session.renamed", listener),
-      onDidReplace: (listener) => this.subscribe(pluginId, "session.replaced", listener),
-      onDidStartRun: (listener) => this.subscribe(pluginId, "session.run-started", listener),
-      onDidEndRun: (listener) => this.subscribe(pluginId, "session.run-ended", listener),
+      onDidCreate: (listener) => this.subscribe(pluginId, "session.created", scoped(listener)),
+      onDidRename: (listener) => this.subscribe(pluginId, "session.renamed", scoped(listener)),
+      onDidReplace: (listener) => this.subscribe(pluginId, "session.replaced", (event) => { if (matches(event.from)) listener(event); }),
+      onDidStartRun: (listener) => this.subscribe(pluginId, "session.run-started", scoped(listener)),
+      onDidEndRun: (listener) => this.subscribe(pluginId, "session.run-ended", scoped(listener)),
     };
     return Object.freeze(facts);
   }

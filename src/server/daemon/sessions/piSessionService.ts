@@ -127,6 +127,9 @@ import { messageSentAt } from "./messageSentAt.js";
 import { lastSessionActivityAt, sessionTreeLeafMatches } from "./sessionEntryActivity.js";
 import { LOCAL_HOLD_ID_PREFIX, OwnedPromptQueue, dataDirInboxLocation, entryKey, listWaitingInboxes, memoryInboxLocation, type OwnedQueueEntry, type QueuedCommand } from "./ownedPromptQueue.js";
 import { SessionFileReads } from "./sessionFileReads.js";
+import { RevisionDirectories } from "../../shared/plugins/revisionDirectories.js";
+import { ResourceVersions } from "./resourceVersions.js";
+import { LiveResources } from "./liveResources.js";
 import { applyProviderSafeToolSchemas } from "./providerSafeToolSchema.js";
 import { buildTranscriptView } from "./subsessionTranscript.js";
 import { archiveInputFromListEntry, planSessionCleanup, summarizeSessionCleanupExecution, type NormalizedSessionCleanupRequest, type SessionCleanupPlan } from "./sessionCleanup.js";
@@ -739,6 +742,7 @@ interface PiExtensionBindings {
 }
 
 export interface PiAgentSession {
+  readonly resourceVersions?: ResourceVersions;
   modelRuntime: ModelRuntime;
   /**
    * Narrow read/write of the SDK `SettingsManager`, exposing the warning
@@ -1338,6 +1342,7 @@ export function piWebResourceLoaderOptions(
 
 function createDefaultRuntimeFactory(
   modelRuntime: ModelRuntime,
+  revisions: RevisionDirectories,
   appendSystemPromptSections: readonly string[] = [],
   extensionPaths: readonly string[] = [],
   extensionFactories: readonly InlineExtension[] = [],
@@ -1366,60 +1371,69 @@ function createDefaultRuntimeFactory(
     const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
     const extensionBus = new SessionExtensionBus();
     const launch = launches.launchFor(sessionManager, sessionStartEvent);
-    const services: AgentSessionServices = await createAgentSessionServices({
-      cwd,
-      agentDir,
-      modelRuntime,
-      settingsManager,
-      resourceLoaderOptions: { ...launchResourceLoaderOptions(resourceLoaderOptions, launch), eventBus: extensionBus.bus },
-      ...(projectTrustRequiring
-        ? {
-            resourceLoaderReloadOptions: {
-              resolveProjectTrust: async ({ extensionsResult }) =>
-                resolveWebProjectTrusted({
-                  cwd,
-                  trustStore: new ProjectTrustStore(agentDir),
-                  settingsManager,
-                  extensionsResult,
-                  onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message }),
-                }),
-            },
-          }
-        : {}),
-    });
-    const modelOptions = await resolveSessionModelOptions({
-      services,
-      hasExistingSession: sessionManager.buildSessionContext().messages.length > 0,
-      ...(initialModel === undefined ? {} : { initialModel }),
-      ...(initialThinkingLevel === undefined ? {} : { initialThinkingLevel }),
-    });
-    services.diagnostics.push(...modelOptions.diagnostics);
-    const customTools = createPiWebCustomToolDefinitions(cwd);
-    // Before any extension handler runs: a state published at session start is kept only if its channel is declared by then.
-    extensionBus.declare(busDeclarationsOf(services.resourceLoader.getExtensions().extensions.map((extension) => extension.path)).channels);
-    const result = await createAgentSessionFromServices({
-      services,
-      sessionManager,
-      customTools,
-      ...launchToolOptions(launch),
-      ...(sessionStartEvent === undefined ? {} : { sessionStartEvent }),
-      ...(modelOptions.model === undefined ? {} : { model: modelOptions.model }),
-      ...(modelOptions.thinkingLevel === undefined ? {} : { thinkingLevel: modelOptions.thinkingLevel }),
-      ...(modelOptions.scopedModels.length === 0 ? {} : { scopedModels: modelOptions.scopedModels }),
-    });
-    // Attach the debug-only model-surface capture to the SDK session itself:
-    // the narrow PiAgentSession interface declares it optional, real sessions
-    // carry it, test fakes legitimately do not.
-    const sdkSession = result.session;
-    if (process.env["PI_WEB_RAW_TOOL_SCHEMAS"] !== "1") applyProviderSafeToolSchemas(sdkSession);
-    const sessionWithCapture: typeof sdkSession & Pick<PiAgentSession, "captureModelSurface" | "extensionBus"> = Object.assign(sdkSession, {
-      extensionBus,
-      captureModelSurface: (): { systemPrompt: string; tools: readonly { name: string; description: string }[] } => ({
-        systemPrompt: sdkSession.systemPrompt,
-        tools: sdkSession.getAllTools().map((tool) => ({ name: tool.name, description: tool.description })),
-      }),
-    });
-    return { ...result, session: sessionWithCapture, services, diagnostics: [...projectTrustDiagnostics, ...services.diagnostics] };
+    const resourceVersions = new ResourceVersions(cwd, agentDir, settingsManager, revisions);
+    const trustOptions: NonNullable<CreateAgentSessionServicesOptions["resourceLoaderReloadOptions"]> = {
+      resolveProjectTrust: async ({ extensionsResult }) => {
+        const trusted = await resolveWebProjectTrusted({
+          cwd,
+          trustStore: new ProjectTrustStore(agentDir),
+          settingsManager,
+          extensionsResult,
+          onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message: resourceVersions.diagnostic(message) }),
+        });
+        if (trusted) await resourceVersions.includeProject();
+        return trusted;
+      },
+    };
+    try {
+      const services: AgentSessionServices = await resourceVersions.load(() => createAgentSessionServices({
+        cwd,
+        agentDir,
+        modelRuntime,
+        settingsManager,
+        resourceLoaderOptions: { ...launchResourceLoaderOptions(resourceLoaderOptions, launch), eventBus: extensionBus.bus },
+        ...(projectTrustRequiring ? { resourceLoaderReloadOptions: trustOptions } : {}),
+      }));
+      const reloadResources = services.resourceLoader.reload.bind(services.resourceLoader);
+      services.resourceLoader.reload = () => resourceVersions.load(() => reloadResources(trustOptions));
+      const modelOptions = await resolveSessionModelOptions({
+        services,
+        hasExistingSession: sessionManager.buildSessionContext().messages.length > 0,
+        ...(initialModel === undefined ? {} : { initialModel }),
+        ...(initialThinkingLevel === undefined ? {} : { initialThinkingLevel }),
+      });
+      services.diagnostics.push(...modelOptions.diagnostics);
+      const customTools = createPiWebCustomToolDefinitions(cwd);
+      // Before any extension handler runs: a state published at session start is kept only if its channel is declared by then.
+      extensionBus.declare(busDeclarationsOf(services.resourceLoader.getExtensions().extensions.map((extension) => extension.path)).channels);
+      const result = await createAgentSessionFromServices({
+        services,
+        sessionManager,
+        customTools,
+        ...launchToolOptions(launch),
+        ...(sessionStartEvent === undefined ? {} : { sessionStartEvent }),
+        ...(modelOptions.model === undefined ? {} : { model: modelOptions.model }),
+        ...(modelOptions.thinkingLevel === undefined ? {} : { thinkingLevel: modelOptions.thinkingLevel }),
+        ...(modelOptions.scopedModels.length === 0 ? {} : { scopedModels: modelOptions.scopedModels }),
+      });
+      // Attach the debug-only model-surface capture to the SDK session itself:
+      // the narrow PiAgentSession interface declares it optional, real sessions
+      // carry it, test fakes legitimately do not.
+      const sdkSession = result.session;
+      if (process.env["PI_WEB_RAW_TOOL_SCHEMAS"] !== "1") applyProviderSafeToolSchemas(sdkSession);
+      const sessionWithCapture: typeof sdkSession & Pick<PiAgentSession, "captureModelSurface" | "extensionBus"> = Object.assign(sdkSession, {
+        resourceVersions,
+        extensionBus,
+        captureModelSurface: (): { systemPrompt: string; tools: readonly { name: string; description: string }[] } => ({
+          systemPrompt: sdkSession.systemPrompt,
+          tools: sdkSession.getAllTools().map((tool) => ({ name: tool.name, description: tool.description })),
+        }),
+      });
+      return { ...result, session: sessionWithCapture, services, diagnostics: [...projectTrustDiagnostics, ...services.diagnostics] };
+    } catch (error) {
+      resourceVersions.release();
+      throw error;
+    }
   };
 }
 
@@ -1546,6 +1560,7 @@ export class PiSessionService implements SessionRouteService {
   /** Transcript heads by session manager, valid while its leaf is the one they were computed at. */
   private readonly transcriptHeads = new WeakMap<object, { leafId: string | null; head: TranscriptHead }>();
   private readonly sessionFiles = new SessionFileReads();
+  private readonly revisions = new RevisionDirectories();
   private readonly pendingSessionOpens = new Map<string, PendingSessionOpen>();
   private readonly creations = new SessionCreations();
   /** The phase a running startup last reported, so a joining repeat re-states it rather than a generic label. */
@@ -1576,6 +1591,7 @@ export class PiSessionService implements SessionRouteService {
   private readonly workspaceWatcher: WorkspaceWatcher;
   private readonly heartbeat: NodeJS.Timeout;
   private readonly commandService: SessionCommandService<PiAgentSession>;
+  readonly resources: LiveResources;
   /** Runtime-identity gate held while Pi may await abandoned-branch summarization. */
   private readonly treeNavigations = new WeakSet<PiAgentSession>();
   /** Counts async operations that may append an entry before they settle. */
@@ -1750,6 +1766,7 @@ export class PiSessionService implements SessionRouteService {
     this.unreadPublicationRetryDelayMs = this.unreadPublicationRetryInitialMs;
     this.createRuntime = deps.createRuntime ?? createDefaultRuntimeFactory(
       this.modelRuntime,
+      this.revisions,
       deps.hostContributions?.systemPromptSections ?? [],
       deps.hostContributions?.extensionPaths ?? [],
       [...(deps.hostContributions?.extensionFactories ?? []), newSessionSeamExtension((sessionId) => this.stopForNewSession(sessionId))],
@@ -1775,6 +1792,10 @@ export class PiSessionService implements SessionRouteService {
           this.publishStatus(session);
         },
         reloadSession: (session) => this.reloadSessionRuntime(session),
+        reloadBlocked: (session) => this.reloadBlocked(session),
+        onReload: (session, phase, detail) => {
+          if (this.resources.mark(session, phase, detail)) this.events.publishRealtime({ type: "plugins.changed" });
+        },
         getSessionTree: (session) => {
           if (typeof session.sessionManager.getTree !== "function" || typeof session.navigateTree !== "function") return undefined;
           return projectSessionTree(session.sessionManager.getTree(), session.sessionManager.getLeafId());
@@ -1808,6 +1829,12 @@ export class PiSessionService implements SessionRouteService {
         readPiChangelog: () => readFile(join(getPackageDir(), "CHANGELOG.md"), "utf8"),
       },
       { listSessionNames: (cwd) => this.listSessionNames(cwd) },
+    );
+    this.resources = new LiveResources(
+      () => [...this.active.values()].map((entry) => entry.runtime.session).filter((s) => !this.archivedRuntimes.has(s)),
+      this.commandService,
+      (session) => this.hasActiveWork(session) || this.reloadBlocked(session),
+      folderSessionLabel,
     );
   }
 
@@ -2011,6 +2038,7 @@ export class PiSessionService implements SessionRouteService {
         await active.runtime.dispose();
       }
     }));
+    await this.revisions.dispose();
     await this.publishUnreadMutations([]);
   }
 
@@ -5172,17 +5200,19 @@ export class PiSessionService implements SessionRouteService {
    * drops whatever the old extensions' shutdown handlers wrote.
    */
   private async reloadSessionRuntime(session: PiAgentSession): Promise<void> {
-    if (this.hasActiveWork(session)) throw new Error("Stop current session activity before reloading");
+    if (!this.isCurrentActiveSession(session) || this.hasActiveWork(session) || this.reloadBlocked(session)) throw new Error("Stop current session activity before reloading");
     await this.runTreeExclusiveOperation(
       [{ sessionId: session.sessionId, session }],
       "Stop current session activity before reloading",
       async () => {
+        const verify = await this.resources.check(session);
         this.publishActivity(session, "reloading resources", "opening");
         this.extensionStanding.get(session)?.clear();
         this.extensionOrigins.forget();
         const priorGeneration = this.notificationGenerationBySession.get(session);
         let candidateGeneration: SessionNotificationGeneration | undefined;
         try {
+          session.resourceVersions?.guardReload(verify);
           await session.reload({
             beforeSessionStart: () => {
               session.extensionBus?.forget();
@@ -5198,6 +5228,9 @@ export class PiSessionService implements SessionRouteService {
           if (candidateGeneration !== undefined) {
             this.publishNotificationMutations(this.notificationStore.commitReplacement(candidateGeneration));
           }
+          candidateGeneration = undefined;
+          const errors = session.resourceLoader.getExtensions?.().errors ?? [];
+          if (errors.length > 0) throw new Error(`Some extensions did not load: ${errors.map((item) => `${session.resourceVersions?.diagnostic(item.path) ?? item.path}: ${item.error}`).join("; ")}`);
           this.publishActivity(session, "resources reloaded", "idle");
           this.publishStatus(session);
         } catch (error: unknown) {
@@ -5210,6 +5243,8 @@ export class PiSessionService implements SessionRouteService {
           this.events.publish(session.sessionId, { type: "session.error", message });
           this.publishStatus(session);
           throw error;
+        } finally {
+          session.resourceVersions?.guardReload(undefined);
         }
       },
     );
@@ -6210,7 +6245,15 @@ export class PiSessionService implements SessionRouteService {
       await this.abortStampingCommits(active.runtime.session);
       await this.notices.commit(active.runtime.session);
     } finally {
-      if (!this.tornDownSessions.has(active.runtime.session)) await active.runtime.dispose();
+      const session = active.runtime.session;
+      if (!this.tornDownSessions.has(session)) {
+        try {
+          await active.runtime.dispose();
+        } finally {
+          this.resources.retire(session);
+          session.resourceVersions?.release();
+        }
+      }
     }
   }
 
@@ -6547,7 +6590,12 @@ export class PiSessionService implements SessionRouteService {
       startup.report(STARTUP_PHASE_EXTENSIONS);
       await this.bindSessionExtensions(runtime.session, notificationGeneration);
       await this.bindRuntime(active);
-      runtime.setBeforeSessionInvalidate(() => { this.tornDownSessions.add(runtime.session); });
+      runtime.setBeforeSessionInvalidate(() => {
+        this.commandService.cancelQueuedReload(runtime.session.sessionId);
+        this.resources.retire(runtime.session);
+        runtime.session.resourceVersions?.release();
+        this.tornDownSessions.add(runtime.session);
+      });
       runtime.setRebindSession(async (session) => {
         const priorGeneration = notificationGeneration;
         let candidateGeneration: SessionNotificationGeneration | undefined;
@@ -6625,6 +6673,7 @@ export class PiSessionService implements SessionRouteService {
         await runtime.session.abort();
       } finally {
         await runtime.dispose();
+        runtime.session.resourceVersions?.release();
       }
       throw error;
     }
@@ -7210,6 +7259,7 @@ export class PiSessionService implements SessionRouteService {
       // latch may not fire. The heartbeat re-checks once the session settles.
       this.updateSubsessionTracking(session);
       this.pumpInbox(session);
+      this.commandService.runQueuedReload(session);
       const activity = this.activities.get(session.sessionId);
       if (!this.hasActiveWork(session)) {
         if (activity?.phase === "active") this.publishStatus(session, "if-changed");
@@ -7230,6 +7280,12 @@ export class PiSessionService implements SessionRouteService {
       isStreaming: session.isStreaming,
       pendingMessageCount: this.pendingMessageCount(session),
     });
+  }
+
+  private reloadBlocked(session: PiAgentSession): boolean {
+    return this.pendingExtensionDialogStore.pendingDialogs(session.sessionId).length > 0
+      || (this.backgroundRunCounts.get(session.sessionId) ?? 0) > 0
+      || this.workingSubsessionIds(session.sessionId).length > 0;
   }
 
   private hasActiveWork(session: PiAgentSession): boolean {
@@ -7509,10 +7565,6 @@ export class PiSessionService implements SessionRouteService {
     const step = this.steps.get(session.sessionId)?.step;
     const stale = this.activities.get(session.sessionId)?.phase === "active" || (step !== undefined && step.kind !== "idle");
     if (!stale || this.hasActiveWork(session)) return;
-    // Same edge, second path: this runs off the heartbeat, so it also covers a
-    // session that fell idle without emitting a terminal event (an aborted run,
-    // a bash command that ended between beats).
-    this.commandService.runQueuedReload(session);
     this.steps.set(session.sessionId, { step: IDLE_STEP, since: new Date().toISOString() });
     this.publishActivity(session, "idle", "idle");
   }

@@ -70,6 +70,7 @@ export class SettingsPluginsPanel extends LitElement {
         .notices=${this.panelNotices(plugins.length > 0)}
         .onAction=${this.onReload}
       >
+        <slot></slot>
         ${this.renderProviders()}
         ${this.renderPanelContent(plugins, hasPluginResponse)}
       </settings-panel-frame>

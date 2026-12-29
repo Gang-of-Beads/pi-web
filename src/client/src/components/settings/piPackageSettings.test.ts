@@ -48,9 +48,9 @@ describe("Pi package settings helpers", () => {
   it("describes the browser and session reload follow-up without requiring sessiond restarts", () => {
     const message = piPackageMutationFollowUpMessage("install");
 
-    expect(message).toContain("Type /reload in each idle PI WEB session");
+    expect(message).toContain("Use /reload to refresh");
     expect(message).toContain("extensions, skills, prompt templates, themes, and context/system prompt files");
-    expect(message).toContain("Reload the browser page separately for PI WEB browser plugin changes");
+    expect(message).toContain("Check PI WEB Plugins for changes that require a restart");
     expect(message).not.toContain("session daemon");
     expect(message).not.toContain("sessiond");
   });
@@ -59,8 +59,8 @@ describe("Pi package settings helpers", () => {
     const message = piPackageMutationFollowUpMessage("update", remoteTarget);
 
     expect(message).toContain("Pi package updated on Lab Mac");
-    expect(message).toContain("each idle PI WEB session on Lab Mac");
-    expect(message).toContain("PI WEB browser plugin changes served by Lab Mac");
+    expect(message).toContain("Check loaded sessions on Lab Mac");
+    expect(message).toContain("Check PI WEB Plugins for changes that require a restart");
   });
 
   it("turns remote transport failures into package-management guidance", () => {

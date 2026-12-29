@@ -54,7 +54,7 @@ The Subagents and Background runs plugins that first used these seams moved out 
 - `ServerPluginRuntime.reconcile(snapshot)`, serialised through one tail, compares each server entry's desired state (`disabledReason`) with the active list:
   - active and no longer wanted, no face: **disable**.
   - wanted and not active, no face: **enable**, the same `activateEntry` a process start runs.
-  - a face either way, or a new revision of an active plugin: left as it is; the reconciliation (`piWebPluginLifecycle`) keeps reporting "Restart required" for it.
+  - a machine provider, registry or boot-bound route cannot be replaced in place. An ordinary external server operation can: import and validate a staged copy, close and drain the old gate, stop it, then activate the replacement. A failed activation attempts to restore the previous entry. The manifest is checked against the active process, not just the files on disk.
   - what a restart would bring back is one verdict per plugin (`pluginRestartVerdict`, owner 2026-12-01): `daemon` when the session daemon runs an older copy of an enabled plugin's server half or none, `web` or `both` when the web process does, `fault` for a current copy that failed, `unknown` for a process that does not answer, `none` otherwise and for a plugin without a page or whose id two packages claim. The plugins whose verdict is `daemon` are the status's `waitingForDaemonRestart`, which the strip names and asks the daemon's restart for. A browser half without a server half is published whatever an older process still runs of the one it used to ship.
 - **Disable**, in this order:
   1. the plugin leaves the callable set: a new operation call or route request is refused with 409 `{ code: "plugin-not-active", state }`;
@@ -69,6 +69,12 @@ The Subagents and Background runs plugins that first used these seams moved out 
 **Slice C (built): the page follows `plugins.changed`**, disposing and loading browser halves against the manifest, instead of reloading when Settings closes.
 
 **Slice D (built 2026-10-10): the lifecycle section of the plugin docs**, with the browser half (what each page does on a toggle, and the guarantees a browser entry can rely on) and the conformance checks as a hand checklist (owner question 23).
+
+## Session-owned workspace versions
+
+Pi resource loading and PI WEB plugin activation use different clocks. A session captures trusted workspace sources when it loads resources, even if no tab has visited it yet. Its browser and daemon halves bind on demand, after the service resolves the registered project and workspace. The workspace, installed graph and public configuration identify a shared generation. Each session has a separate, revocable operation and asset address. A selection token for a queued reload changes independently of the running generation. A cancelled or stale request does not replace the running version.
+
+A session reload or retirement withdraws the old address. The last binding releases the runtime and its leases. Module directories are temporary copies, not changes to Pi's declarations. Removing a directory does not evict Node's in-memory module cache. A new URL for the *whole* graph, including relative browser imports, prevents old helper code being mistaken for the current revision.
 
 ## Proof
 
