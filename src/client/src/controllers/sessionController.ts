@@ -1498,7 +1498,20 @@ export class SessionController {
     }
   }
 
+  private returnedHere: { key: string; ids: Set<string> } | undefined;
+
+  /** A batch may still echo a message this page already put back. Hide only
+   * those pending copies, never the committed transcript or a refusal. */
+  private localReturns(key: string): ReadonlySet<string> {
+    if (this.returnedHere?.key !== key) {
+      const ids = loadPendingPrompts(key).flatMap((record) => record.wordsReturned === true && record.takeBackOf !== undefined ? [record.takeBackOf] : []);
+      this.returnedHere = { key, ids: new Set(ids) };
+    }
+    return this.returnedHere.ids;
+  }
+
   private outboxChanged(): void {
+    this.returnedHere = undefined;
     this.restoreOutboxAttachmentRows();
     const unanswered = this.outbox.unanswered();
     const current = this.getState().outboxUnanswered;
@@ -3678,7 +3691,11 @@ export class SessionController {
     const isSelected = state.selectedSession?.id === incoming.sessionId;
     const dialogRevision = isSelected ? incoming.pendingDialogsRevision : undefined;
     const dialogVerdict: ProjectionVerdict = dialogRevision === undefined ? "adopt" : this.dialogScope.projectionVerdict(dialogRevision, incoming.daemonInstanceId, source);
-    const status = dialogVerdict === "adopt" ? incoming : withOpenDialogs(incoming, state.pendingDialogs);
+    let status = dialogVerdict === "adopt" ? incoming : withOpenDialogs(incoming, state.pendingDialogs);
+    if (isSelected && status.queuedMessages.length > 0) {
+      const returned = this.localReturns(machineSessionKey(selectedMachineId(state), incoming.sessionId));
+      if (returned.size > 0) status = { ...status, queuedMessages: status.queuedMessages.filter((message) => message.clientMessageId === undefined || !returned.has(message.clientMessageId)) };
+    }
     const runtimeIdle = !status.isStreaming && !status.isCompacting && status.pendingMessageCount === 0;
     const messages = isSelected ? applyQueueToDelivery(state.messages, status.queuedMessages, sessionWorking(status)) : state.messages;
     const commandLedger = runtimeIdle ? settleIdleAwaitingCommands(state.commandLedger, machineSessionKey(selectedMachineId(state), status.sessionId), Date.now()) : state.commandLedger;
@@ -4208,6 +4225,8 @@ export class SessionController {
     if (busFrame && streamed.selectedSession !== undefined) this.onStreamFrame?.({ machineId: selectedMachineId(streamed), sessionId: streamed.selectedSession.id }, event);
     if (busFrame || this.isStreamEventBelowWatermark(event)) return;
     if (streamed.selectedSession !== undefined) this.onStreamFrame?.({ machineId: selectedMachineId(streamed), sessionId: streamed.selectedSession.id }, event);
+    if (event.type === "message.append" && event.echo === true && event.clientMessageId !== undefined && streamed.selectedSession
+      && this.localReturns(machineSessionKey(selectedMachineId(streamed), streamed.selectedSession.id)).has(event.clientMessageId)) return;
 
     // Status and activity arrive once per token (the server republishes them on
     // every transcript event). Buffer them alongside high-frequency transcript
