@@ -43,7 +43,7 @@ import { readableMessageCount } from "./readableMessageCount.js";
 import { firstUserMessageOf } from "./sessionSummaryScanner.js";
 import { RETRY_REASON_SESSION_CLOSED, RetryRecoveries, retryRecoveryEventOf, type RetryRecoveryEffect } from "./retryRecovery.js";
 import { compactionFailureReason } from "./compactionFailure.js";
-import { CompactionGate, CompactionRefusal } from "./compactionGate.js";
+import { CompactionGate, CompactionRefusal, PreflightWithdrawal } from "./compactionGate.js";
 import { BranchStateMemo, branchStateKey } from "./branchStateMemo.js";
 import { pluginSurfacePresence } from "./pluginSurfaces.js";
 import type { SessionEventHub } from "../realtime/sessionEventHub.js";
@@ -4105,24 +4105,28 @@ export class PiSessionService implements SessionRouteService {
       if (!handoffEnters(this.liveRunState(session), behavior ?? "direct", extension)) throw new Error("The agent is already processing or settling another entry.");
       const invoke = (): Promise<void> => {
         if (extension && entry.clientMessageId !== undefined) this.acceptanceLedger.settle(sessionId, entry.clientMessageId, "consumed");
-        return session.prompt(text, {
+        const options: PromptOptions = {
           ...(behavior === undefined ? {} : { streamingBehavior: behavior }),
           ...(images.length === 0 ? {} : { images }),
           ...(current === "prepared" ? { source: "extension", expandPromptTemplates: false } : {}),
           preflightResult,
-        });
+        };
+        return gate && entry.clientMessageId !== undefined && !extension
+          ? gate.submit(entry.clientMessageId, text, options) : session.prompt(text, options);
       };
       return extension ? this.runCommandHandler(sessionId, entry.command?.clientMessageId, invoke) : invoke();
     };
+    const gate = behavior === undefined && !isCommand ? this.compactionGates.get(session) : undefined;
     const settled = this.runSessionEntryMutation(session, "send a prompt", send).then(
       () => ({ verdict: "handed" as const, message: "" }),
       (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        return { verdict: refusalKind(message), message, compaction: error instanceof CompactionRefusal };
+        return { verdict: refusalKind(message), message, compaction: error instanceof CompactionRefusal, withdrawn: error instanceof PreflightWithdrawal };
       },
     );
     if (behavior === "steer" && isCommand) markHanded();
     const verdict = await Promise.race([handed, settled.then((result) => result.verdict)]);
+    gate?.handed();
     if (verdict === "handed") {
       void settled.then((result) => { this.afterHandoff(session, entry, { ...result, committed, landed }, watchers); });
       return "handed";
@@ -4131,6 +4135,7 @@ export class PiSessionService implements SessionRouteService {
     const refusal = await settled;
     this.releaseHandoff(sessionId, entry, landed, queue);
     if (verdict === "transient") return "transient";
+    if ("withdrawn" in refusal && refusal.withdrawn) return "terminal";
     if ("compaction" in refusal && refusal.compaction) this.refuseAccepted(sessionId, entry, refusal.message);
     else this.refuseScopedHandoff(session, entry, refusal.message, queue);
     return "terminal";
@@ -5583,10 +5588,21 @@ export class PiSessionService implements SessionRouteService {
     const session = await this.getOrOpen(ref);
 
     const owned = await this.ownedQueue.recall(session.sessionId, { ...(target.clientMessageId === undefined ? {} : { clientMessageId: target.clientMessageId }), ...(target.kind === undefined ? {} : { lane: target.kind }), text: target.text });
-    if (owned !== undefined) {
-      this.withdraw(session, owned.clientMessageId);
+    const id = target.clientMessageId;
+    if (owned !== undefined || (id !== undefined && this.servesSessionId(session) && await this.compactionGates.get(session)?.withdraw(id) === true)) {
+      this.withdraw(session, owned?.clientMessageId ?? id);
       this.publishStatus(session);
       return { recalled: true, status: this.statusFromSession(session) };
+    }
+    if (id !== undefined) {
+      const outcome = this.acceptanceLedger.outcomesFor(session.sessionId, [id])[id];
+      if (outcome !== undefined && !SETTLEABLE[outcome]) return { recalled: outcome === "withdrawn", status: this.statusFromSession(session) };
+      if (outcome !== "pending" && !this.ownedQueue.handed(session.sessionId).some((entry) => entry.clientMessageId === id)
+        && !this.queuedMessages(session).some((entry) => entry.clientMessageId === id)) {
+        const removed = !committedClientMessageIds(session.sessionManager.getBranch()).has(id) && this.acceptanceLedger.tombstone(session.sessionId, id);
+        if (removed) this.withdraw(session, id);
+        return { recalled: removed, status: this.statusFromSession(session) };
+      }
     }
 
     // Inside the session-entry mutation, because the queue is empty in the
