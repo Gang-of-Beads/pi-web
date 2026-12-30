@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { getString, isRecord } from "../../../shared/unknownValues.js";
 import type { PiAgentSession } from "./piSessionService.js";
 
@@ -8,7 +9,18 @@ export class CompactionRefusal extends Error {
   }
 }
 
+/** The reader has the prompt back; the summary itself may still succeed. */
+export class PreflightWithdrawal extends Error {}
+
 const HOLD = "pi-web.compaction.hold";
+
+interface StartingPrompt {
+  id: string;
+  ready: Promise<void>;
+  signal: () => void;
+}
+
+const submitted = new AsyncLocalStorage<StartingPrompt>();
 
 interface Means { provider: string; modelId: string; thinkingLevel: string }
 
@@ -44,13 +56,13 @@ function heldOn(branch: readonly unknown[], means: Means): boolean {
  * strands the run. Reject only that check, still inside pi's preflight cleanup. A peer without
  * this seam gets the ordinary abort; never return a prompt pi can still write.
  */
-function watchPreflight(session: PiAgentSession): () => boolean {
+function watchPreflight(session: PiAgentSession) {
   const check: unknown = Reflect.get(session, "_checkCompaction");
-  if (typeof check !== "function") return () => false;
-  let active: { refusal?: CompactionRefusal } | undefined;
+  if (typeof check !== "function") return undefined;
+  let active: { owner: StartingPrompt | undefined; refusal?: Error } | undefined;
   const wrapped = async (...args: unknown[]): Promise<unknown> => {
     if (args[1] !== false) return Reflect.apply(check, session, args);
-    const current: { refusal?: CompactionRefusal } = {};
+    const current: NonNullable<typeof active> = { owner: submitted.getStore() };
     active = current;
     try {
       const result: unknown = await Reflect.apply(check, session, args);
@@ -60,11 +72,24 @@ function watchPreflight(session: PiAgentSession): () => boolean {
       if (active === current) active = undefined;
     }
   };
-  if (!Reflect.set(session, "_checkCompaction", wrapped)) return () => false;
-  return () => {
-    if (active === undefined) return false;
-    active.refusal = new CompactionRefusal();
-    return true;
+  if (!Reflect.set(session, "_checkCompaction", wrapped)) return undefined;
+  const prompt = session.prompt.bind(session);
+  const custom = session.sendCustomMessage.bind(session);
+  session.prompt = (...args) => submitted.exit(prompt, ...args);
+  session.sendCustomMessage = (...args) => submitted.exit(custom, ...args);
+  return {
+    prompt,
+    started: () => { active?.owner?.signal(); },
+    refuse: () => {
+      if (!active) return false;
+      active.refusal ??= new CompactionRefusal();
+      return true;
+    },
+    withdraw: (owner: StartingPrompt) => {
+      if (active?.owner !== owner || !session.isCompacting) return false;
+      active.refusal = new PreflightWithdrawal();
+      return true;
+    },
   };
 }
 
@@ -76,10 +101,38 @@ function watchPreflight(session: PiAgentSession): () => boolean {
 export class CompactionGate {
   private startedWith: Means | undefined;
   private skipping = false;
-  readonly refusePreflight: () => boolean;
+  private readonly preflight: ReturnType<typeof watchPreflight>;
+  private starting: StartingPrompt | undefined;
 
   constructor(private readonly session: PiAgentSession) {
-    this.refusePreflight = watchPreflight(session);
+    this.preflight = watchPreflight(session);
+  }
+
+  /** An input hook may start a different prompt before this one reaches pi.
+   * Bind only this invocation; nested user and custom messages exit its scope. */
+  submit(id: string, ...args: Parameters<PiAgentSession["prompt"]>): Promise<void> {
+    if (!this.preflight) return this.session.prompt(...args);
+    let signal = (): void => undefined;
+    const ready = new Promise<void>((resolve) => { signal = resolve; });
+    const owner = { id, ready, signal };
+    this.starting = owner;
+    return submitted.run(owner, this.preflight.prompt, ...args);
+  }
+
+  handed(): void {
+    this.starting?.signal();
+    this.starting = undefined;
+  }
+
+  async withdraw(id: string): Promise<boolean> {
+    const owner = this.starting;
+    if (owner?.id !== id) return false;
+    await owner.ready;
+    return this.starting === owner && this.preflight?.withdraw(owner) === true;
+  }
+
+  refusePreflight(): boolean {
+    return this.preflight?.refuse() === true;
   }
 
   /** pi checks the signal immediately after notifying listeners. Only hide our own aborted pair. */
@@ -91,6 +144,7 @@ export class CompactionGate {
       return skipped;
     }
     if (event["type"] !== "compaction_start") return false;
+    this.preflight?.started();
     this.skipping = false;
     this.startedWith = meansOf(this.session);
     if (event["reason"] !== "threshold" || this.session.abortCompaction === undefined) return false;

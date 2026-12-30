@@ -181,9 +181,8 @@ export class OutboxEngine {
 
   private readonly onStorage = (event: StorageEvent): void => {
     const sessionKey = event.key === null ? undefined : outboxSessionKeyOf(event.key);
-    if (sessionKey === undefined) return;
-    this.drive(sessionKey, "kick");
-    this.deps.changed();
+    if (sessionKey !== undefined) this.drive(sessionKey, "kick");
+    if (sessionKey !== undefined || event.key === null) this.deps.changed();
   };
 
   private runOf(sessionKey: string): OutboxRun {

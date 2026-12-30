@@ -187,7 +187,7 @@ handed.
 The reader pressed Take back on a message the machine has not yet answered
 about. The device sends `withdraw(clientMessageId)` (idempotent, retried on the
 same schedule) and keeps the row, marked "Taking back…". The words return to the
-composer only when the machine confirms.
+composer only when the machine confirms. Returned queue entries stay in queue order, before the draft already in the editor.
 
 Whatever brings a message back to the composer (Take back, Stop, Clear queue, a
 refusal, prompt history) brings its attachments with it: images, and files not yet
@@ -264,7 +264,8 @@ seconds, and the device's answer waited for it.
 |---|---|---|
 | nothing | `withdrawn` (tombstone) | words back in the composer |
 | `queued` | `withdrawn` | words back in the composer |
-| `handed`, `committed`, `consumed` | that state | the message stays where it is, with the note "Already with the agent; it could not be taken back." under it; a consumed one's row leaves, and its note shows after the waiting messages. The take-back the engine wrote for lost attachments, and a press joined to it, end without a word |
+| `handed` but still waiting for the automatic history summary before this prompt | `withdrawn` when the runtime can prevent the write | the message and attachments come before the existing draft; the summary continues |
+| other `handed`, `committed`, `consumed` | that state | the message stays where it is, with the note "Already with the agent; it could not be taken back." under it; a consumed one's row leaves, and its note shows after the waiting messages. The take-back the engine wrote for lost attachments, and a press joined to it, end without a word |
 | `withdrawn` (a repeat) | `withdrawn` | nothing new |
 
 ## Time

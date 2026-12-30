@@ -26,7 +26,7 @@ import { asksExtensionCompletion, detectPromptCompletionTrigger, fileCompletionI
 import { sessionModelChoice, type SessionModelChoice } from "../sessionModelChoice";
 import { clearDraft, loadDraft, restoresDraftOnFirstRender, savesOutgoingDraft, saveDraft } from "../promptDraftStorage";
 import { composerWriteTarget, currentComposerScope, draftStorageKey, sameComposerScope, takeComposerCarry, type ComposerScope } from "../composerScope";
-import { addToHeldComposerAttachments, holdComposerAttachments, onComposerFiles, restoreHeldComposerAttachments, takeHeldComposerAttachments } from "../composerAttachmentHold";
+import { addToHeldComposerAttachments, holdComposerAttachments, insertAttachments, nextReturnOrder, onComposerFiles, restoreHeldComposerAttachments, takeHeldComposerAttachments } from "../composerAttachmentHold";
 import { forgetPendingPrompt, loadPendingPrompts, OUTBOX_CHANGED_EVENT, type OperationScope, type PendingPrompt } from "../pendingOutbox";
 import { promptAttachmentOf, trackComposerSend, withDictatedText, withoutSent, withoutSentFiles } from "../composerWrites";
 import { historyIndexStep, type HistoryDirection, loadPromptHistory, recallPromptHistoryAttachments, rememberPromptHistory, searchPromptHistory, type PromptHistoryEntry } from "../promptHistory";
@@ -482,10 +482,10 @@ export class PromptEditor extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    this.releaseFiles ??= onComposerFiles(({ key, files, position }) => {
+    this.releaseFiles ??= onComposerFiles(({ key, files, order }) => {
       if (!this.hasRenderedOnce || key !== draftStorageKey(this.machineId, this.sessionId)) return;
       const incoming = files.map(file => this.withAttachmentId(file));
-      this.attachments = position === "before" ? [...incoming, ...this.attachments] : [...this.attachments, ...incoming];
+      this.attachments = insertAttachments(this.attachments, incoming, order);
     });
     if (this.scopeExit.signal.aborted) this.scopeExit = new AbortController();
     this.pendingPrompts = this.pendingPromptsForSession();
@@ -605,9 +605,15 @@ export class PromptEditor extends LitElement {
   takeBack(prompt: { text: string; attachments: readonly PromptAttachment[]; shortfall?: AttachmentShortfall; notice?: string }): void {
     const current = this.editor?.state.doc.toString() ?? this.draft;
     this.attachmentError = prompt.notice ?? attachmentShortfallNote(prompt.shortfall);
-    this.attachments = [...this.attachments, ...prompt.attachments.map((attachment, index) => this.withAttachmentId(capturedAttachmentOf(attachment, index)))];
+    this.restoreReturnedFiles(prompt.attachments, nextReturnOrder());
     this.replaceText(joinTakenBack(current, prompt.text));
     this.focusInput();
+  }
+
+  private restoreReturnedFiles(files: readonly PromptAttachment[], order: number): void {
+    if (files.length === 0) return;
+    const incoming = files.map((file, index) => this.withAttachmentId(capturedAttachmentOf(file, index)));
+    this.attachments = insertAttachments(this.attachments, incoming, order);
   }
 
   /**
@@ -627,6 +633,7 @@ export class PromptEditor extends LitElement {
     if (this.joiningTakeBacks.has(joinKey)) return;
     this.joiningTakeBacks.add(joinKey);
     const scope = this.composerScope();
+    const order = nextReturnOrder();
     const images = sentImageAttachments(prompt.images);
     this.takeBack({ text: prompt.text, attachments: [] });
     this.attachingCount += 1;
@@ -636,12 +643,12 @@ export class PromptEditor extends LitElement {
       if (!sameComposerScope(now, this.composerScope())) {
         const key = draftStorageKey(now.machineId, now.sessionId);
         if (key === undefined) return;
-        const stored = returnWordsToSavedDraft(key, { text: "", ...returned });
+        const stored = returnWordsToSavedDraft(key, { text: "", ...returned }, order);
         const note = returnedWordsNotice(stored, attachmentShortfallNote(returned.shortfall));
         if (note !== undefined) this.onPluginNotice?.(note, stored ? "warning" : "error");
         return;
       }
-      this.attachments = [...this.attachments, ...returned.attachments.map((attachment, index) => this.withAttachmentId(capturedAttachmentOf(attachment, index)))];
+      this.restoreReturnedFiles(returned.attachments, order);
       this.attachmentError = attachmentShortfallNote(returned.shortfall);
     }).finally(() => {
       this.attachingCount -= 1;
@@ -1084,14 +1091,14 @@ export class PromptEditor extends LitElement {
 
   /**
    * A page's send of the stored draft whose write failed after this composer was drawn on the
-   * session: it took the words and files before the write, so they come back here, the words after
-   * what the reader typed meanwhile and the files after those on screen. Held instead, the files
+   * session: it took the words and files before the write, so they come back here, the words before
+   * what the reader typed meanwhile and the files before those on screen. Held instead, the files
    * would be written over by this composer's next hold. Answers false, changing nothing, unless
    * this composer shows `bound`.
    */
   giveBackUnsent(bound: ComposerScope, unsent: { readonly draft: string; readonly attachments: readonly CapturedAttachment[] }): boolean {
     if (!this.showsScope(bound)) return false;
-    this.attachments = [...this.attachments, ...unsent.attachments.map((attachment) => this.withAttachmentId(attachment))];
+    this.attachments = insertAttachments(this.attachments, unsent.attachments.map((attachment) => this.withAttachmentId(attachment)), nextReturnOrder());
     this.replaceText(joinTakenBack(this.draftText(), unsent.draft));
     return true;
   }

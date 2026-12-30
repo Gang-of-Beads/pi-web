@@ -7,8 +7,8 @@ describe("joinTakenBack", () => {
     expect(joinTakenBack("  \n", "the failed prompt")).toBe("the failed prompt");
   });
 
-  it("keeps a half-typed draft first and puts the returned message after it", () => {
-    expect(joinTakenBack("my new draft\n", "the failed prompt")).toBe("my new draft\n\nthe failed prompt");
+  it("puts returned words before the half-typed draft without trimming it", () => {
+    expect(joinTakenBack("my new draft\n", "the failed prompt")).toBe("the failed prompt\n\nmy new draft\n");
   });
 
   it("leaves the draft alone when nothing came back", () => {

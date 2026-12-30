@@ -15,6 +15,14 @@ export function isPiWebPluginId(value: string): boolean {
   return piWebPluginIdPattern.test(value);
 }
 
+export function isWorkspacePluginAddress(value: string): boolean {
+  return /^workspace-[a-f0-9-]{36}\.[a-z][a-z0-9.-]*$/u.test(value);
+}
+
+export function isWorkspaceRegistration(value: string): boolean {
+  return /^project\.[a-f0-9]{64}\./u.test(value);
+}
+
 export function isReservedPiWebPluginId(value: string): boolean {
-  return reservedPiWebPluginIds.has(value) || value.startsWith(machinePluginIdPrefix);
+  return reservedPiWebPluginIds.has(value) || value.startsWith(machinePluginIdPrefix) || isWorkspacePluginAddress(value) || isWorkspaceRegistration(value);
 }

@@ -180,10 +180,11 @@ export class DefaultPiPackageProvider implements PiPackageProvider {
   constructor(
     private readonly cwd: string,
     private readonly agentDir: string,
+    private readonly scope: ConfiguredPiPackage["scope"] = "user",
   ) {}
 
   listPackages(): ConfiguredPiPackage[] {
-    return this.createPackageManager().listConfiguredPackages();
+    return this.createPackageManager().listConfiguredPackages().filter((entry) => entry.scope === this.scope);
   }
 
   getInstalledPath(source: string, scope: "user" | "project"): string | undefined {
@@ -194,7 +195,7 @@ export class DefaultPiPackageProvider implements PiPackageProvider {
     return new DefaultPackageManager({
       cwd: this.cwd,
       agentDir: this.agentDir,
-      settingsManager: SettingsManager.create(this.cwd, this.agentDir),
+      settingsManager: SettingsManager.create(this.cwd, this.agentDir, { projectTrusted: this.scope === "project" }),
     });
   }
 }

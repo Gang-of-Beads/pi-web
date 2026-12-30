@@ -1629,7 +1629,7 @@ export class ChatView extends LitElement {
           ${this.renderSessionActivity()}
           ${this.renderPendingMessages(commands, groups.length, pendingRows, pendingStart)}
           ${this.renderRowlessNotes()}
-          ${this.renderQueuedMessages()}
+          ${this.renderQueuedMessages(split.pending)}
           ${this.drawnWaiting === undefined ? null : this.renderWaitingSlot(this.drawnWaiting)}
         </div>
         ${this.renderJumpToBottom()}
@@ -1960,15 +1960,20 @@ export class ChatView extends LitElement {
   }
 
   /**
-   * "Clear queue" only while the session works: an idle session's status lists a message just before
-   * it is handed, and the strip flashed on every idle send (r157 review).
+   * Reserve the row with the first waiting bubble. Adding it only when the
+   * machine lists that bubble pushed the transcript up a second time.
    */
-  private renderQueuedMessages() {
+  private renderQueuedMessages(pending: readonly ChatLine[] = []) {
+    if (!sessionWorking(this.status) || this.onClearServerQueue === undefined) return null;
     const serverQueued = this.status?.queuedMessages ?? [];
-    if (serverQueued.length === 0 || !sessionWorking(this.status) || this.onClearServerQueue === undefined) return null;
+    const waiting = pending.some((line) => {
+      const delivery = line.meta?.delivery;
+      return delivery?.shell !== true && (delivery?.state === "sending" || delivery?.state === "queued" || delivery?.state === "takingBack");
+    });
+    if (serverQueued.length === 0 && !waiting) return null;
     return html`
       <div class="queued-strip">
-        <button type="button" class="queued-clear-button" title="Clear queued messages without stopping active work" @click=${() => { void this.onClearServerQueue?.(serverQueued); }}>Clear queue</button>
+        <button type="button" class="queued-clear-button" ?disabled=${serverQueued.length === 0} title="Clear queued messages without stopping active work" @click=${() => { void this.onClearServerQueue?.(serverQueued); }}>Clear queue</button>
       </div>
     `;
   }

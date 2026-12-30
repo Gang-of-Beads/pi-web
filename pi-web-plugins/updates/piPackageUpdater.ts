@@ -23,6 +23,9 @@ export interface PiPackageUpdater {
 }
 
 export interface PiPackageUpdaterPorts {
+  readonly adopt?: () => boolean;
+  readonly installed?: () => void;
+  readonly adoptBatch?: (sources: string[]) => Promise<void>;
   readonly machineId: string;
   readonly fetchJson: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>;
   readonly describeError: (error: unknown) => string;
@@ -69,11 +72,12 @@ export function createPiPackageUpdater(ports: PiPackageUpdaterPorts): PiPackageU
     if (changed.length === 0 || askLocal === undefined) return targets;
     return (await ask(() => askLocal(changed))) ? targets : targets.filter((target) => target.localChanges !== true);
   };
-  const run = async (target: PiPackageUpdateFact): Promise<void> => {
+  const run = async (target: PiPackageUpdateFact, adopt: boolean): Promise<void> => {
     if (outcomes.get(packagePair(target))?.kind === "updating") return;
     set(target, { kind: "updating" });
     try {
-      await ports.fetchJson(piPackageUpdatePath(ports.machineId), { method: "POST", body: { source: target.source } });
+      await ports.fetchJson(piPackageUpdatePath(ports.machineId), { method: "POST", body: { source: target.source, ...(!adopt ? { adopt } : {}) } });
+      ports.installed?.();
       set(target, { kind: "updated", from: target.installed, to: target.available });
     } catch (error) {
       set(target, { kind: "failed", error: ports.describeError(error) });
@@ -83,10 +87,26 @@ export function createPiPackageUpdater(ports: PiPackageUpdaterPorts): PiPackageU
     outcome: (target) => outcomes.get(packagePair(target)),
     busy: () => asking || [...outcomes.values()].some((outcome) => outcome.kind === "updating"),
     update: async (target) => {
-      for (const allowed of await approved([target])) await run(allowed);
+      const adopt = ports.adopt?.() !== false;
+      for (const allowed of await approved([target])) await run(allowed, adopt);
     },
     updateAll: async (targets) => {
-      for (const allowed of await approved(targets)) await run(allowed);
+      const adopt = ports.adopt?.() !== false;
+      const allowed = await approved(targets);
+      const batch = adopt && allowed.length > 1 ? ports.adoptBatch : undefined;
+      const updated: PiPackageUpdateFact[] = [];
+      for (const item of allowed) {
+        await run(item, adopt && !batch);
+        if (outcomes.get(packagePair(item))?.kind === "updated") updated.push(item);
+      }
+      if (!batch || updated.length === 0) return;
+      try {
+        await batch(updated.map((item) => item.source));
+        ports.installed?.();
+      } catch (error) {
+        const reason = `Installed, but session reloads were not confirmed: ${ports.describeError(error)}`;
+        for (const item of updated) set(item, { kind: "failed", error: reason });
+      }
     },
     onChange: (listener) => {
       listeners.add(listener);

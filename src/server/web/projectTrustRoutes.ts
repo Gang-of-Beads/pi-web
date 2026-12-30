@@ -12,6 +12,7 @@ import { resolveWorkspaceContext } from "../shared/workspaces/workspaceContext.j
  * project-trust settings at session start, so the routes need no opt-in flag.
  */
 export interface ProjectTrustRouteDeps {
+  changed?: (cwd: string, trusted: boolean) => Promise<void>;
   agentDir: () => Promise<string>;
 }
 
@@ -84,6 +85,7 @@ export function registerProjectTrustRoutes(
       // read-only, admin-controlled trust.json) surfaces to the client rather
       // than being swallowed.
       writeProjectTrust(context.root, agentDir, request.body.trusted);
+      await deps.changed?.(context.root, request.body.trusted);
       return await describe(context.root);
     } catch (error) {
       return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });

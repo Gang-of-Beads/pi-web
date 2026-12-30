@@ -1,4 +1,5 @@
 import { html, svg } from "lit";
+import { isWorkspaceRegistration } from "../../../shared/pluginIds";
 import { browserLocalStorage } from "../browserLocalStorage";
 import { pageRoute, type PageRoute } from "./pageRoutes";
 import { ProviderChoices, type ProviderChoice, type ProviderPosition, type ProviderOption } from "./providerChoices";
@@ -125,7 +126,7 @@ export class PluginRegistry {
 
   register(registration: PiWebPluginRegistration): void {
     this.requireOpen();
-    const { plugin } = registration;
+    const { plugin, workspaceBinding } = registration;
     const runtimePluginId = registration.id;
     const sourcePluginId = registration.sourcePluginId ?? runtimePluginId;
     this.validatePluginId(runtimePluginId);
@@ -141,13 +142,13 @@ export class PluginRegistry {
       if (apiVersion !== 2) throw new Error(`Unsupported browser plugin API version for ${sourcePluginId}: ${String(apiVersion)} (expected 2)`);
       if (registration.settings !== undefined) this.settingsByPlugin.set(runtimePluginId, Object.freeze({ ...registration.settings }));
       const readPiWebStatus = this.readPiWebStatus;
-      const savePiWebAutoUpdate = this.savePiWebAutoUpdate;
-      const savePiWebUpdateModes = this.savePiWebUpdateModes;
-      const applyPiWebUpdate = this.applyPiWebUpdate;
+      const savePiWebAutoUpdate = workspaceBinding ? undefined : this.savePiWebAutoUpdate;
+      const savePiWebUpdateModes = workspaceBinding ? undefined : this.savePiWebUpdateModes;
+      const applyPiWebUpdate = workspaceBinding ? undefined : this.applyPiWebUpdate;
       const statusMachineId = registration.machineId ?? "local";
       const lifetime = new AbortController();
       this.addDisposer(runtimePluginId, () => { lifetime.abort(); });
-      const fleet = this.fleet?.open();
+      const fleet = workspaceBinding ? undefined : this.fleet?.open();
       if (fleet !== undefined) this.addDisposer(runtimePluginId, fleet.dispose);
       const activation = plugin.activate(Object.freeze({
         apiVersion: 2,
@@ -156,9 +157,15 @@ export class PluginRegistry {
         runtimePluginId,
         html,
         svg,
-        ...(this.fetchJson === undefined ? {} : { fetchJson: this.fetchJson }),
+        ...(workspaceBinding || this.fetchJson === undefined ? {} : { fetchJson: this.fetchJson }),
         ...(this.fetchJson === undefined ? {} : {
-          callOperation: (operation: string, input?: unknown) => this.callPluginOperation(pluginOperationPath(registration.machineId, sourcePluginId, operation), input),
+          callOperation: async (operation: string, input?: unknown) => {
+            lifetime.signal.throwIfAborted();
+            const machine = workspaceBinding !== undefined && registration.machineId === "local" ? undefined : registration.machineId;
+            const answer = await this.callPluginOperation(pluginOperationPath(machine, workspaceBinding?.address ?? sourcePluginId, operation), input);
+            lifetime.signal.throwIfAborted();
+            return answer;
+          },
         }),
         ...(this.ui === undefined ? {} : { ui: typeof this.ui === "function" ? this.ui(lifetime.signal, sourcePluginId) : this.ui }),
         ...(readPiWebStatus === undefined ? {} : { readPiWebStatus: (options?: { readonly fresh?: boolean }) => readPiWebStatus(statusMachineId, options) }),
@@ -168,9 +175,9 @@ export class PluginRegistry {
         ...(this.openPage === undefined ? {} : { openPage: this.openPage }),
         ...(this.presents === undefined ? {} : { presents: this.presents }),
         ...(this.appearance === undefined ? {} : { appearance: this.appearance }),
-        on: <K extends PluginLifecycleEventKind>(kind: K, listener: PluginLifecycleListener<K>) => this.subscribe(runtimePluginId, kind, listener),
-        sessions: this.facts.sessionFacts(runtimePluginId),
-        machines: this.facts.machineFacts(runtimePluginId),
+        on: <K extends PluginLifecycleEventKind>(kind: K, listener: PluginLifecycleListener<K>) => this.subscribe(runtimePluginId, kind, listener, workspaceBinding),
+        sessions: this.facts.sessionFacts(runtimePluginId, workspaceBinding),
+        ...(workspaceBinding ? {} : { machines: this.facts.machineFacts(runtimePluginId) }),
         ...(fleet === undefined ? {} : { fleet: fleet.fleet }),
       }));
       const contributions = activation.contributions;
@@ -181,7 +188,7 @@ export class PluginRegistry {
       const actions = (contributions.actions ?? []).map((action) => this.qualifyAction(runtimePluginId, action, registration.machineId, registration.sourcePluginId, contributionIds));
       const workspacePanels = (contributions.workspacePanels ?? []).map((panel) => this.qualifyWorkspacePanel(runtimePluginId, panel, registration, backendRevision, contributionIds, lifetime.signal));
       const globalPanels = (contributions.globalPanels ?? [])
-        .filter((panel) => panel.scope !== "fleet" || this.bringsFleetPage(registration.machineId, sourcePluginId, panel.id))
+        .filter((panel) => panel.scope !== "fleet" || (!workspaceBinding && this.bringsFleetPage(registration.machineId, sourcePluginId, panel.id)))
         .map((panel) => this.qualifyGlobalPanel(runtimePluginId, panel, registration.machineId, registration.sourcePluginId, contributionIds, fleet?.fleet, lifetime.signal));
       const workspaceLabels = (contributions.workspaceLabels ?? []).map((contribution) => this.qualifyWorkspaceLabelContribution(runtimePluginId, contribution, registration.machineId, registration.sourcePluginId, backendRevision, contributionIds, lifetime.signal));
       const themes = registration.machineId === undefined
@@ -233,7 +240,7 @@ export class PluginRegistry {
       if (registration.machineId === undefined) {
         this.gatewayPluginIds.add(runtimePluginId);
         if (machineSpecific) this.gatewayMachineSpecificPluginIds.add(runtimePluginId);
-      } else if (registration.sourcePluginId !== undefined && machineSpecific) {
+      } else if (registration.sourcePluginId !== undefined && machineSpecific && workspaceBinding === undefined) {
         addMappedSetValue(this.remoteMachineSpecificPluginIds, registration.sourcePluginId, registration.machineId);
       }
     } catch (error) {
@@ -321,6 +328,7 @@ export class PluginRegistry {
   }
 
   private isListContributionActive(contribution: { readonly list: ListKind; readonly pluginId: string; readonly machineId?: string; readonly sourcePluginId?: string }, shownMachineId: string): boolean {
+    if (isWorkspaceRegistration(contribution.pluginId)) return false;
     const active: Readonly<Record<ListContributionScope, () => boolean>> = {
       "served-here": () => contribution.machineId === undefined,
       "shown-machine": () => this.isContributionActive(contribution.pluginId, contribution.machineId, shownMachineId, contribution.sourcePluginId),
@@ -586,7 +594,7 @@ export class PluginRegistry {
       if (contributionId.startsWith(`${runtimePluginId}:`)) this.contributionIds.delete(contributionId);
     }
     const entry = this.pluginNames.get(runtimePluginId);
-    if (entry?.machineId !== undefined && entry.sourcePluginId !== undefined) {
+    if (entry?.machineId !== undefined && entry.sourcePluginId !== undefined && !isWorkspaceRegistration(runtimePluginId)) {
       const overrides = this.remoteMachineSpecificPluginIds.get(entry.sourcePluginId);
       overrides?.delete(entry.machineId);
       if (overrides?.size === 0) this.remoteMachineSpecificPluginIds.delete(entry.sourcePluginId);
@@ -618,10 +626,15 @@ export class PluginRegistry {
     return await this.fetchJson(path, { method: "POST", body: input ?? {} });
   }
 
-  private subscribe<K extends PluginLifecycleEventKind>(runtimePluginId: string, kind: K, listener: PluginLifecycleListener<K>): () => void {
+  private subscribe<K extends PluginLifecycleEventKind>(runtimePluginId: string, kind: K, listener: PluginLifecycleListener<K>, binding?: PiWebPluginRegistration["workspaceBinding"]): () => void {
     const entry = {
       pluginId: runtimePluginId,
-      listener: (event: PluginLifecycleEvent) => { if (eventHasKind(event, kind)) listener(event); },
+      listener: (event: PluginLifecycleEvent) => {
+        if (binding && ("machineId" in event && event.machineId !== binding.machineId
+          || "sessionId" in event && event.sessionId !== binding.sessionId
+          || "workspaceId" in event && event.workspaceId !== binding.workspaceId)) return;
+        if (eventHasKind(event, kind)) listener(event);
+      },
     };
     this.listeners.set(kind, [...(this.listeners.get(kind) ?? []), entry]);
     return () => {
@@ -1036,7 +1049,7 @@ export class PluginRegistry {
 
   private isContributionActive(pluginId: string, machineId: string | undefined, selectedMachineId: string, sourcePluginId: string | undefined): boolean {
     if (machineId === undefined) return !this.isGatewayPluginHiddenForMachine(pluginId, selectedMachineId);
-    return machineId === selectedMachineId && !this.isRemotePluginHiddenByGateway(sourcePluginId, machineId);
+    return machineId === selectedMachineId && (isWorkspaceRegistration(pluginId) || !this.isRemotePluginHiddenByGateway(sourcePluginId, machineId));
   }
 
   private isRemoteDuplicateHiddenByGateway(sourcePluginId: string | undefined, machineId: string | undefined, machineSpecific: boolean): boolean {
@@ -1178,7 +1191,8 @@ interface ProviderSource {
 
 /** A provider as a display choice names it: the package's plugin id, which a machine's copy and the gateway's share, and the contribution's own id. */
 function providerId(entry: ProviderSource): string {
-  return `${entry.sourcePluginId ?? entry.pluginId}:${entry.localId}`;
+  const owner = isWorkspaceRegistration(entry.pluginId) ? entry.pluginId : entry.sourcePluginId ?? entry.pluginId;
+  return `${owner}:${entry.localId}`;
 }
 
 function workspacePluginBinding(

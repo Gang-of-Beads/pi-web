@@ -2283,7 +2283,7 @@ function lenientNames(value: unknown): readonly string[] | undefined {
  * A malformed block, or a listing this page does not know (a reason a newer machine adds), is
  * dropped rather than failing the status: absent reads as "not reported", never as "no updates".
  */
-function lenientPiPackageUpdates(value: unknown): PiPackageUpdates | undefined {
+export function lenientPiPackageUpdates(value: unknown): PiPackageUpdates | undefined {
   if (value === undefined) return undefined;
   try {
     const record = requireRecord(value);

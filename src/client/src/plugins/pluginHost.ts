@@ -18,6 +18,7 @@ import { PluginFleetHost, type FleetMachineManagement } from "./pluginFleetHost"
 import { createPluginHostUi, type PluginDialogHost } from "./pluginHostUi";
 import { createPluginLoadRetry } from "./pluginLoadRetry";
 import { PluginRegistry } from "./registry";
+import { WorkspacePlugins } from "./workspacePlugins";
 import { runAskedBy, runStartTranscript } from "./runAskedBy";
 import { sessionSelectionFacts } from "./sessionSelectionFacts";
 import type { PiWebPlugin, PluginContributionKind, PluginSettings, QualifiedContributionId } from "./types";
@@ -62,6 +63,7 @@ export class PluginHost {
   /** What browser plugins read of the fleet, and the facts they hear (issue #57). Built before the registry, which opens one per plugin as it registers. */
   readonly fleet: PluginFleetHost;
   readonly registry: PluginRegistry;
+  private readonly workspacePlugins: WorkspacePlugins;
   /** The look of the page: the reader's choice of theme, painted under every frontend. The frontend starts it and hands it what it reads of this PI WEB's config. */
   readonly appearance: Appearance;
   /** The frontend's machine dialogs as far as it has them, with what the host does for every frontend. */
@@ -75,6 +77,7 @@ export class PluginHost {
   private readonly pluginRetry = createPluginLoadRetry((attempt) => this.retryMissingPlugins(attempt));
   /** The plugins each machine's manifest loaded into this page, so a toggle can dispose exactly those and never a core one. */
   private readonly externalPluginIds = new Map<string, Set<string>>();
+  private readonly modules = new Map<string, string>();
   private readonly pluginFollows = new Map<string, Promise<void>>();
   /** What `connection-changed` last told plugins, for which machine; undefined until the first open. */
   private announcedConnection: { readonly machineId: string; readonly connected: boolean } | undefined;
@@ -128,6 +131,8 @@ export class PluginHost {
         ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
       }),
     });
+    this.workspacePlugins = new WorkspacePlugins(this.registry, () => ports.pluginsChanged?.(),
+      (machine, id, error) => { this.notePluginLoadFailure(machine, id, error); });
     if (ports.corePlugin !== undefined) this.registry.register({ id: "core", plugin: ports.corePlugin });
   }
 
@@ -137,6 +142,7 @@ export class PluginHost {
     this.lifetime.abort();
     this.appearance.stop();
     this.pluginRetry.dispose();
+    this.workspacePlugins.dispose();
     this.registry.dispose();
     this.fleet.dispose();
   }
@@ -147,6 +153,7 @@ export class PluginHost {
 
   /** The reader's selection changed: plugins hear the documented `session-left` and `session-selected`. */
   selectionChanged(previous: Pick<AppState, "selectedMachine" | "selectedSession">, next: Pick<AppState, "selectedMachine" | "selectedSession">): void {
+    if (!this.closed()) this.workspacePlugins.select(this.client.state);
     const facts = sessionSelectionFacts({ machineId: selectedMachineId(previous), session: previous.selectedSession }, { machineId: selectedMachineId(next), session: next.selectedSession });
     for (const fact of facts) this.registry.emit(fact);
   }
@@ -213,6 +220,7 @@ export class PluginHost {
    */
   followPluginChanges(machineId: string): void {
     if (this.closed()) return;
+    if (machineId === selectedMachineId(this.client.state)) this.workspacePlugins.select(this.client.state, true);
     const previous = this.pluginFollows.get(machineId) ?? Promise.resolve();
     const next = previous.then(() => this.reconcilePagePlugins(machineId)).catch((error: unknown) => { console.warn(`Could not follow the plugin change on ${machineId}`, error); });
     this.pluginFollows.set(machineId, next);
@@ -241,6 +249,7 @@ export class PluginHost {
       signal: this.lifetime.signal,
       shouldLoadPlugin: (entry) => !this.registry.hasPlugin(machineScopedPluginId(machine.id, entry.id))
         && this.registry.shouldLoadRemotePlugin(entry.id, entry.machineSpecific),
+      replacing: (entry) => this.modules.has(machineScopedPluginId(machine.id, entry.id)),
       attempt,
     }))
       .then((loaded) => { if (loaded) this.loadedMachinePluginIds.add(machine.id); })
@@ -259,6 +268,7 @@ export class PluginHost {
     return this.registerExternalPlugins("PI WEB plugins", LOCAL_MACHINE_ID, () => loadExternalPlugins("pi-web-plugins/manifest.json", {
       signal: this.lifetime.signal,
       shouldLoadPlugin: (entry) => !this.registry.hasPlugin(entry.id),
+      replacing: (entry) => this.modules.has(entry.id),
       attempt,
     }));
   }
@@ -267,7 +277,8 @@ export class PluginHost {
     if (machineId === LOCAL_MACHINE_ID) {
       await this.registerExternalPlugins("PI WEB plugins", LOCAL_MACHINE_ID, () => loadExternalPlugins("pi-web-plugins/manifest.json", {
         signal: this.lifetime.signal,
-        shouldLoadPlugin: (entry) => !this.registry.hasPlugin(entry.id),
+        shouldLoadPlugin: (entry) => !this.registry.hasPlugin(entry.id) || this.modules.get(entry.id) !== entry.module,
+        replacing: (entry) => this.modules.has(entry.id),
       }));
       return;
     }
@@ -276,8 +287,9 @@ export class PluginHost {
     await this.registerExternalPlugins(`PI WEB plugins from ${machine.name}`, machineId, () => loadExternalPlugins(`api/machines/${encodeURIComponent(machineId)}/pi-web-plugins/manifest.json`, {
       machineId,
       signal: this.lifetime.signal,
-      shouldLoadPlugin: (entry) => !this.registry.hasPlugin(machineScopedPluginId(machineId, entry.id))
+      shouldLoadPlugin: (entry) => (!this.registry.hasPlugin(machineScopedPluginId(machineId, entry.id)) || this.modules.get(machineScopedPluginId(machineId, entry.id)) !== entry.module)
         && this.registry.shouldLoadRemotePlugin(entry.id, entry.machineSpecific),
+      replacing: (entry) => this.modules.has(machineScopedPluginId(machineId, entry.id)),
     }));
   }
 
@@ -326,6 +338,13 @@ export class PluginHost {
       const result = await load();
       if (this.closed()) return false;
       this.disposeUnlistedPlugins(machineId, result.listed);
+      for (const [id, module] of result.modules ?? []) {
+        const previous = this.modules.get(id);
+        if (previous !== undefined && previous !== module && this.externalPluginIds.get(machineId)?.has(id) === true) {
+          this.registry.disposePlugin(id);
+          this.externalPluginIds.get(machineId)?.delete(id);
+        }
+      }
       let complete = result.failures.length === 0;
       for (const failure of result.failures) {
         console.warn(`Failed to load PI WEB plugin ${failure.entry.id} (${failure.entry.module})`, failure.error);
@@ -336,6 +355,8 @@ export class PluginHost {
         if (this.registry.hasPlugin(registration.id)) continue;
         try {
           this.registry.register(registration);
+          const module = result.modules?.get(registration.id);
+          if (module !== undefined) this.modules.set(registration.id, module);
           this.externalPluginIds.set(machineId, new Set([...(this.externalPluginIds.get(machineId) ?? []), registration.id]));
           this.setPluginLoadFailure(machineId, registration.sourcePluginId ?? registration.id, undefined);
         } catch (error) {

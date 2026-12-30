@@ -2,6 +2,7 @@ import { errorMessage, isRecord } from "../../../shared/unknownValues.js";
 import crypto from "node:crypto";
 import { basename, join, resolve } from "node:path";
 import type { SessionUiEvent } from "../../../shared/apiTypes.js";
+import type { ReloadPhase } from "../../../shared/resourceSessions.js";
 import { builtinCommandOf, isDaemonCommandName, isPageCommandName, type DaemonCommandName, type UnavailableCommandName } from "../../../shared/builtinSlashCommands.js";
 import type { ClientCommandResult, ClientSession, ClientSessionTreeSnapshot } from "../../shared/types.js";
 import { expandHomePath } from "../workingDirectory.js";
@@ -58,12 +59,14 @@ export interface CommandEventPublisher {
 }
 
 /** Reported both by an immediate /reload and by one that ran off the queue. */
-const RELOAD_DONE_MESSAGE = "Session runtime resources reloaded. Extensions, skills, prompt templates, themes, and context/system prompt files are refreshed for this session. Reload the browser page separately for PI WEB browser plugin changes.";
+const RELOAD_DONE_MESSAGE = "Session runtime resources reloaded. Extensions, skills, prompt templates, themes, and context/system prompt files are refreshed for this session. PI WEB checks this workspace’s plugins separately.";
 
 export interface SessionCommandLifecycle<TSession extends CommandSession = CommandSession> {
   onCompactionStart?: (session: TSession) => void;
   onCompactionEnd?: (session: TSession, result: "success" | "error", detail?: string) => void;
   reloadSession?: (session: TSession) => Promise<void>;
+  reloadBlocked?: (session: TSession) => boolean;
+  onReload?: (session: TSession, phase: ReloadPhase, detail?: string) => void;
   getSessionTree?: (session: TSession) => ClientSessionTreeSnapshot | undefined;
   hasActiveWork?: (session: TSession) => boolean;
   isTreeNavigationActive?: (session: TSession) => boolean;
@@ -134,7 +137,8 @@ export class SessionCommandService<TSession extends CommandSession = CommandSess
    * the person, who then had to watch the session and remember. Holding the
    * intent is the same answer the queue gives a message sent while busy.
    */
-  private readonly pendingReloads = new Set<string>();
+  private readonly pendingReloads = new Map<string, TSession>();
+  private readonly reloading = new WeakSet<TSession>();
   /** Forwarded commands whose turns have shown the reader nothing yet. */
   private readonly silentCommandWatches = new Map<string, string>();
 
@@ -303,13 +307,19 @@ export class SessionCommandService<TSession extends CommandSession = CommandSess
     return { type: "done", message: "Compaction started…" };
   }
 
-  private async reload(session: TSession): Promise<ClientCommandResult> {
+  private reloadBlocked(session: TSession): boolean {
+    return this.hasActiveWork(session) || this.lifecycle.reloadBlocked?.(session) === true;
+  }
+
+  async reload(session: TSession): Promise<ClientCommandResult> {
     if (this.lifecycle.reloadSession === undefined) return { type: "unsupported", message: "/reload is not available for this session runtime." };
-    if (this.hasActiveWork(session)) {
+    if (this.reloading.has(session)) return { type: "done", deferred: true, message: "Reload already in progress." };
+    if (this.reloadBlocked(session)) {
       // Asking twice is not an error and must not queue twice: the second
       // /reload wants the same thing the first one is already waiting for.
-      const alreadyQueued = this.pendingReloads.has(session.sessionId);
-      this.pendingReloads.add(session.sessionId);
+      const alreadyQueued = this.pendingReloads.get(session.sessionId) === session;
+      this.pendingReloads.set(session.sessionId, session);
+      this.lifecycle.onReload?.(session, "waiting");
       return {
         type: "done",
         deferred: true,
@@ -319,13 +329,19 @@ export class SessionCommandService<TSession extends CommandSession = CommandSess
       };
     }
 
+    this.pendingReloads.delete(session.sessionId);
+    this.reloading.add(session);
+    this.lifecycle.onReload?.(session, "reloading");
     try {
       await this.lifecycle.reloadSession(session);
+      this.lifecycle.onReload?.(session, "applied");
+      return { type: "done", message: RELOAD_DONE_MESSAGE };
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      return { type: "unsupported", message: `Reload failed: ${message}` };
+      this.lifecycle.onReload?.(session, "failed", errorMessage(error));
+      return { type: "unsupported", message: `Reload failed: ${errorMessage(error)}` };
+    } finally {
+      this.reloading.delete(session);
     }
-    return { type: "done", message: RELOAD_DONE_MESSAGE };
   }
 
   /**
@@ -335,27 +351,24 @@ export class SessionCommandService<TSession extends CommandSession = CommandSess
    * in that case, so the check is repeated here rather than trusted.
    */
   runQueuedReload(session: TSession): void {
-    if (!this.pendingReloads.has(session.sessionId)) return;
-    if (this.hasActiveWork(session)) return;
-    const reloadSession = this.lifecycle.reloadSession;
-    if (reloadSession === undefined) {
-      this.pendingReloads.delete(session.sessionId);
-      return;
-    }
-    this.pendingReloads.delete(session.sessionId);
-    void reloadSession(session)
-      .then(() => {
-        this.events.publish(session.sessionId, { type: "command.output", level: "success", message: RELOAD_DONE_MESSAGE });
-      })
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        this.events.publish(session.sessionId, { type: "command.output", level: "error", message: `Reload failed: ${message}` });
-      });
+    const { sessionId } = session;
+    const queued = this.pendingReloads.get(sessionId);
+    if (queued === undefined) return;
+    if (queued !== session) return;
+    if (this.reloadBlocked(session)) return;
+    void this.reload(session).then((result) => {
+      if (result.type === "done" || result.type === "unsupported") {
+        this.events.publish(sessionId, { type: "command.output", level: result.type === "done" ? "success" : "error", message: result.message ?? RELOAD_DONE_MESSAGE });
+      }
+    });
   }
 
   /** Forget a queued reload for a session that is going away or being replaced. */
   cancelQueuedReload(sessionId: string): void {
-    if (!this.pendingReloads.delete(sessionId)) return;
+    const session = this.pendingReloads.get(sessionId);
+    if (!session) return;
+    this.pendingReloads.delete(sessionId);
+    this.lifecycle.onReload?.(session, "cancelled");
     this.events.publish(sessionId, { type: "command.output", level: "info", message: "Queued reload cancelled." });
   }
 

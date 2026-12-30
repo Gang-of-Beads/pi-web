@@ -18,6 +18,7 @@ export type { CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlo
 export interface PiWebPluginRegistration {
   id: PluginId;
   plugin: PiWebPlugin;
+  workspaceBinding?: { address: string; machineId: string; projectId: string; workspaceId: string; sessionId: string | undefined };
   /** From the serving machine's manifest, not from the plugin module. */
   bundled?: true;
   machineId?: string;

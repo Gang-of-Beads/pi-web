@@ -35,7 +35,9 @@ import { FileSessionUnreadPersistence, SessionUnreadStore, defaultSessionUnreadF
 import { ProjectScopedSpawnTargetResolver } from "./daemon/sessions/spawnTargetResolver.js";
 import { ProjectService } from "./shared/projects/projectService.js";
 import { ProjectStore, projectStorePath } from "./shared/storage/projectStore.js";
-import { projectPluginRoots } from "./shared/plugins/projectPluginRoots.js";
+import { isWorkspacePluginAddress } from "../shared/pluginIds.js";
+import { WorkspacePlugins } from "./daemon/plugins/workspacePlugins.js";
+import { registerWorkspacePluginRoutes } from "./daemon/plugins/workspacePluginRoutes.js";
 import { recordDeclaredAgentFacts } from "./daemon/sessions/declaredAgentFacts.js";
 import {
   eligibleWorkspaceProviderContributions,
@@ -50,7 +52,7 @@ import { SESSIOND_RUNTIME_CAPABILITIES } from "../shared/capabilities.js";
 import { piWebConfigPath, piWebDataDir, agentSessionDirEnvOverride, effectivePiWebConfig, maxUploadBytes, offlineModeEnabled, PI_CODING_AGENT_DIR_ENV, PI_CODING_AGENT_SESSION_DIR_ENV } from "../config.js";
 import { createActiveAgentProfileDescriptor } from "./daemon/activeAgentProfile.js";
 import { loadServerPluginRecoveryConfig } from "../serverPluginRecovery.js";
-import { PiWebPluginCatalog } from "./shared/piWebPluginCatalog.js";
+import { filterCatalogEntriesByRuns, PiWebPluginCatalog } from "./shared/piWebPluginCatalog.js";
 import { applyAgentHttpIdleTimeout } from "./daemon/agentHttpDispatcher.js";
 import { scrubNonAgentVisibleEnvKeys } from "./daemon/agentProcessEnvironment.js";
 import { claimSessiondStateOwnership, type SessiondStateOwnershipLostError } from "./daemon/sessiondStateOwnership.js";
@@ -67,6 +69,7 @@ import { sessionServiceDependencies } from "./daemon/sessionServiceDependencies.
 import { registerWorkspaceCatalogRoutes } from "./daemon/workspaces/workspaceCatalogRoutes.js";
 import { registerPluginBackendRoutes } from "./daemon/workspaces/pluginBackendRoutes.js";
 import { registerPluginOperationRoutes } from "./daemon/plugins/pluginOperationRoutes.js";
+import { registerResourceRoutes } from "./daemon/sessions/resourceRoutes.js";
 import { registerPluginReconcileRoute } from "./daemon/plugins/pluginReconcileRoute.js";
 import { registerWorkspaceRemovalRoutes } from "./daemon/workspaces/workspaceRemovalRoutes.js";
 import { createWorkspaceProviderRuntimeSnapshot } from "./shared/workspaces/workspaceCatalog.js";
@@ -97,7 +100,7 @@ if (agentSessionDirOverride !== undefined) {
 // session can tell it runs inside this pi-web instance. The session
 // environment facts below explain the precautions that follow from it.
 process.env[PI_WEB_SESSION_ENV] = "1";
-const app = Fastify({ logger: true, logController: new LogController({ disableRequestLogging: true }), bodyLimit: maxUploadBytes(daemonEnvironment, config) });
+const app = Fastify({ logger: true, routerOptions: { maxParamLength: 512 }, logController: new LogController({ disableRequestLogging: true }), bodyLimit: maxUploadBytes(daemonEnvironment, config) });
 startProcessLogging(app, "sessiond.log");
 if (deprecatedAgentInputs.length > 0) {
   app.log.warn({ deprecatedAgentInputs }, "deprecated agent configuration inputs detected; support will be removed in a future release");
@@ -124,10 +127,6 @@ const serverPluginCatalog = new PiWebPluginCatalog({
   cwd: process.cwd(),
   agentDir: activeAgentProfile.dir,
   configProvider: () => effectivePiWebConfig({ env: daemonEnvironment }).config,
-  projectPlugins: () => projectPluginRoots({
-    projectPaths: async () => (await daemonProjectStore.list()).map((project) => project.path),
-    agentDir: () => activeAgentProfile.dir,
-  }),
   warningSink: (message) => { app.log.warn({ component: "server-plugins" }, message); },
 });
 
@@ -144,8 +143,10 @@ async function requestShutdown(signal: NodeJS.Signals): Promise<void> {
   app.log.info({ signal }, "shutting down session daemon");
   await runtimeShutdown();
 }
-process.once("SIGINT", (signal) => { void requestShutdown(signal); });
-process.once("SIGTERM", (signal) => { void requestShutdown(signal); });
+/** A once-listener disappears before later plugin signal handlers run.
+ * signal-exit would then re-send the signal in the middle of the drain. */
+process.on("SIGINT", (signal) => { void requestShutdown(signal); });
+process.on("SIGTERM", (signal) => { void requestShutdown(signal); });
 
 /**
  * The session daemon is the long-lived owner of every active run. A plugin's
@@ -285,7 +286,12 @@ async function createSessionDaemonRuntime() {
   let factAttribution: CachedWorkspaceAttribution | undefined;
   const serverFacts = new DaemonServerFactFeed(() => factAttribution, app.log);
   const serverPlugins = await createServerPluginRuntime({
-    catalog: serverPluginCatalog,
+    catalog: {
+      snapshot: async (options) => {
+        const snapshot = await serverPluginCatalog.snapshot(options);
+        return { ...snapshot, plugins: filterCatalogEntriesByRuns(snapshot.plugins, ["daemon", "both"]) };
+      },
+    },
     ...(serverPluginRecovery.safeStart === undefined ? {} : { safeStart: serverPluginRecovery.safeStart }),
     logger: app.log,
     execFile: createServerPluginExecFile({ env: daemonEnvironment }),
@@ -370,6 +376,22 @@ async function createSessionDaemonRuntime() {
     const archiveStore = new SessionArchiveStore(defaultSessionArchiveFilePath(daemonEnvironment));
     const folderHolds = new FolderHolds();
     const terminals = new TerminalService(eventHub, workspaceActivity, folderHolds);
+    const workspacePlugins: WorkspacePlugins = new WorkspacePlugins({
+      agentDir: activeAgentProfile.dir,
+      facts: serverFacts,
+      resources: () => sessions.resources,
+      changed: () => { eventHub.publishRealtime({ type: "plugins.changed" }); },
+      resolve: async ({ projectId, workspaceId }) => {
+        const project = await projects.requireProject(projectId);
+        const listing = await workspaceProviders.resolve(project);
+        return listing.workspaces.find((item) => item.id === workspaceId && item.cwdMissing !== true)?.path;
+      },
+      runtime: {
+        logger: app.log,
+        execFile: createServerPluginExecFile({ env: daemonEnvironment }),
+        ...(serverPluginRecovery.safeStart === undefined ? {} : { safeStart: serverPluginRecovery.safeStart }),
+      },
+    });
     const sessions = new PiSessionService(eventHub, sessionServiceDependencies({
       modelRuntime: auth.runtime,
       agentDir: activeAgentProfile.dir,
@@ -380,7 +402,7 @@ async function createSessionDaemonRuntime() {
       workspaceActivity,
       logger: app.log,
       spawnTargets,
-      pluginBackgroundWork: (session) => serverPlugins.backgroundWork(session),
+      pluginBackgroundWork: async (session) => await serverPlugins.backgroundWork(session) + await workspacePlugins.backgroundWork(session),
       serverFacts,
       folderHolds,
       hostContributions: {
@@ -417,6 +439,7 @@ async function createSessionDaemonRuntime() {
         env: daemonEnvironment,
       }),
     }));
+    sessions.resources.onRetire((id) => { workspacePlugins.retire(id); });
     const projectRenames = new ProjectRenameService({
       agentDir: activeAgentProfile.dir,
       journalPath: renameJournalPath(piWebDataDir(daemonEnvironment)),
@@ -497,7 +520,7 @@ async function createSessionDaemonRuntime() {
               app.log.info({ waitedMs: Date.now() - startedAt }, "shutdown drain finished");
             }
           },
-          serverPlugins,
+          serverPlugins: { stop: async () => { await workspacePlugins.stop(); await serverPlugins.stop(); } },
           terminals,
           catalogRefresher,
           auth,
@@ -515,7 +538,7 @@ async function createSessionDaemonRuntime() {
       await stateOwnership.release();
       if (listenerLeftOpen) process.exit();
     };
-    return { eventHub, machineStatus, statusAttribution, auth, sessions, terminals, unreadStore, activeAgentProfile, runtimeComponent, ownService, catalogRefresher, serverPlugins, serverFacts, projects, workspaceProviders, workspaceProviderRuntime, workspaceRemovals, projectRenames, archiveStore, shutdown };
+    return { eventHub, machineStatus, statusAttribution, auth, sessions, terminals, unreadStore, activeAgentProfile, runtimeComponent, ownService, catalogRefresher, serverPlugins, workspacePlugins, serverFacts, projects, workspaceProviders, workspaceProviderRuntime, workspaceRemovals, projectRenames, archiveStore, shutdown };
   } catch (error) {
     try {
       await serverPlugins.stop();
@@ -526,7 +549,7 @@ async function createSessionDaemonRuntime() {
   }
 }
 
-function registerSessionDaemonRoutes({ eventHub, machineStatus, statusAttribution, auth, sessions, terminals, runtimeComponent, ownService, projects, serverPlugins, serverFacts, workspaceProviders, workspaceProviderRuntime, workspaceRemovals, projectRenames }: SessionDaemonRuntime): void {
+function registerSessionDaemonRoutes({ eventHub, machineStatus, statusAttribution, auth, sessions, terminals, runtimeComponent, ownService, projects, serverPlugins, workspacePlugins, serverFacts, workspaceProviders, workspaceProviderRuntime, workspaceRemovals, projectRenames }: SessionDaemonRuntime): void {
   registerMachineStatusRoutes(app, machineStatus);
   registerAuthRoutes(app, auth);
   registerSessionRoutes(app, sessions, eventHub);
@@ -570,10 +593,17 @@ function registerSessionDaemonRoutes({ eventHub, machineStatus, statusAttributio
     workspaces: workspaceProviders,
     providerRuntime: workspaceProviderRuntime,
   });
-  registerPluginOperationRoutes(app, serverPlugins);
+  registerResourceRoutes(app, sessions.resources);
+  registerWorkspacePluginRoutes(app, workspacePlugins);
+  registerPluginOperationRoutes(app, {
+    callOperation: (id, operation, input, signal) => isWorkspacePluginAddress(id)
+      ? workspacePlugins.call(id, operation, input, signal)
+      : serverPlugins.callOperation(id, operation, input, signal),
+  });
   registerServerFactRoute(app, serverFacts);
   registerPluginReconcileRoute(app, async () => {
     await serverPlugins.reconcile();
+    await workspacePlugins.reconcile();
     recordDeclaredAgentFacts(serverPlugins.declaredAgentFacts());
     sessions.recountBackgroundRuns();
     eventHub.publishRealtime({ type: "plugins.changed" });

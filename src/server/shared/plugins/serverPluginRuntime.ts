@@ -1,4 +1,6 @@
 import { pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { installedRevision, RevisionDirectories, type ModuleLease } from "./revisionDirectories.js";
 import { piWebDataDir } from "../../../config.js";
 import { createPluginScopedStorage } from "./pluginScopedStorage.js";
 import { parsePluginOperations, requirePluginOperation, UnknownPluginOperationError, type PluginOperationMap } from "./pluginOperations.js";
@@ -119,12 +121,17 @@ interface ActiveServerPlugin {
   machineRegistry?: { pluginId: string; registry: MachineRegistryContribution };
 }
 
+function fromLease(entry: PiWebPluginCatalogEntry, lease: ModuleLease): PiWebPluginCatalogEntry {
+  const module = requireServerModule(entry);
+  return { ...entry, packageRoot: lease.root, serverModule: { ...module, filePath: join(lease.root, module.path) } };
+}
+
 const DEFAULT_LIFECYCLE_TIMEOUT_MS = 10_000;
 
 /**
  * Resolves the desired catalog snapshot and activates its server entries. A later `reconcile`
  * reads the catalog again and turns plugins on or off live (B19 slice A); a new revision of a
- * running plugin, and a plugin that hands core a face, still wait for a restart.
+ * running plugin with a startup-bound contribution still waits for a restart.
  */
 export async function createServerPluginRuntime(
   options: CreateServerPluginRuntimeOptions,
@@ -140,6 +147,10 @@ const AWAITS_RESTART_MESSAGE = "turned on; takes effect after PI WEB restarts";
 
 export class ServerPluginRuntime {
   private readonly recordsById = new Map<string, ServerPluginRuntimeRecord>();
+  private readonly revisions = new RevisionDirectories();
+  private readonly leases = new Map<string, ModuleLease>();
+  private readonly restartOnly = new Set<string>();
+  private readonly bootRoutes = new Map<string, string>();
   private activePlugins: ActiveServerPlugin[] = [];
   private stopped = false;
   private reconcileTail: Promise<unknown> = Promise.resolve();
@@ -282,10 +293,19 @@ export class ServerPluginRuntime {
       if (this.stopped) return;
       const desired = desiredById.get(pluginId);
       const active = this.activePlugins.find((candidate) => candidate.entry.id === pluginId);
+      if (this.restartOnly.has(pluginId)) continue;
+      const previous = this.leases.get(pluginId);
+      const replaceable = previous !== undefined && active !== undefined && desired !== undefined
+        && (active.activation.routes?.length ?? 0) === 0 && active.contribution === undefined && active.machineRegistry === undefined
+        && desired.scope === active.entry.scope && desired.source === active.entry.source
+        && desired.runs === active.entry.runs && desired.settingsRevision === active.entry.settingsRevision;
+      const dependenciesChanged = replaceable && desired.enabled && desired.serverModule?.revision === active.entry.serverModule?.revision
+        && previous.revision !== await installedRevision(desired.packageRoot).catch(() => undefined);
       const step = reconcileStep({
         wanted: desired !== undefined && disabledReason(desired, this.safeStart) === undefined,
         active: active === undefined ? undefined : { hasFace: active.contribution !== undefined || active.machineRegistry !== undefined, revision: requireServerModule(active.entry).revision },
         desiredRevision: desired?.serverModule?.revision,
+        replaceable, dependenciesChanged,
       });
       await this.reconcileExecutors[step](desired, active);
     }
@@ -294,9 +314,54 @@ export class ServerPluginRuntime {
   private readonly reconcileExecutors: Readonly<Record<ReconcileStep, (desired: PiWebPluginCatalogEntry | undefined, active: ActiveServerPlugin | undefined) => Promise<void>>> = {
     keep: () => Promise.resolve(),
     "awaits-restart": () => Promise.resolve(),
-    enable: async (desired) => { if (desired !== undefined) await this.activateEntry(desired, "live"); },
-    disable: async (desired, active) => { if (active !== undefined) await this.deactivate(active, desired); },
+    enable: async (desired) => { if (desired !== undefined) await this.startEntry(desired, "live"); },
+    disable: async (desired, active) => {
+      if (!active) return;
+      await this.deactivate(active, desired);
+      if (this.restartOnly.has(active.entry.id)) return;
+      this.leases.get(active.entry.id)?.release();
+      this.leases.delete(active.entry.id);
+    },
+    replace: async (desired, active) => {
+      if (desired && active) await this.replace(desired, active);
+    },
   };
+
+  /** Check the candidate before closing the old gate. Providers and static
+   * routes are never rebound by a package change. */
+  private async replace(desired: PiWebPluginCatalogEntry, active: ActiveServerPlugin): Promise<void> {
+    const pluginId = desired.id;
+    const module = requireServerModule(desired);
+    const previous = this.leases.get(pluginId);
+    let candidate: ModuleLease | undefined;
+    try {
+      candidate = await this.revisions.acquire(desired.packageRoot, module.revision);
+      const next = fromLease(desired, candidate);
+      const loaded = await runBounded(pluginId, "import", this.lifecycleTimeoutMs, (signal) => this.importer(serverModuleUrl(next), signal));
+      parsePluginExport(loaded);
+      if (this.stopped) return;
+      await this.deactivate(active, desired);
+      if (this.recordsById.get(pluginId)?.state === "failed") return;
+      await this.activateEntry(next, "replace");
+      if (this.restartOnly.has(pluginId)) {
+        this.leases.set(pluginId, candidate);
+        candidate = undefined;
+        previous?.release();
+        return;
+      }
+      if (this.recordsById.get(pluginId)?.state !== "active") {
+        await this.activateEntry(active.entry, "live");
+        return;
+      }
+      this.leases.set(pluginId, candidate);
+      candidate = undefined;
+      previous?.release();
+    } catch (error) {
+      this.logger.warn({ pluginId, err: error }, "Server plugin revision was not activated");
+    } finally {
+      candidate?.release();
+    }
+  }
 
   /**
    * Turn one running plugin off: its gate refuses new calls and aborts the running ones, which get
@@ -305,7 +370,14 @@ export class ServerPluginRuntime {
    */
   private async deactivate(active: ActiveServerPlugin, desired: PiWebPluginCatalogEntry | undefined): Promise<void> {
     const pluginId = active.entry.id;
-    const [drained] = await Promise.all([active.gate.close(this.lifecycleTimeoutMs), this.closeFactChannel(active.factChannel)]);
+    const [drained, facts] = await Promise.all([active.gate.close(this.lifecycleTimeoutMs), this.closeFactChannel(active.factChannel)]);
+    if ((drained === "timed-out" || facts === "timed-out") && this.leases.has(pluginId)) {
+      this.restartOnly.add(pluginId);
+      this.recordsById.set(pluginId, recordFor(active.entry, {
+        state: "failed", name: active.plugin.name, phase: "stop", message: "Plugin calls did not settle. Restart before replacing this plugin.",
+      }));
+      return;
+    }
     if (drained === "timed-out") this.logger.warn({ pluginId }, "server plugin calls did not settle before stop");
     const stop = active.activation.stop?.bind(active.activation);
     let stopError: unknown;
@@ -323,6 +395,7 @@ export class ServerPluginRuntime {
       this.logger.info({ pluginId }, "server plugin turned off");
       return;
     }
+    this.restartOnly.add(pluginId);
     this.recordsById.set(pluginId, recordFor(entry, { state: "failed", name: active.plugin.name, phase: "stop", message: errorMessage(stopError) }));
     this.logger.error({ err: stopError, pluginId, phase: "stop" }, "server plugin stop failed");
   }
@@ -406,7 +479,7 @@ export class ServerPluginRuntime {
     const activePlugins = [...this.activePlugins].reverse();
     this.activePlugins = [];
     for (const active of activePlugins) {
-      await this.closeFactChannel(active.factChannel);
+      await Promise.all([active.gate.close(this.lifecycleTimeoutMs), this.closeFactChannel(active.factChannel)]);
       const stop = active.activation.stop?.bind(active.activation);
       if (stop === undefined) continue;
       try {
@@ -426,16 +499,41 @@ export class ServerPluginRuntime {
         this.logger.error({ err: error, pluginId: active.entry.id, phase: "stop" }, "server plugin stop failed");
       }
     }
+    this.leases.clear();
+    await this.revisions.dispose();
   }
 
   private async start(entries: readonly PiWebPluginCatalogEntry[]): Promise<void> {
     const serverEntries = entries
       .filter((entry) => entry.serverModule !== undefined)
       .sort((left, right) => left.id.localeCompare(right.id));
-    for (const entry of serverEntries) await this.activateEntry(entry);
+    for (const entry of serverEntries) await this.startEntry(entry, "boot");
   }
 
-  private async activateEntry(entry: PiWebPluginCatalogEntry, when: "boot" | "live" = "boot"): Promise<void> {
+  private async startEntry(entry: PiWebPluginCatalogEntry, when: "boot" | "live"): Promise<void> {
+    if (disabledReason(entry, this.safeStart) !== undefined || entry.scope === "bundled" || entry.scope === "project"
+      || !this.desiredSnapshot || this.importer !== importServerPluginModule) {
+      await this.activateEntry(entry, when);
+      return;
+    }
+    let lease: ModuleLease;
+    try {
+      lease = await this.revisions.acquire(entry.packageRoot, requireServerModule(entry).revision);
+    } catch (error) {
+      this.logger.warn({ pluginId: entry.id, err: error }, "Cannot stage plugin for live replacement");
+      if (when === "boot") {
+        await this.activateEntry(entry);
+        return;
+      }
+      this.recordsById.set(entry.id, recordFor(entry, { state: "disabled", message: AWAITS_RESTART_MESSAGE }));
+      return;
+    }
+    await this.activateEntry(fromLease(entry, lease), when);
+    if (this.recordsById.get(entry.id)?.state === "active" || this.restartOnly.has(entry.id)) this.leases.set(entry.id, lease);
+    else lease.release();
+  }
+
+  private async activateEntry(entry: PiWebPluginCatalogEntry, when: "boot" | "live" | "replace" = "boot"): Promise<void> {
     const disabledMessage = disabledReason(entry, this.safeStart);
     if (disabledMessage !== undefined) {
       this.recordsById.set(entry.id, recordFor(entry, { state: "disabled", message: disabledMessage }));
@@ -473,6 +571,10 @@ export class ServerPluginRuntime {
       })));
       phase = "validate";
       const loadedActivation = parseActivation(activationValue);
+      if ((entry.scope === "project" || when === "replace") && (loadedActivation.workspaceProvider || loadedActivation.machineRegistry || (loadedActivation.routes?.length ?? 0) > 0)) {
+        await this.rollbackStart(entry.id, loadedActivation);
+        throw new IncompatibleServerPluginError("Machine providers, registries and HTTP routes require a global installation and restart.");
+      }
       for (const unknownKey of unknownActivationKeys(activationValue)) {
         this.logger.warn({ pluginId: entry.id, key: unknownKey }, "server plugin activation carries an unknown field; the running host does not implement it");
       }
@@ -485,7 +587,10 @@ export class ServerPluginRuntime {
         await runBounded(entry.id, phase, this.lifecycleTimeoutMs, (signal) => start(signal));
       }
 
-      if (when === "live" && (loadedActivation.workspaceProvider !== undefined || loadedActivation.machineRegistry !== undefined)) {
+      const hasRoutes = (loadedActivation.routes?.length ?? 0) > 0;
+      if (when === "boot" && hasRoutes) this.bootRoutes.set(entry.id, requireServerModule(entry).revision);
+      if (when === "live" && (loadedActivation.workspaceProvider !== undefined || loadedActivation.machineRegistry !== undefined
+        || (hasRoutes && this.bootRoutes.get(entry.id) !== requireServerModule(entry).revision))) {
         await this.closeFactChannel(factChannel);
         const rollbackError = await this.rollbackStart(entry.id, loadedActivation);
         this.recordsById.set(entry.id, recordFor(entry, { state: "disabled", name: loadedPlugin.name, message: AWAITS_RESTART_MESSAGE }));
@@ -553,10 +658,10 @@ export class ServerPluginRuntime {
     return channel;
   }
 
-  private async closeFactChannel(channel: ServerFactChannel | undefined): Promise<void> {
+  private async closeFactChannel(channel: ServerFactChannel | undefined) {
     if (channel === undefined) return;
     this.factChannels.delete(channel);
-    await channel.close();
+    return await channel.close();
   }
 
   private async rollbackStart(pluginId: string, activation: ServerPluginActivation): Promise<unknown> {
@@ -566,6 +671,7 @@ export class ServerPluginRuntime {
       await runBounded(pluginId, "stop", this.lifecycleTimeoutMs, (signal) => stop(signal));
       return undefined;
     } catch (error) {
+      this.restartOnly.add(pluginId);
       return error;
     }
   }

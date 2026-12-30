@@ -32,10 +32,6 @@ import {
   type ProjectTrustEvent,
   type ProjectTrustEventResult,
   type ResourceDiagnostic,
-  CURRENT_SESSION_VERSION,
-  migrateSessionEntries,
-  parseSessionEntries,
-  type FileEntry,
 } from "@earendil-works/pi-coding-agent";
 import type { ModelChoiceScope, DeferredImageRef, ExtensionCompletionApplied, ExtensionCompletionItem, ExtensionCompletionSuggestions, ExtensionTerminalKey, TranscriptHead } from "../../../shared/apiTypes.js";
 import type { BackgroundWorkSession } from "../../../server-plugin-api.js";
@@ -47,7 +43,7 @@ import { readableMessageCount } from "./readableMessageCount.js";
 import { firstUserMessageOf } from "./sessionSummaryScanner.js";
 import { RETRY_REASON_SESSION_CLOSED, RetryRecoveries, retryRecoveryEventOf, type RetryRecoveryEffect } from "./retryRecovery.js";
 import { compactionFailureReason } from "./compactionFailure.js";
-import { CompactionGate, CompactionRefusal } from "./compactionGate.js";
+import { CompactionGate, CompactionRefusal, PreflightWithdrawal } from "./compactionGate.js";
 import { BranchStateMemo, branchStateKey } from "./branchStateMemo.js";
 import { pluginSurfacePresence } from "./pluginSurfaces.js";
 import type { SessionEventHub } from "../realtime/sessionEventHub.js";
@@ -130,7 +126,10 @@ import { returnToSteeringLane, watchTurnPreparation, type PreparingAgent, type T
 import { messageSentAt } from "./messageSentAt.js";
 import { lastSessionActivityAt, sessionTreeLeafMatches } from "./sessionEntryActivity.js";
 import { LOCAL_HOLD_ID_PREFIX, OwnedPromptQueue, dataDirInboxLocation, entryKey, listWaitingInboxes, memoryInboxLocation, type OwnedQueueEntry, type QueuedCommand } from "./ownedPromptQueue.js";
-import { branchFromFileEntries, isCurrentVersionFile } from "./fileBranch.js";
+import { SessionFileReads } from "./sessionFileReads.js";
+import { RevisionDirectories } from "../../shared/plugins/revisionDirectories.js";
+import { ResourceVersions } from "./resourceVersions.js";
+import { LiveResources } from "./liveResources.js";
 import { applyProviderSafeToolSchemas } from "./providerSafeToolSchema.js";
 import { buildTranscriptView } from "./subsessionTranscript.js";
 import { archiveInputFromListEntry, planSessionCleanup, summarizeSessionCleanupExecution, type NormalizedSessionCleanupRequest, type SessionCleanupPlan } from "./sessionCleanup.js";
@@ -743,6 +742,7 @@ interface PiExtensionBindings {
 }
 
 export interface PiAgentSession {
+  readonly resourceVersions?: ResourceVersions;
   modelRuntime: ModelRuntime;
   /**
    * Narrow read/write of the SDK `SettingsManager`, exposing the warning
@@ -1342,6 +1342,7 @@ export function piWebResourceLoaderOptions(
 
 function createDefaultRuntimeFactory(
   modelRuntime: ModelRuntime,
+  revisions: RevisionDirectories,
   appendSystemPromptSections: readonly string[] = [],
   extensionPaths: readonly string[] = [],
   extensionFactories: readonly InlineExtension[] = [],
@@ -1370,60 +1371,69 @@ function createDefaultRuntimeFactory(
     const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
     const extensionBus = new SessionExtensionBus();
     const launch = launches.launchFor(sessionManager, sessionStartEvent);
-    const services: AgentSessionServices = await createAgentSessionServices({
-      cwd,
-      agentDir,
-      modelRuntime,
-      settingsManager,
-      resourceLoaderOptions: { ...launchResourceLoaderOptions(resourceLoaderOptions, launch), eventBus: extensionBus.bus },
-      ...(projectTrustRequiring
-        ? {
-            resourceLoaderReloadOptions: {
-              resolveProjectTrust: async ({ extensionsResult }) =>
-                resolveWebProjectTrusted({
-                  cwd,
-                  trustStore: new ProjectTrustStore(agentDir),
-                  settingsManager,
-                  extensionsResult,
-                  onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message }),
-                }),
-            },
-          }
-        : {}),
-    });
-    const modelOptions = await resolveSessionModelOptions({
-      services,
-      hasExistingSession: sessionManager.buildSessionContext().messages.length > 0,
-      ...(initialModel === undefined ? {} : { initialModel }),
-      ...(initialThinkingLevel === undefined ? {} : { initialThinkingLevel }),
-    });
-    services.diagnostics.push(...modelOptions.diagnostics);
-    const customTools = createPiWebCustomToolDefinitions(cwd);
-    // Before any extension handler runs: a state published at session start is kept only if its channel is declared by then.
-    extensionBus.declare(busDeclarationsOf(services.resourceLoader.getExtensions().extensions.map((extension) => extension.path)).channels);
-    const result = await createAgentSessionFromServices({
-      services,
-      sessionManager,
-      customTools,
-      ...launchToolOptions(launch),
-      ...(sessionStartEvent === undefined ? {} : { sessionStartEvent }),
-      ...(modelOptions.model === undefined ? {} : { model: modelOptions.model }),
-      ...(modelOptions.thinkingLevel === undefined ? {} : { thinkingLevel: modelOptions.thinkingLevel }),
-      ...(modelOptions.scopedModels.length === 0 ? {} : { scopedModels: modelOptions.scopedModels }),
-    });
-    // Attach the debug-only model-surface capture to the SDK session itself:
-    // the narrow PiAgentSession interface declares it optional, real sessions
-    // carry it, test fakes legitimately do not.
-    const sdkSession = result.session;
-    if (process.env["PI_WEB_RAW_TOOL_SCHEMAS"] !== "1") applyProviderSafeToolSchemas(sdkSession);
-    const sessionWithCapture: typeof sdkSession & Pick<PiAgentSession, "captureModelSurface" | "extensionBus"> = Object.assign(sdkSession, {
-      extensionBus,
-      captureModelSurface: (): { systemPrompt: string; tools: readonly { name: string; description: string }[] } => ({
-        systemPrompt: sdkSession.systemPrompt,
-        tools: sdkSession.getAllTools().map((tool) => ({ name: tool.name, description: tool.description })),
-      }),
-    });
-    return { ...result, session: sessionWithCapture, services, diagnostics: [...projectTrustDiagnostics, ...services.diagnostics] };
+    const resourceVersions = new ResourceVersions(cwd, agentDir, settingsManager, revisions);
+    const trustOptions: NonNullable<CreateAgentSessionServicesOptions["resourceLoaderReloadOptions"]> = {
+      resolveProjectTrust: async ({ extensionsResult }) => {
+        const trusted = await resolveWebProjectTrusted({
+          cwd,
+          trustStore: new ProjectTrustStore(agentDir),
+          settingsManager,
+          extensionsResult,
+          onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message: resourceVersions.diagnostic(message) }),
+        });
+        if (trusted) await resourceVersions.includeProject();
+        return trusted;
+      },
+    };
+    try {
+      const services: AgentSessionServices = await resourceVersions.load(() => createAgentSessionServices({
+        cwd,
+        agentDir,
+        modelRuntime,
+        settingsManager,
+        resourceLoaderOptions: { ...launchResourceLoaderOptions(resourceLoaderOptions, launch), eventBus: extensionBus.bus },
+        ...(projectTrustRequiring ? { resourceLoaderReloadOptions: trustOptions } : {}),
+      }));
+      const reloadResources = services.resourceLoader.reload.bind(services.resourceLoader);
+      services.resourceLoader.reload = () => resourceVersions.load(() => reloadResources(trustOptions));
+      const modelOptions = await resolveSessionModelOptions({
+        services,
+        hasExistingSession: sessionManager.buildSessionContext().messages.length > 0,
+        ...(initialModel === undefined ? {} : { initialModel }),
+        ...(initialThinkingLevel === undefined ? {} : { initialThinkingLevel }),
+      });
+      services.diagnostics.push(...modelOptions.diagnostics);
+      const customTools = createPiWebCustomToolDefinitions(cwd);
+      // Before any extension handler runs: a state published at session start is kept only if its channel is declared by then.
+      extensionBus.declare(busDeclarationsOf(services.resourceLoader.getExtensions().extensions.map((extension) => extension.path)).channels);
+      const result = await createAgentSessionFromServices({
+        services,
+        sessionManager,
+        customTools,
+        ...launchToolOptions(launch),
+        ...(sessionStartEvent === undefined ? {} : { sessionStartEvent }),
+        ...(modelOptions.model === undefined ? {} : { model: modelOptions.model }),
+        ...(modelOptions.thinkingLevel === undefined ? {} : { thinkingLevel: modelOptions.thinkingLevel }),
+        ...(modelOptions.scopedModels.length === 0 ? {} : { scopedModels: modelOptions.scopedModels }),
+      });
+      // Attach the debug-only model-surface capture to the SDK session itself:
+      // the narrow PiAgentSession interface declares it optional, real sessions
+      // carry it, test fakes legitimately do not.
+      const sdkSession = result.session;
+      if (process.env["PI_WEB_RAW_TOOL_SCHEMAS"] !== "1") applyProviderSafeToolSchemas(sdkSession);
+      const sessionWithCapture: typeof sdkSession & Pick<PiAgentSession, "captureModelSurface" | "extensionBus"> = Object.assign(sdkSession, {
+        resourceVersions,
+        extensionBus,
+        captureModelSurface: (): { systemPrompt: string; tools: readonly { name: string; description: string }[] } => ({
+          systemPrompt: sdkSession.systemPrompt,
+          tools: sdkSession.getAllTools().map((tool) => ({ name: tool.name, description: tool.description })),
+        }),
+      });
+      return { ...result, session: sessionWithCapture, services, diagnostics: [...projectTrustDiagnostics, ...services.diagnostics] };
+    } catch (error) {
+      resourceVersions.release();
+      throw error;
+    }
   };
 }
 
@@ -1549,6 +1559,8 @@ export class PiSessionService implements SessionRouteService {
   private readonly active = new Map<string, ActiveSession<PiSessionRuntime>>();
   /** Transcript heads by session manager, valid while its leaf is the one they were computed at. */
   private readonly transcriptHeads = new WeakMap<object, { leafId: string | null; head: TranscriptHead }>();
+  private readonly sessionFiles = new SessionFileReads();
+  private readonly revisions = new RevisionDirectories();
   private readonly pendingSessionOpens = new Map<string, PendingSessionOpen>();
   private readonly creations = new SessionCreations();
   /** The phase a running startup last reported, so a joining repeat re-states it rather than a generic label. */
@@ -1579,6 +1591,7 @@ export class PiSessionService implements SessionRouteService {
   private readonly workspaceWatcher: WorkspaceWatcher;
   private readonly heartbeat: NodeJS.Timeout;
   private readonly commandService: SessionCommandService<PiAgentSession>;
+  readonly resources: LiveResources;
   /** Runtime-identity gate held while Pi may await abandoned-branch summarization. */
   private readonly treeNavigations = new WeakSet<PiAgentSession>();
   /** Counts async operations that may append an entry before they settle. */
@@ -1753,6 +1766,7 @@ export class PiSessionService implements SessionRouteService {
     this.unreadPublicationRetryDelayMs = this.unreadPublicationRetryInitialMs;
     this.createRuntime = deps.createRuntime ?? createDefaultRuntimeFactory(
       this.modelRuntime,
+      this.revisions,
       deps.hostContributions?.systemPromptSections ?? [],
       deps.hostContributions?.extensionPaths ?? [],
       [...(deps.hostContributions?.extensionFactories ?? []), newSessionSeamExtension((sessionId) => this.stopForNewSession(sessionId))],
@@ -1778,6 +1792,10 @@ export class PiSessionService implements SessionRouteService {
           this.publishStatus(session);
         },
         reloadSession: (session) => this.reloadSessionRuntime(session),
+        reloadBlocked: (session) => this.reloadBlocked(session),
+        onReload: (session, phase, detail) => {
+          if (this.resources.mark(session, phase, detail)) this.events.publishRealtime({ type: "plugins.changed" });
+        },
         getSessionTree: (session) => {
           if (typeof session.sessionManager.getTree !== "function" || typeof session.navigateTree !== "function") return undefined;
           return projectSessionTree(session.sessionManager.getTree(), session.sessionManager.getLeafId());
@@ -1811,6 +1829,12 @@ export class PiSessionService implements SessionRouteService {
         readPiChangelog: () => readFile(join(getPackageDir(), "CHANGELOG.md"), "utf8"),
       },
       { listSessionNames: (cwd) => this.listSessionNames(cwd) },
+    );
+    this.resources = new LiveResources(
+      () => [...this.active.values()].map((entry) => entry.runtime.session).filter((s) => !this.archivedRuntimes.has(s)),
+      this.commandService,
+      (session) => this.hasActiveWork(session) || this.reloadBlocked(session),
+      folderSessionLabel,
     );
   }
 
@@ -2014,6 +2038,7 @@ export class PiSessionService implements SessionRouteService {
         await active.runtime.dispose();
       }
     }));
+    await this.revisions.dispose();
     await this.publishUnreadMutations([]);
   }
 
@@ -3039,7 +3064,7 @@ export class PiSessionService implements SessionRouteService {
     const open = this.activeForRef(ref)?.runtime.session;
     if (open !== undefined) return this.openTranscriptPage(open, page);
     const closed = await this.closedSessionFile(ref);
-    const branch = closed === undefined ? undefined : await closedBranch(closed.path);
+    const branch = closed === undefined ? undefined : await this.sessionFiles.branch(closed.path);
     if (branch !== undefined) return transcriptPage(branch, page);
     const session = await this.getOrOpen(ref);
     return this.openTranscriptPage(session, page);
@@ -3135,10 +3160,8 @@ export class PiSessionService implements SessionRouteService {
     if (active !== undefined) return this.openTranscriptPage(active.runtime.session, page);
     const listed = await this.sessionManager.findSession(ref.cwd, ref.id);
     if (listed === undefined) return undefined;
-    const entries = await readSessionFileEntries(listed.path);
-    if (entries === undefined) return undefined;
-    migrateSessionEntries(entries);
-    return transcriptPage(branchFromFileEntries(entries), page);
+    const branch = await this.sessionFiles.branch(listed.path, "plugin");
+    return branch === undefined ? undefined : transcriptPage(branch, page);
   }
 
   /**
@@ -3158,7 +3181,7 @@ export class PiSessionService implements SessionRouteService {
     if (open !== undefined) return { page: this.openTranscriptPage(open, page), stream: this.streamSnapshotOf(open) };
     const file = await this.closedSessionFile(ref);
     const stream = file === undefined ? undefined : { ...this.streamPosition(file.id), partial: null };
-    const branch = file === undefined ? undefined : await closedBranch(file.path);
+    const branch = file === undefined ? undefined : await this.sessionFiles.branch(file.path);
     if (stream === undefined || branch === undefined) return { page: await this.messages(ref, page), stream: await this.streamSnapshot(ref) };
     return { page: transcriptPage(branch, page), stream };
   }
@@ -3173,7 +3196,7 @@ export class PiSessionService implements SessionRouteService {
     const open = this.activeForRef(ref)?.runtime.session;
     if (open !== undefined) return findDeferredImage(allEntriesOf(open), image);
     const closed = await this.closedSessionFile(ref);
-    const entries = closed === undefined ? undefined : await closedEntries(closed.path);
+    const entries = closed === undefined ? undefined : await this.sessionFiles.entries(closed.path);
     if (entries !== undefined) return findDeferredImage(entries, image);
     return findDeferredImage(allEntriesOf(await this.getOrOpen(ref)), image);
   }
@@ -3723,7 +3746,7 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * A session the daemon does not hold, known from its file as a closed session's transcript read
-   * knows it (`closedSessionFile`, `closedBranch`): no file is a session that does not exist (404),
+   * knows it (`closedSessionFile`, `sessionFiles.branch`): no file is a session that does not exist (404),
    * as opening it would answer, and the file's branch names every identity already committed, so a
    * resend of one is answered and never queued again. Undefined when the daemon holds the session,
    * or the file is not one the SDK reads as it is (an older version, which opening migrates): the
@@ -3734,7 +3757,7 @@ export class PiSessionService implements SessionRouteService {
     await this.closingSessions.get(ref.id)?.catch(() => undefined);
     const file = await this.sessionManager.resolveSessionFile(ref.cwd, ref.id);
     if (file === undefined) throw new SessionNotFoundError();
-    const branch = await closedBranch(file.path);
+    const branch = await this.sessionFiles.branch(file.path, "delivery");
     if (branch === undefined || this.activeForRef(ref) !== undefined) return undefined;
     const committed = committedClientMessageIds(branch);
     return { sessionId: file.id, cwd: file.cwd, committed: () => committed };
@@ -4082,24 +4105,28 @@ export class PiSessionService implements SessionRouteService {
       if (!handoffEnters(this.liveRunState(session), behavior ?? "direct", extension)) throw new Error("The agent is already processing or settling another entry.");
       const invoke = (): Promise<void> => {
         if (extension && entry.clientMessageId !== undefined) this.acceptanceLedger.settle(sessionId, entry.clientMessageId, "consumed");
-        return session.prompt(text, {
+        const options: PromptOptions = {
           ...(behavior === undefined ? {} : { streamingBehavior: behavior }),
           ...(images.length === 0 ? {} : { images }),
           ...(current === "prepared" ? { source: "extension", expandPromptTemplates: false } : {}),
           preflightResult,
-        });
+        };
+        return gate && entry.clientMessageId !== undefined && !extension
+          ? gate.submit(entry.clientMessageId, text, options) : session.prompt(text, options);
       };
       return extension ? this.runCommandHandler(sessionId, entry.command?.clientMessageId, invoke) : invoke();
     };
+    const gate = behavior === undefined && !isCommand ? this.compactionGates.get(session) : undefined;
     const settled = this.runSessionEntryMutation(session, "send a prompt", send).then(
       () => ({ verdict: "handed" as const, message: "" }),
       (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        return { verdict: refusalKind(message), message, compaction: error instanceof CompactionRefusal };
+        return { verdict: refusalKind(message), message, compaction: error instanceof CompactionRefusal, withdrawn: error instanceof PreflightWithdrawal };
       },
     );
     if (behavior === "steer" && isCommand) markHanded();
     const verdict = await Promise.race([handed, settled.then((result) => result.verdict)]);
+    gate?.handed();
     if (verdict === "handed") {
       void settled.then((result) => { this.afterHandoff(session, entry, { ...result, committed, landed }, watchers); });
       return "handed";
@@ -4108,6 +4135,7 @@ export class PiSessionService implements SessionRouteService {
     const refusal = await settled;
     this.releaseHandoff(sessionId, entry, landed, queue);
     if (verdict === "transient") return "transient";
+    if ("withdrawn" in refusal && refusal.withdrawn) return "terminal";
     if ("compaction" in refusal && refusal.compaction) this.refuseAccepted(sessionId, entry, refusal.message);
     else this.refuseScopedHandoff(session, entry, refusal.message, queue);
     return "terminal";
@@ -5177,17 +5205,19 @@ export class PiSessionService implements SessionRouteService {
    * drops whatever the old extensions' shutdown handlers wrote.
    */
   private async reloadSessionRuntime(session: PiAgentSession): Promise<void> {
-    if (this.hasActiveWork(session)) throw new Error("Stop current session activity before reloading");
+    if (!this.isCurrentActiveSession(session) || this.hasActiveWork(session) || this.reloadBlocked(session)) throw new Error("Stop current session activity before reloading");
     await this.runTreeExclusiveOperation(
       [{ sessionId: session.sessionId, session }],
       "Stop current session activity before reloading",
       async () => {
+        const verify = await this.resources.check(session);
         this.publishActivity(session, "reloading resources", "opening");
         this.extensionStanding.get(session)?.clear();
         this.extensionOrigins.forget();
         const priorGeneration = this.notificationGenerationBySession.get(session);
         let candidateGeneration: SessionNotificationGeneration | undefined;
         try {
+          session.resourceVersions?.guardReload(verify);
           await session.reload({
             beforeSessionStart: () => {
               session.extensionBus?.forget();
@@ -5203,6 +5233,9 @@ export class PiSessionService implements SessionRouteService {
           if (candidateGeneration !== undefined) {
             this.publishNotificationMutations(this.notificationStore.commitReplacement(candidateGeneration));
           }
+          candidateGeneration = undefined;
+          const errors = session.resourceLoader.getExtensions?.().errors ?? [];
+          if (errors.length > 0) throw new Error(`Some extensions did not load: ${errors.map((item) => `${session.resourceVersions?.diagnostic(item.path) ?? item.path}: ${item.error}`).join("; ")}`);
           this.publishActivity(session, "resources reloaded", "idle");
           this.publishStatus(session);
         } catch (error: unknown) {
@@ -5215,6 +5248,8 @@ export class PiSessionService implements SessionRouteService {
           this.events.publish(session.sessionId, { type: "session.error", message });
           this.publishStatus(session);
           throw error;
+        } finally {
+          session.resourceVersions?.guardReload(undefined);
         }
       },
     );
@@ -5553,10 +5588,21 @@ export class PiSessionService implements SessionRouteService {
     const session = await this.getOrOpen(ref);
 
     const owned = await this.ownedQueue.recall(session.sessionId, { ...(target.clientMessageId === undefined ? {} : { clientMessageId: target.clientMessageId }), ...(target.kind === undefined ? {} : { lane: target.kind }), text: target.text });
-    if (owned !== undefined) {
-      this.withdraw(session, owned.clientMessageId);
+    const id = target.clientMessageId;
+    if (owned !== undefined || (id !== undefined && this.servesSessionId(session) && await this.compactionGates.get(session)?.withdraw(id) === true)) {
+      this.withdraw(session, owned?.clientMessageId ?? id);
       this.publishStatus(session);
       return { recalled: true, status: this.statusFromSession(session) };
+    }
+    if (id !== undefined) {
+      const outcome = this.acceptanceLedger.outcomesFor(session.sessionId, [id])[id];
+      if (outcome !== undefined && !SETTLEABLE[outcome]) return { recalled: outcome === "withdrawn", status: this.statusFromSession(session) };
+      if (outcome !== "pending" && !this.ownedQueue.handed(session.sessionId).some((entry) => entry.clientMessageId === id)
+        && !this.queuedMessages(session).some((entry) => entry.clientMessageId === id)) {
+        const removed = !committedClientMessageIds(session.sessionManager.getBranch()).has(id) && this.acceptanceLedger.tombstone(session.sessionId, id);
+        if (removed) this.withdraw(session, id);
+        return { recalled: removed, status: this.statusFromSession(session) };
+      }
     }
 
     // Inside the session-entry mutation, because the queue is empty in the
@@ -6215,7 +6261,15 @@ export class PiSessionService implements SessionRouteService {
       await this.abortStampingCommits(active.runtime.session);
       await this.notices.commit(active.runtime.session);
     } finally {
-      if (!this.tornDownSessions.has(active.runtime.session)) await active.runtime.dispose();
+      const session = active.runtime.session;
+      if (!this.tornDownSessions.has(session)) {
+        try {
+          await active.runtime.dispose();
+        } finally {
+          this.resources.retire(session);
+          session.resourceVersions?.release();
+        }
+      }
     }
   }
 
@@ -6552,7 +6606,12 @@ export class PiSessionService implements SessionRouteService {
       startup.report(STARTUP_PHASE_EXTENSIONS);
       await this.bindSessionExtensions(runtime.session, notificationGeneration);
       await this.bindRuntime(active);
-      runtime.setBeforeSessionInvalidate(() => { this.tornDownSessions.add(runtime.session); });
+      runtime.setBeforeSessionInvalidate(() => {
+        this.commandService.cancelQueuedReload(runtime.session.sessionId);
+        this.resources.retire(runtime.session);
+        runtime.session.resourceVersions?.release();
+        this.tornDownSessions.add(runtime.session);
+      });
       runtime.setRebindSession(async (session) => {
         const priorGeneration = notificationGeneration;
         let candidateGeneration: SessionNotificationGeneration | undefined;
@@ -6630,6 +6689,7 @@ export class PiSessionService implements SessionRouteService {
         await runtime.session.abort();
       } finally {
         await runtime.dispose();
+        runtime.session.resourceVersions?.release();
       }
       throw error;
     }
@@ -7215,6 +7275,7 @@ export class PiSessionService implements SessionRouteService {
       // latch may not fire. The heartbeat re-checks once the session settles.
       this.updateSubsessionTracking(session);
       this.pumpInbox(session);
+      this.commandService.runQueuedReload(session);
       const activity = this.activities.get(session.sessionId);
       if (!this.hasActiveWork(session)) {
         if (activity?.phase === "active") this.publishStatus(session, "if-changed");
@@ -7235,6 +7296,12 @@ export class PiSessionService implements SessionRouteService {
       isStreaming: session.isStreaming,
       pendingMessageCount: this.pendingMessageCount(session),
     });
+  }
+
+  private reloadBlocked(session: PiAgentSession): boolean {
+    return this.pendingExtensionDialogStore.pendingDialogs(session.sessionId).length > 0
+      || (this.backgroundRunCounts.get(session.sessionId) ?? 0) > 0
+      || this.workingSubsessionIds(session.sessionId).length > 0;
   }
 
   private hasActiveWork(session: PiAgentSession): boolean {
@@ -7514,10 +7581,6 @@ export class PiSessionService implements SessionRouteService {
     const step = this.steps.get(session.sessionId)?.step;
     const stale = this.activities.get(session.sessionId)?.phase === "active" || (step !== undefined && step.kind !== "idle");
     if (!stale || this.hasActiveWork(session)) return;
-    // Same edge, second path: this runs off the heartbeat, so it also covers a
-    // session that fell idle without emitting a terminal event (an aborted run,
-    // a bash command that ended between beats).
-    this.commandService.runQueuedReload(session);
     this.steps.set(session.sessionId, { step: IDLE_STEP, since: new Date().toISOString() });
     this.publishActivity(session, "idle", "idle");
   }
@@ -8412,21 +8475,6 @@ function historyMessagesFromEntries(entries: readonly unknown[]): unknown[] {
   return branchMessages(entries).map(boundToolResultMessage);
 }
 
-/**
- * A transcript page with the head it was read at, each message naming its entry.
- *
- * Ids are attached to the page's slice only: a 69k-message branch is not copied a second time
- * to label messages nobody asked for.
- */
-/** A session file's entries as the SDK parses them, or undefined when it cannot be read. */
-async function readSessionFileEntries(path: string): Promise<FileEntry[] | undefined> {
-  try {
-    return parseSessionEntries(await readFile(path, "utf8"));
-  } catch {
-    return undefined;
-  }
-}
-
 /** What a session's extensions draw with, when its runtime is open: their renderers and its directory. */
 interface TranscriptDrawing {
   readonly renderers: ExtensionRenderers;
@@ -8445,6 +8493,9 @@ const PI_DEFAULT_OUTPUT_PAD = 1;
  * become rows, and the page's custom rows and extension tool rows carry what the extensions draw
  * for them. Only the page's slice is drawn. A session read without its runtime has none
  * (pi-insertion-points.md).
+ *
+ * The page includes the head it was read at. Ids are attached to its slice only, so a
+ * 69k-message branch is not copied a second time to label messages nobody asked for.
  */
 function transcriptPage(entries: readonly unknown[], page?: { before?: number; limit?: number }, drawing?: TranscriptDrawing, retrying?: ReadonlySet<string>): ClientMessagePage {
   const rows = branchTranscript(entries, shownEntriesOf(drawing?.renderers), retrying);
@@ -8804,22 +8855,6 @@ function stringifyPrimitive(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
   return "";
-}
-
-/**
- * A closed session's branch read from its file the way the SDK reads it, or undefined when the
- * file is unreadable or not a current-version file: an older one takes the runtime path, which
- * migrates it on disk (P2 slice c).
- */
-async function closedBranch(path: string): Promise<ReturnType<typeof branchFromFileEntries> | undefined> {
-  const entries = await closedEntries(path);
-  return entries === undefined ? undefined : branchFromFileEntries(entries);
-}
-
-/** A closed session's entries, off-branch ones included, when its file is a current-version file the SDK reads as it is. */
-async function closedEntries(path: string): Promise<FileEntry[] | undefined> {
-  const entries = await readSessionFileEntries(path);
-  return entries !== undefined && isCurrentVersionFile(entries, CURRENT_SESSION_VERSION) ? entries : undefined;
 }
 
 /** Every entry a held session has, off-branch ones included, so an image on a branch left behind still answers. */

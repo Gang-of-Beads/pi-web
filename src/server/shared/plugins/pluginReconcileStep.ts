@@ -1,13 +1,10 @@
 /**
  * What a live reconcile does to one server plugin (B19 slice A), decided in one place.
  *
- * A Settings toggle now applies in the running process instead of waiting for a restart. Two
- * changes still wait for one, and say so through the plugin card's "Restart required": a plugin
- * that handed core a face (a workspace provider or a machine registry), because core wired that
- * face in at boot (owner question 22); and a new revision of a running plugin, which the slice
- * does not swap live.
+ * Machine providers and registered HTTP routes have startup-bound ownership.
+ * Operation-only revisions can change without rebuilding the machine.
  */
-export type ReconcileStep = "keep" | "enable" | "disable" | "awaits-restart";
+export type ReconcileStep = "keep" | "enable" | "disable" | "replace" | "awaits-restart";
 
 export interface ReconcileFacts {
   /** The catalog wants this plugin running (enabled, allowed by safe start, still installed). */
@@ -16,6 +13,8 @@ export interface ReconcileFacts {
   readonly active: { readonly hasFace: boolean; readonly revision: string } | undefined;
   /** The catalog's revision of the plugin's server module, when it is still installed. */
   readonly desiredRevision: string | undefined;
+  readonly replaceable: boolean;
+  readonly dependenciesChanged: boolean;
 }
 
 export function reconcileStep(facts: ReconcileFacts): ReconcileStep {
@@ -23,5 +22,6 @@ export function reconcileStep(facts: ReconcileFacts): ReconcileStep {
   if (active === undefined) return wanted ? "enable" : "keep";
   if (active.hasFace) return wanted && facts.desiredRevision === active.revision ? "keep" : "awaits-restart";
   if (!wanted) return "disable";
-  return facts.desiredRevision === active.revision ? "keep" : "awaits-restart";
+  if (facts.desiredRevision === active.revision && !facts.dependenciesChanged) return "keep";
+  return facts.replaceable ? "replace" : "awaits-restart";
 }

@@ -168,7 +168,7 @@ Either works, but PI WEB is most useful on a machine that stays on. A remote dev
 
 ## Can I use local plugins with an installed PI WEB?
 
-Yes. Put trusted plugin packages in `~/.pi-web/plugins/<plugin-id>/`, or symlink a development folder there (`$PI_WEB_DATA_DIR/plugins` when `PI_WEB_DATA_DIR` is set). A browser-only change needs a tab reload. A change to a plugin's server entry needs a [session daemon restart](install.md#restart-the-session-daemon) and then a reload; the restart can interrupt active sessions. See [Plugins](plugins.md).
+Yes. Put trusted plugin packages in `~/.pi-web/plugins/<plugin-id>/`, or symlink a development folder there (`$PI_WEB_DATA_DIR/plugins` when `PI_WEB_DATA_DIR` is set). For files edited outside PI WEB, reload the page and check the active revision in Settings. See [Plugins](plugins.md#choose-which-sessions-reload) for project-local plugins and when to restart.
 
 ## A worktree I created or deleted outside PI WEB is missing or still listed
 

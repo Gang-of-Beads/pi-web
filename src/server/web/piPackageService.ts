@@ -1,7 +1,9 @@
-import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { join, resolve } from "node:path";
+import { DefaultPackageManager } from "@earendil-works/pi-coding-agent";
 import type { PiPackageInfo, PiPackageMutationAction, PiPackageMutationResponse, PiPackageScope, PiPackagesResponse } from "../../shared/apiTypes.js";
 import { requireActiveAgentProfile, type ActiveAgentProfileProvider } from "./activeAgentProfileProvider.js";
-import { piPackageSourceFacts } from "./piPackageUpdateCheck.js";
+import { packageSettings } from "./packageSettings.js";
+import { packageIdentity, piPackageSourceFacts } from "../shared/piPackageSource.js";
 
 /**
  * A source at one exact version: an npm package at a version, or a git checkout at a full commit,
@@ -165,15 +167,42 @@ export function createActiveProfilePiPackageService(activeAgentProfile: ActiveAg
   return new ActiveProfilePiPackageService(activeAgentProfile, (agentDir) => createDefaultPiPackageService(cwd, agentDir));
 }
 
-export function createDefaultPiPackageService(cwd: string, agentDir: string): PiPackageService {
-  const settingsManager = SettingsManager.create(cwd, agentDir);
+export function createDefaultPiPackageService(cwd: string, agentDir: string, scope: PiPackageScope = "user"): PiPackageService {
+  const local = scope === "project";
+  const settingsManager = packageSettings(cwd, agentDir, local);
+  const users = settingsManager.getGlobalSettings.bind(settingsManager);
+  const projectDir = join(cwd, ".pi");
+  const delta = (source: string): boolean => {
+    if (!local) return false;
+    const key = packageIdentity(source, projectDir);
+    return settingsManager.getProjectSettings().packages?.some((pkg) => typeof pkg === "object" && pkg.autoload === false && packageIdentity(pkg.source, projectDir) === key) === true
+      && users().packages?.some((pkg) => packageIdentity(typeof pkg === "string" ? pkg : pkg.source, agentDir) === key) === true;
+  };
+  if (local) settingsManager.getGlobalSettings = () => ({ ...users(), packages: [] });
   const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
   return new DefaultPiPackageService({
     listConfiguredPackages: () => manager.listConfiguredPackages(),
-    install: (source) => manager.install(source),
-    installAndPersist: (source, options) => manager.installAndPersist(source, options),
-    removeAndPersist: (source, options) => manager.removeAndPersist(source, options),
-    update: (source) => manager.update(source),
-    flush: () => settingsManager.flush(),
+    install: (source) => manager.install(source, { local }),
+    installAndPersist: (source) => {
+      if (delta(source)) throw new Error("This workspace filters a user package. Change the user installation instead.");
+      return manager.installAndPersist(source, { local });
+    },
+    removeAndPersist: (source, options) => {
+      if ((options?.local === true) !== local) throw new Error("Open the workspace that owns this package before removing it.");
+      if (delta(source)) return Promise.resolve(manager.removeSourceFromSettings(source, { local }));
+      const selected = piPackageSourceFacts(source).kind === "local"
+        ? manager.getInstalledPath(source, scope) ?? resolve(local ? join(cwd, ".pi") : agentDir, source)
+        : source;
+      return manager.removeAndPersist(selected, { local });
+    },
+    update: (source) => {
+      if (local && (source === undefined || delta(source))) throw new Error("Choose an independently installed workspace package.");
+      return manager.update(source);
+    },
+    flush: async () => {
+      await settingsManager.flush();
+      const [failure] = settingsManager.drainErrors();
+      if (failure) throw failure.error;
+    },
   });
 }

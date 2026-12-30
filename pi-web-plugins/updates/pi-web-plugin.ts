@@ -90,6 +90,9 @@ interface UpdatesPluginState {
   /** Machines whose "About this machine" row and whose settled extensions are open. */
   readonly aboutOpen: Set<string>;
   readonly restOpen: Set<string>;
+  readonly folded: Set<string>;
+  readonly onlyNew: Set<string>;
+  readonly refresh: Map<string, number>;
   /** The last status each machine's page or pop-up read, of any shape: what an update or a restart asks first. */
   readonly lastStatus: Map<string, unknown>;
   rerenderPage: (() => void) | undefined;
@@ -119,6 +122,11 @@ function updaterFor(state: UpdatesPluginState, context: PluginActivationContext,
   const confirm = ui.confirm;
   const created = createPiPackageUpdater({
     machineId,
+    adopt: () => !state.onlyNew.has(machineId),
+    adoptBatch: async (sources) => {
+      await fetchJson(`api/machines/${encodeURIComponent(machineId)}/session-resources`, { method: "POST", body: { action: "adopt", sources } });
+    },
+    installed: () => { state.refresh.set(machineId, (state.refresh.get(machineId) ?? 0) + 1); },
     fetchJson,
     describeError: packageFailureWords(ui.describeError),
     askFirst: async () => !onMobileData(state, machineId) || confirm === undefined || await confirm({ title: "Update on mobile data?", message: MOBILE_DATA_WARNING, confirmLabel: "Update" }),
@@ -376,6 +384,7 @@ function pageActions(context: GlobalPanelContext, activation: PluginActivationCo
     checking: state.checking.has(machineId),
     check: check === undefined ? undefined : () => {
       state.checking.add(machineId);
+      state.refresh.set(machineId, (state.refresh.get(machineId) ?? 0) + 1);
       rerender();
       void check().catch(() => undefined).finally(() => {
         state.checking.delete(machineId);
@@ -444,7 +453,34 @@ function renderUpdatesPanel(html: HtmlTemplateTag, activation: PluginActivationC
     state.considerOffer?.(machineStatus);
   }
   const status = machineStatus ?? fallbackDockerStatus(runtimeHint);
-  return ui.renderList(updatesPageModel(status, pageActions(context, activation, ui, state), localClockTime));
+  const model = updatesPageModel(status, pageActions(context, activation, ui, state), localClockTime);
+  if (typeof customElements === "undefined" || !customElements.get("pi-session-resources")) return ui.renderList(model);
+  const machine = context.machine.id;
+  const current = context.state?.selectedSession?.id ?? "";
+  const workspace = context.state?.selectedWorkspace;
+  const refresh = state.refresh.get(machine) ?? 0;
+  const resourceGroup = (project: boolean) => {
+    const key = project ? JSON.stringify([machine, workspace?.projectId, workspace?.id, workspace?.path]) : machine;
+    return {
+      id: project ? "workspace-extensions" : "user-sessions",
+      heading: project ? "Workspace extensions" : "Session resources",
+      rows: [{
+        id: "resources",
+        title: project ? workspace?.label ?? "Workspace" : "User packages · sessions",
+        expansion: {
+          expanded: !state.folded.has(key),
+          onToggle: toggleIn(state.folded, key, () => { context.host.requestRender(); }),
+          body: () => html`<pi-session-resources .machineId=${machine} .workspace=${project ? workspace : undefined}
+            .currentSession=${current} .refreshKey=${refresh} .onlyNew=${state.onlyNew.has(key)}
+            .onAdopt=${(value: boolean) => { if (value) state.onlyNew.delete(key); else state.onlyNew.add(key); }}></pi-session-resources>`,
+        },
+      }],
+    };
+  };
+  const groups = model.groups.flatMap((group) => group.id === "pi-packages"
+    ? [group, resourceGroup(false), ...(workspace === undefined ? [] : [resourceGroup(true)])]
+    : [group]);
+  return ui.renderList({ ...model, groups });
 }
 
 function machineName(context: PluginActivationContext, machineId: string): string {
@@ -629,7 +665,7 @@ const plugin: PiWebPlugin = {
   name: "Updates",
   activate: (context) => {
     const { html, svg } = context;
-    const state: UpdatesPluginState = { checking: new Set(), updateFailures: new Map(), updaters: new Map(), modesSaving: new Map(), modesSaved: new Map(), modesFailed: new Map(), restarting: new Set(), restartAsking: new Set(), updateStarting: new Set(), logOpen: new Set(), restartFailures: new Map(), aboutOpen: new Set(), restOpen: new Set(), lastStatus: new Map(), rerenderPage: undefined, considerOffer: undefined };
+    const state: UpdatesPluginState = { checking: new Set(), updateFailures: new Map(), updaters: new Map(), modesSaving: new Map(), modesSaved: new Map(), modesFailed: new Map(), restarting: new Set(), restartAsking: new Set(), updateStarting: new Set(), logOpen: new Set(), restartFailures: new Map(), aboutOpen: new Set(), restOpen: new Set(), folded: new Set(), onlyNew: new Set(), refresh: new Map(), lastStatus: new Map(), rerenderPage: undefined, considerOffer: undefined };
     const stopOffering = offerUpdates(context, state);
     return {
     dispose: stopOffering,
