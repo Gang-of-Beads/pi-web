@@ -64,9 +64,26 @@ describe("production build contents", () => {
     );
     try {
       const fixtureDist = join(fixtureRoot, "dist", "server");
+      const fixtureUi = join(fixtureRoot, "dist", "ui");
+      await mkdir(fixtureUi, { recursive: true });
       await mkdir(fixtureDist, { recursive: true });
       await Promise.all([
         writeFixtureManifest(fixtureRoot),
+        writeFile(join(fixtureUi, "pickers.js"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "pickers.d.ts"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "sessions.js"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "settings.js"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "sessions.d.ts"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "settings.d.ts"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "composer.js"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "composer.d.ts"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "transcript.js"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "transcript.d.ts"), "export {};\n", "utf8"),
+        writeFile(join(fixtureRoot, "dist", "transcript.d.ts"), "export {};\n", "utf8"),
+        writeFile(join(fixtureUi, "tokens.css"), "", "utf8"),
+        writeFile(join(fixtureUi, "tokens.css.d.ts"), "export {};\n", "utf8"),
+        writeFile(join(fixtureRoot, "dist", "core.js"), "export {};\n", "utf8"),
+        writeFile(join(fixtureRoot, "dist", "core.d.ts"), "export {};\n", "utf8"),
         writeFile(
           join(fixtureRoot, "dist", "plugin-api.d.ts"),
           "export {};\n",
@@ -94,6 +111,21 @@ describe("production build contents", () => {
 
       expect(packagedFiles).toEqual(
         expect.arrayContaining([
+          "dist/core.js",
+          "dist/core.d.ts",
+          "dist/ui/pickers.js",
+          "dist/ui/pickers.d.ts",
+          "dist/ui/sessions.js",
+          "dist/ui/settings.js",
+          "dist/ui/sessions.d.ts",
+          "dist/ui/settings.d.ts",
+          "dist/ui/composer.js",
+          "dist/ui/composer.d.ts",
+          "dist/ui/transcript.js",
+          "dist/ui/transcript.d.ts",
+          "dist/transcript.d.ts",
+          "dist/ui/tokens.css",
+          "dist/ui/tokens.css.d.ts",
           "dist/plugin-api.d.ts",
           "dist/server-plugin-api.d.ts",
           "dist/server/app.js",
@@ -108,13 +140,41 @@ describe("production build contents", () => {
     }
   });
 
-  it("exports and maps the supported plugin API subpaths", async () => {
+  it("exports and maps the browser Core, UI kit and plugin API subpaths", async () => {
     const metadata: unknown = JSON.parse(
       await readFile(join(repoRoot, "package.json"), "utf8"),
     );
     if (!isRecord(metadata)) throw new Error("package.json was not an object");
 
     expect(metadata["exports"]).toEqual({
+      "./core": {
+        types: "./dist/core.d.ts",
+        import: "./dist/core.js",
+      },
+      "./ui/pickers": {
+        types: "./dist/ui/pickers.d.ts",
+        import: "./dist/ui/pickers.js",
+      },
+      "./ui/composer": {
+        types: "./dist/ui/composer.d.ts",
+        import: "./dist/ui/composer.js",
+      },
+      "./ui/sessions": {
+        types: "./dist/ui/sessions.d.ts",
+        import: "./dist/ui/sessions.js",
+      },
+      "./ui/settings": {
+        types: "./dist/ui/settings.d.ts",
+        import: "./dist/ui/settings.js",
+      },
+      "./ui/transcript": {
+        types: "./dist/ui/transcript.d.ts",
+        import: "./dist/ui/transcript.js",
+      },
+      "./ui/tokens.css": {
+        types: "./dist/ui/tokens.css.d.ts",
+        default: "./dist/ui/tokens.css",
+      },
       "./plugin-api": {
         types: "./dist/plugin-api.d.ts",
         import: "./dist/plugin-api.js",
@@ -127,6 +187,13 @@ describe("production build contents", () => {
     });
     expect(metadata["typesVersions"]).toEqual({
       "*": {
+        core: ["dist/core.d.ts"],
+        "ui/pickers": ["dist/ui/pickers.d.ts"],
+        "ui/composer": ["dist/ui/composer.d.ts"],
+        "ui/sessions": ["dist/ui/sessions.d.ts"],
+        "ui/settings": ["dist/ui/settings.d.ts"],
+        "ui/transcript": ["dist/ui/transcript.d.ts"],
+        "ui/tokens.css": ["dist/ui/tokens.css.d.ts"],
         "plugin-api": ["dist/plugin-api.d.ts"],
         "server-plugin-api": ["dist/server-plugin-api.d.ts"],
       },

@@ -38,13 +38,12 @@ describe("message renderer contributions", () => {
     expect(registry.findMessageRenderer("poll", undefined)).toBeUndefined();
   });
 
-  it("refuses a second claim on the same tag instead of silently overriding", () => {
+  it("keeps both plugins and falls back for an ambiguous tag", () => {
     const registry = new PluginRegistry();
     registry.register({ id: "polls", plugin: rendererPlugin("Polls", [pollRenderer]) });
 
-    expect(() => {
-      registry.register({ id: "other", plugin: rendererPlugin("Other", [{ ...pollRenderer, id: "mine" }]) });
-    }).toThrow(/already rendered by polls:poll/u);
+    registry.register({ id: "other", plugin: rendererPlugin("Other", [{ ...pollRenderer, id: "mine" }]) });
+    expect(registry.findMessageRenderer("poll", "machine-1")).toBeUndefined();
   });
 
   it("scopes a machine-bound renderer to its machine", () => {

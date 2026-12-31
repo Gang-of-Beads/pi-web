@@ -1360,6 +1360,9 @@ export interface SavedPromptAttachment {
   size: number;
 }
 
+/** A session choice is recorded in its transcript. Only a remembered choice also changes preferences for later sessions. */
+export type ModelChoiceScope = "session" | "remember";
+
 export interface SessionModel {
   provider?: string;
   id?: string;

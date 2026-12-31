@@ -414,9 +414,10 @@ describe("PiSessionService prompt, queue, and auth warnings", () => {
 
     await service.recallQueuedMessage(sessionRef("recall-idle-session"), { kind: "steer", text: "an old steer" });
 
+    const preflightResult: unknown = expect.any(Function);
     await vi.waitFor(() => {
       expect(fake.calls.prompt).toEqual([
-        { text: "an old follow up", options: directHandoffOptions() },
+        { text: "an old follow up", options: { preflightResult, source: "extension", expandPromptTemplates: false } },
       ]);
     });
     await service.dispose();
@@ -634,6 +635,7 @@ describe("PiSessionService prompt, queue, and auth warnings", () => {
       });
       const setSessionModel = vi.fn(() => Promise.resolve());
       const fake = fakeRuntime("models-session", { modelRuntime, setModel: setSessionModel });
+      const remember = vi.spyOn(fake.session.settingsManager, "setDefaultModelAndProvider");
       const service = new PiSessionService(new CapturingSessionEventHub(), {
         agentDir,
         modelRuntime,
@@ -657,7 +659,8 @@ describe("PiSessionService prompt, queue, and auth warnings", () => {
         expect(setSessionModel).toHaveBeenCalledWith(expect.objectContaining({
           provider: "test-local",
           id: "selected-model",
-        }), { persist: true });
+        }), { persist: false });
+        expect(remember).toHaveBeenCalledWith("test-local", "selected-model");
       } finally {
         await service.dispose();
       }

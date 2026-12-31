@@ -23,7 +23,8 @@ import { actionMenuStyles, interactiveSurfaceStyles, pageScrollerStyles } from "
 import { switcherEmptyMeaning } from "../../switcherEmptyMeaning";
 import type { BoardAnswer } from "../../sync/sessionBoard";
 import { sessionStateBadgeStyles } from "../sessionStateBadgeStyles.js";
-import { SESSION_STATE_LABELS } from "../activityBadge";
+import { renderSessionRowIndicator, sessionRowIndicator } from "../sessionRowIndicator";
+import { sessionHeading, sessionHeadingStyles } from "../sessionHeading";
 import { actionMenuPanelStyle, actionMenuPanelStyleAtPointer, contextMenuFromMouse } from "../actionMenu";
 import { navigateBulkActions, navigateRowActions, rowMenuParts, type NavigateBulkActionId, type NavigateBulkGroup, type NavigateRowAction, type NavigateRowActionId, type NavigateRowFacts, type NavigateRowKind } from "../../navigateRowActions";
 import { NavigateSelection, type NavigateSelectionState } from "../../navigateSelection";
@@ -40,7 +41,7 @@ import type { InstantRowMark } from "../../instantActions";
 import type { UndoBarView } from "../../controllers/instantActionController";
 import "../UndoBar";
 import { ProjectTrustItems, projectTrustItemStyles, type ProjectTrustActions } from "./projectTrustItem";
-import { isOpeningKey, openingMarkStyles, renderOpeningSpinner, renderOpeningStateMark, renderOpeningWords } from "../openingMark";
+import { isOpeningKey, openingMarkStyles, renderOpeningSpinner, renderOpeningWords } from "../openingMark";
 
 /** What a tap on a session row does. */
 type SessionRowTap = "open" | "continue";
@@ -72,25 +73,12 @@ const CREATE_BUTTON: Readonly<Record<SessionRowTap, (project: string | undefined
  */
 export type NavigateKind = "sessions" | "machine" | "project";
 
-/**
- * Work in progress is the shared bouncing dots, not a static green pip: a
- * still dot the owner had to squint at could not be told from the idle one,
- * and the transcript already animates work this way. Every category wears the
- * switcher's mark and words (B14); an unknown state wears none.
- */
 /** The states that say nothing is going on: a plugin's state takes the idle dot's place, or the empty one of a session not known. */
 const PLUGIN_STATE_SHOWS: ReadonlySet<NavigateSessionState> = new Set(["idle", "unknown"]);
 
 function renderNavigateStateMark(state: NavigateSessionState, pluginState?: NavigateListState) {
   if (pluginState !== undefined && PLUGIN_STATE_SHOWS.has(state)) return html`<span class="session-state declared" data-tone=${pluginState.tone} role="img" title=${pluginState.label} aria-label=${pluginState.label}></span>`;
-  if (state === "unknown") return nothing;
-  const label = SESSION_STATE_LABELS[state];
-  if (state === "opening") return renderOpeningStateMark(label);
-  if (state === "working") {
-    const dots = [0, 1, 2].map((index) => html`<span class="state-dot" style=${`animation-delay:${(index * 0.14).toFixed(2)}s`}></span>`);
-    return html`<span class="session-state running" role="img" title=${label} aria-label=${label}><span class="state-dots">${dots}</span></span>`;
-  }
-  return html`<span class=${`session-state ${state}`} role="img" title=${label} aria-label=${label}></span>`;
+  return renderSessionRowIndicator(sessionRowIndicator(state === "unknown" ? undefined : state, false));
 }
 
 /** What one render draws, worked out before it so the rows can be measured where they stand (`ListMotion`). */
@@ -1334,7 +1322,8 @@ export class AppNavigatePage extends LitElement {
         @touchstart=${draggable ? (event: TouchEvent) => { this.reorder.touchStart(id, event, isSelecting(this.selection.state) ? "rest" : "batch-hold"); } : nothing}
         @click=${(event: MouseEvent) => { if (this.selection.click(group, id, event) === "row") this.tapSessionRow(row, event.currentTarget); }}
       >
-        <span class="row-title"><span class="row-icon" data-kind="session">${this.rowIcon(group, id, renderChatIcon())}</span>${row.pinned ? html`<span class="pin" title="Pinned" aria-label="Pinned">${renderPinIcon()}</span>` : nothing}<span class="row-name">${label}</span>${opening ? renderOpeningSpinner() : renderNavigateStateMark(row.state, this.view?.states.get(sessionRowKey(row)))}</span>
+        ${sessionHeading(label, this.rowIcon(group, id, renderChatIcon()), row.pinned,
+          opening ? renderOpeningSpinner() : renderNavigateStateMark(row.state, this.view?.states.get(sessionRowKey(row))))}
         ${this.opening?.key === key && this.opening.phase !== "going" ? html`<span class="row-path">${renderOpeningWords(this.opening, key)}</span>` : mark !== undefined ? renderMark(mark) : renderSessionPath(row)}
         ${this.renderLabelLine(sessionRowKey(row))}
       </button>
@@ -1397,20 +1386,7 @@ export class AppNavigatePage extends LitElement {
   }
 
 
-  static override styles = [css`${unsafeCSS(uiIconStyle)}`, css`${unsafeCSS(disclosureIconStyle)}`, interactiveSurfaceStyles, actionMenuStyles, pageScrollerStyles, sessionStateBadgeStyles, openingMarkStyles, selectionBarStyles, projectTrustItemStyles, css`
-    .row.session.opening { border-color: var(--pi-accent-border); background: var(--pi-selection-bg); }
-    .row .row-title { flex: 1 1 auto; min-width: 0; }
-    .row-name { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: calc(2 * 1.3em); line-height: 1.3; overflow-wrap: anywhere; }
-    .row.session { display: grid; align-content: center; gap: var(--pi-space-2); }
-    /* Two lines of name, like the quick-access card: a one-line clamp turned
-       every session into the same truncated prefix. */
-    .row .row-title { display: flex; align-items: flex-start; gap: var(--pi-space-2); white-space: normal; }
-    .session-state { flex: 0 0 auto; margin-left: auto; margin-top: calc(0.65em - var(--pi-dot-md) / 2); }
-    /* The working mark is three dots in a row, not one dot: the shared badge
-       box is a circle the width of a single dot, which cut the third one in
-       half on the board. Only the animated mark widens; the still states keep
-       the circle. */
-    .session-state.running { width: auto; min-width: var(--pi-dot-md); overflow: visible; }
+  static override styles = [css`${unsafeCSS(uiIconStyle)}`, css`${unsafeCSS(disclosureIconStyle)}`, interactiveSurfaceStyles, actionMenuStyles, pageScrollerStyles, sessionStateBadgeStyles, openingMarkStyles, selectionBarStyles, projectTrustItemStyles, sessionHeadingStyles, css`
     /* A plugin's state is a ring, as the host's own "work still running" is: something about the
        session beyond its turn. Solid marks stay the host's. */
     .session-state.declared { background: transparent; border: 2px solid var(--declared-tone, var(--pi-muted)); animation: none; }
@@ -1528,15 +1504,12 @@ export class AppNavigatePage extends LitElement {
     .kind { box-sizing: border-box; flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: var(--pi-space-2); min-height: var(--pi-control-height-comfort); padding: 0 var(--pi-space-3); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-surface); color: var(--pi-text-secondary); font: inherit; font-size: var(--pi-text-xs); cursor: pointer; }
     .kind.current { border-color: var(--pi-accent-border); background: var(--pi-selection-bg); color: var(--pi-text-bright); }
     .kind-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .kind-icon, .row-icon { display: inline-grid; place-items: center; }
-    .kind-icon .ui-icon, .row-icon .ui-icon { width: 14px; height: 14px; }
+    .kind-icon { display: inline-grid; place-items: center; }
+    .kind-icon .ui-icon { width: 14px; height: 14px; }
     /* One colour per kind, so a folder is never mistaken for a session. */
-    [data-kind="session"] { color: var(--pi-accent); }
     [data-kind="folder"] { color: var(--pi-success); }
     [data-kind="project"] { color: var(--pi-purple); }
     [data-kind="machine"] { color: var(--pi-warning); }
-    .row-icon { margin-right: var(--pi-space-3); }
-    .row-title { display: inline-flex; align-items: center; }
     .search-row { flex: 0 0 auto; padding: var(--pi-space-3) var(--pi-bar-inset) 0; }
     .search { box-sizing: border-box; width: 100%; min-height: var(--pi-control-height-comfort); padding: 0 var(--pi-space-4); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-surface); color: var(--pi-text); font: var(--pi-control-font-size, 16px)/1.4 var(--pi-font-ui); }
     .actions { flex: 0 0 auto; display: flex; gap: var(--pi-space-3); padding: var(--pi-space-3) var(--pi-bar-inset) 0; }
@@ -1555,7 +1528,6 @@ export class AppNavigatePage extends LitElement {
     .body.tiles-1 { grid-template-columns: minmax(0, 1fr); }
     .body.tiles-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .section-title, .empty { grid-column: 1 / -1; }
-    .row-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pi-muted); font-size: var(--pi-text-2xs); }
     .row-path.reachability { display: block; }
     .row-labels { display: flex; align-items: center; gap: var(--pi-space-3); min-width: 0; height: 1.5em; line-height: 1.5em; overflow: hidden; white-space: nowrap; color: var(--pi-muted); font-size: var(--pi-text-2xs); }
     .row-label { flex: 0 0 auto; display: inline-flex; align-items: center; max-height: 100%; }
@@ -1578,15 +1550,11 @@ export class AppNavigatePage extends LitElement {
     .section-fold { display: inline-grid; place-items: center; width: 12px; height: 12px; }
     .section-empty { margin: 0 0 var(--pi-space-2); }
     .row { box-sizing: border-box; display: grid; gap: var(--pi-space-2); width: 100%; min-height: calc(var(--pi-row-min-height, 48px) + var(--pi-space-6)); padding: var(--pi-space-4) calc(var(--tile-menu-inset) + var(--tile-menu-size) + var(--pi-space-2)) var(--pi-space-4) var(--pi-space-5); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-surface); color: var(--pi-text); font: inherit; text-align: start; cursor: pointer; }
-    .row.current { border-color: var(--pi-accent-border); background: var(--pi-selection-bg); }
     /* A row the machine sent back keeps its place with the reason under its name for a moment. */
     .row.returned { border-color: var(--pi-danger); }
     .row-path.mark-pending { color: var(--pi-dim); }
     .row-path.mark-returned { color: var(--pi-danger); }
-    .row-title { min-width: 0; overflow: hidden; }
     .row-detail { min-width: 0; display: flex; gap: var(--pi-space-3); overflow: hidden; color: var(--pi-muted); font-size: var(--pi-text-2xs); white-space: nowrap; }
-    .pin { display: inline-flex; align-items: center; margin-right: var(--pi-space-2); color: var(--pi-accent); }
-    .pin .ui-icon { width: 14px; height: 14px; }
     .empty { margin: var(--pi-space-5) 0; color: var(--pi-muted); font-size: var(--pi-text-xs); }
     .empty.problem { color: var(--pi-danger); font-size: var(--pi-text-sm); overflow-wrap: anywhere; }
   `, barKeyStyles];

@@ -30,7 +30,7 @@ import { registerMachineTerminalRoutes } from "./machineTerminalRoutes.js";
 import { registerWorkspaceDeletionRoutes } from "./workspaces/workspaceDeletionRoutes.js";
 import { registerProjectRenameRoutes } from "./projectRenameRoutes.js";
 import { createFilePiWebConfigService, registerConfigRoutes, registerLocalMachineConfigRoutes, registerSharedThemeRoute, type PiWebConfigService } from "./configRoutes.js";
-import { PiWebPluginService } from "./piWebPluginService.js";
+import { contentTypeFor, PiWebPluginService } from "./piWebPluginService.js";
 import { askDaemonToReconcilePlugins } from "../shared/plugins/pluginReconcile.js";
 import { PiWebPluginCatalog, filterCatalogEntriesByRuns, type LocalPluginRoot } from "../shared/piWebPluginCatalog.js";
 import { createServerPluginRuntime, type ServerPluginRuntime } from "../shared/plugins/serverPluginRuntime.js";
@@ -42,6 +42,10 @@ import { mountServerPluginRoutes } from "./plugins/serverPluginRouteMount.js";
 import { createStageHost } from "./media/stageHost.js";
 import { createActiveProfilePiPackageService, type PiPackageService } from "./piPackageService.js";
 import { registerPiPackageRoutes } from "./piPackageRoutes.js";
+import { registerWorkspacePackages } from "./workspacePackages.js";
+import { isRecord } from "../../shared/unknownValues.js";
+import { isWorkspacePluginAddress } from "../../shared/pluginIds.js";
+import { registerResourceRoutes } from "./resourceRoutes.js";
 import { createPiPackageUpdateCheck, type PiPackageUpdateCheck } from "./piPackageUpdateCheck.js";
 import { registerSessionPinRoutes } from "./sessionPinRoutes.js";
 import { daemonSessionListing, daemonSessionLocate, registerSessionBoardRoutes, type SessionBoardSources } from "./sessionBoardRoutes.js";
@@ -388,6 +392,9 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     logger: deps.logger ?? true,
     logController: new LogController({ disableRequestLogging: true }),
     rewriteUrl: routedWithoutAccessTokenPath,
+    forceCloseConnections: true,
+    /** Federated plugin assets include the encoded machine, workspace binding and plugin id. */
+    routerOptions: { maxParamLength: 512 },
     ...(deps.bodyLimit === undefined ? {} : { bodyLimit: deps.bodyLimit }),
     ...(deps.serverFactory === undefined ? {} : { serverFactory: deps.serverFactory }),
   });
@@ -509,7 +516,17 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   /** Extension updates in the background (owner, 2026-11-30): its own switch and record; see `packagesUpdate.ts`. */
   let backgroundPackagesBusy = (): boolean => false;
   /** A package change under way (any), or the background update between its changes (its load check). */
-  const packagesUpdating = (): boolean => packageChanges.busy() || backgroundPackagesBusy();
+  const resourcesChanged = async (cwd: string | undefined, source: string | undefined, adopt: boolean) => {
+    if (adopt) {
+      const applied = await sessionDaemon.request("POST", "/session-resources", { action: "changed", cwd, source });
+      if (applied.statusCode >= 300) throw new Error("Packages changed but the daemon could not schedule resource reloads. Review active sessions.");
+    }
+    if (cwd === undefined) await webServerPluginRuntime?.reconcile();
+    await askDaemonToReconcilePlugins(sessionDaemon);
+  };
+  registerResourceRoutes(app, sessionDaemon, projects, workspaces);
+  const workspacePackagesBusy = registerWorkspacePackages(app, { projects, workspaces, profile: agentProfileProvider, changed: resourcesChanged });
+  const packagesUpdating = (): boolean => packageChanges.busy() || workspacePackagesBusy() || backgroundPackagesBusy();
   if (deps.autoUpdate === true) {
     const packagesUpdater = createPackagesUpdater({
       enabled: autoUpdatePackagesOn,
@@ -528,6 +545,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
         if (active.status !== "available") return { kind: "unknown", reason: "no active agent profile" };
         return checkExtensionsLoad({ agentDir: active.profile.dir, source });
       },
+      adopted: async (source) => { await resourcesChanged(undefined, source, true); },
       file: packagesUpdateFile(piWebDataDir()),
       changed: () => { piWebStatusCache.invalidate(); },
       log: app.log,
@@ -545,10 +563,21 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
 
   app.get<{ Params: { pluginId: string; "*": string } }>("/pi-web-plugins/:pluginId/*", async (request, reply) => {
     if (await proxyMachinePluginAsset(machines, request.params.pluginId, request.params["*"], request.url, reply)) return;
+    if (isWorkspacePluginAddress(request.params.pluginId)) {
+      const path = request.params["*"];
+      const result = await sessionDaemon.request("POST", "/workspace-plugins/asset", { id: request.params.pluginId, path });
+      if (result.statusCode !== 200) return reply.code(404).send({ error: "Workspace plugin asset not available" });
+      const asset: unknown = JSON.parse(result.body);
+      if (!isRecord(asset) || typeof asset["content"] !== "string") return reply.code(502).send({ error: "Invalid plugin asset" });
+      return reply.header("cache-control", "no-store").type(contentTypeFor(path)).send(Buffer.from(asset["content"], "base64"));
+    }
 
     return withProfileDependency(reply, async () => {
-      const revision = new URL(request.url, "http://pi-web.local").searchParams.get("v") ?? undefined;
-      const asset = await piWebPlugins.readAsset(request.params.pluginId, request.params["*"], revision);
+      const path = request.params["*"];
+      const graph = /^\.revision-([a-f0-9]{64})\/(.+)$/u.exec(path);
+      const revision = graph?.[1] !== undefined ? `sha256:${graph[1]}` : new URL(request.url, "http://pi-web.local").searchParams.get("v") ?? undefined;
+      const asset = await piWebPlugins.readAsset(request.params.pluginId, graph?.[2] ?? path, revision);
+      if (graph && asset?.revision !== revision) return reply.code(404).send({ error: "Plugin revision not found" });
       if (asset === undefined) return reply.code(404).send({ error: "Plugin asset not found" });
       if (revision !== undefined && revision === asset.revision) reply.header("cache-control", REVISIONED_PLUGIN_ASSET_CACHE);
       return reply.type(asset.contentType).send(asset.content);
@@ -565,8 +594,8 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   app.get("/api/pi-web/runtime", async () => getPiWebRuntime(sessionDaemon, runtimeOptions));
   app.get("/api/plugins", async (_request, reply) => withProfileDependency(reply, () => piWebPlugins.plugins()));
   app.get("/api/machines/local/plugins", async (_request, reply) => withProfileDependency(reply, () => piWebPlugins.plugins()));
-  registerPiPackageRoutes(app, piPackages);
-  registerPiPackageRoutes(app, piPackages, "/api/machines/local");
+  registerPiPackageRoutes(app, piPackages, "/api", resourcesChanged);
+  registerPiPackageRoutes(app, piPackages, "/api/machines/local", resourcesChanged);
   const pinsChanged = (): void => {
     nudgeChange(sessionDaemon, "pins").catch((error: unknown) => { app.log.warn({ err: error }, "Could not announce a pin change to the session daemon"); });
   };
@@ -598,6 +627,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   registerPluginBackendProxyRoutes(app, sessionDaemon);
   registerPluginOperationProxyRoutes(app, sessionDaemon);
   const projectTrustDeps = {
+    changed: async () => { await askDaemonToReconcilePlugins(sessionDaemon); },
     agentDir: async () => (await requireActiveAgentProfile(agentProfileProvider)).dir,
   };
   registerProjectTrustRoutes(app, projects, workspaces, projectTrustDeps);

@@ -53,7 +53,7 @@ const PROGRESS_EVERY_MS = 500;
 const OWN_RATE_MIN_BYTES = 32 * 1024;
 const OWN_RATE_MIN_MS = 1_000;
 
-export function createStagedFile(source: StagedFileSource, request: StagedFileRequest): StagedFile {
+export function createStagedFile(source: StagedFileSource, request: StagedFileRequest, visit?: AbortSignal): StagedFile {
   const listeners = new Set<(state: StagedFileState) => void>();
   const objectUrls: string[] = [];
   let state: StagedFileState = { status: "idle" };
@@ -209,7 +209,8 @@ export function createStagedFile(source: StagedFileSource, request: StagedFileRe
     }
   };
 
-  return {
+  const stop = () => { file.cancel(); };
+  const file: StagedFile = {
     get state() { return state; },
     subscribe(listener) {
       listeners.add(listener);
@@ -238,6 +239,7 @@ export function createStagedFile(source: StagedFileSource, request: StagedFileRe
       void run();
     },
     cancel() {
+      visit?.removeEventListener("abort", stop);
       closed = true;
       clearTimeout(retry);
       inFlight?.abort();
@@ -246,6 +248,8 @@ export function createStagedFile(source: StagedFileSource, request: StagedFileRe
       listeners.clear();
     },
   };
+  visit?.addEventListener("abort", stop, { once: true });
+  return file;
 }
 
 /** The body as a blob, reporting how much has arrived about twice a second. */

@@ -1,11 +1,11 @@
 import type { DeleteWorkspaceFileResponse, FileContentResponse, FileTreeResponse, MoveWorkspaceFileOptions, MoveWorkspaceFileResponse, WriteWorkspaceFileOptions, WriteWorkspaceFileResponse, Workspace } from "../api";
-import type { WorkspaceUploadBatchProgress, WorkspaceUploadCancelHandle } from "../../../shared/pluginApiTypes";
+import type { WorkspaceUploadBatchProgress } from "../../../shared/pluginApiTypes";
 import { DEFAULT_WORKSPACE_UPLOADS_FOLDER, uploadWorkspaceFiles } from "../api/workspaceUploads";
 import { workspaceFilePreviewUrl, workspaceFileStageUrl } from "../api/urls";
 import { createStagedFile } from "../media/stagedFile";
 import { pageNetworkEstimate } from "../media/networkEstimate";
 import { MAX_INLINE_PREVIEW_BYTES, MAX_MEDIA_PREVIEW_BYTES } from "../../../shared/workspaceFiles";
-import type { WorkspaceFiles } from "./types";
+import type { WorkspaceFiles } from "../../../plugin-api";
 
 /**
  * API surface the workspace files helper needs. Structurally satisfied by
@@ -25,50 +25,58 @@ export interface WorkspaceFilesApi {
  * federated machines behave the same. `onFilesChanged` runs after a mutation
  * succeeds so the host can refresh its file explorer.
  */
-export function createWorkspaceFiles(api: WorkspaceFilesApi, workspace: Pick<Workspace, "id" | "projectId">, machineId: string, onFilesChanged?: () => void, uploadFolder = DEFAULT_WORKSPACE_UPLOADS_FOLDER): WorkspaceFiles {
+export function createWorkspaceFiles(api: WorkspaceFilesApi, { projectId, id }: Pick<Workspace, "id" | "projectId">, machineId: string, onFilesChanged?: () => void, uploadFolder = DEFAULT_WORKSPACE_UPLOADS_FOLDER, visit?: AbortSignal, owner?: AbortSignal): WorkspaceFiles {
   return {
-    readFile: (path) => api.workspaceFile(workspace.projectId, workspace.id, path, machineId),
-    listFiles: (path) => api.workspaceTree(workspace.projectId, workspace.id, path, machineId),
+    readFile: async (path) => {
+      visit?.throwIfAborted();
+      return api.workspaceFile(projectId, id, path, machineId);
+    },
+    listFiles: async (path) => {
+      visit?.throwIfAborted();
+      return api.workspaceTree(projectId, id, path, machineId);
+    },
     writeFile: async (path, content, options) => {
-      const result = await api.writeWorkspaceFile(workspace.projectId, workspace.id, path, content, options, machineId);
-      onFilesChanged?.();
+      visit?.throwIfAborted();
+      const result = await api.writeWorkspaceFile(projectId, id, path, content, options, machineId);
+      if (visit?.aborted !== true) onFilesChanged?.();
       return result;
     },
     deleteFile: async (path) => {
-      const result = await api.deleteWorkspaceFile(workspace.projectId, workspace.id, path, machineId);
-      onFilesChanged?.();
+      visit?.throwIfAborted();
+      const result = await api.deleteWorkspaceFile(projectId, id, path, machineId);
+      if (visit?.aborted !== true) onFilesChanged?.();
       return result;
     },
     moveFile: async (fromPath, toPath, options) => {
-      const result = await api.moveWorkspaceFile(workspace.projectId, workspace.id, fromPath, toPath, options, machineId);
-      onFilesChanged?.();
+      visit?.throwIfAborted();
+      const result = await api.moveWorkspaceFile(projectId, id, fromPath, toPath, options, machineId);
+      if (visit?.aborted !== true) onFilesChanged?.();
       return result;
     },
-    previewUrl: (path, options) => workspaceFilePreviewUrl(workspace.projectId, workspace.id, path, {
-      ...(options?.modifiedAt === undefined ? {} : { modifiedAt: options.modifiedAt }),
-      ...(options?.download === undefined ? {} : { download: options.download }),
-      machineId,
-    }),
+    previewUrl: (path, options) => {
+      visit?.throwIfAborted();
+      return workspaceFilePreviewUrl(projectId, id, path, { ...options, machineId });
+    },
     limits: { inlinePreviewBytes: MAX_INLINE_PREVIEW_BYTES, mediaPreviewBytes: MAX_MEDIA_PREVIEW_BYTES },
     stagedFile: (path, request) => {
+      visit?.throwIfAborted();
       const version = `${String(request.version.size)}-${String(Date.parse(request.version.modifiedAt))}`;
       return createStagedFile({
-        stageUrl: (stage) => workspaceFileStageUrl(workspace.projectId, workspace.id, path, stage, version, machineId),
-        originalUrl: workspaceFilePreviewUrl(workspace.projectId, workspace.id, path, { modifiedAt: request.version.modifiedAt, machineId }),
+        stageUrl: (stage) => workspaceFileStageUrl(projectId, id, path, stage, version, machineId),
+        originalUrl: workspaceFilePreviewUrl(projectId, id, path, { modifiedAt: request.version.modifiedAt, machineId }),
         network: pageNetworkEstimate,
-      }, request);
+      }, request, visit);
     },
     uploadFolder,
     uploadFiles: (files, options) => {
-      const task = uploadWorkspaceFiles(workspace.projectId, workspace.id, files, {
+      if (visit?.aborted === true) return { promise: Promise.reject(new DOMException("This workspace visit ended.", "AbortError")), cancel: () => undefined };
+      return uploadWorkspaceFiles(projectId, id, [...files], {
         ...(options?.destinationFolder === undefined ? {} : { destinationFolder: options.destinationFolder }),
         ...(options?.createDirs === undefined ? {} : { createDirs: options.createDirs }),
         ...(options?.overwrite === undefined ? {} : { overwrite: options.overwrite }),
         machineId,
-        onProgress: (progress: WorkspaceUploadBatchProgress) => { options?.onProgress?.(progress); },
+        onProgress: (progress: WorkspaceUploadBatchProgress) => { if (owner?.aborted !== true) options?.onProgress?.(progress); },
       });
-      const handle: WorkspaceUploadCancelHandle = { promise: task.promise, cancel: () => { task.cancel(); } };
-      return handle;
     },
   };
 }

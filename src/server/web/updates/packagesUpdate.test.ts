@@ -159,7 +159,7 @@ describe("the background pi package update", () => {
     const updated = [row({ installed: "2.0.0", state: "current" })];
     const told = packagesUpdateMessages(record, updated, w.now());
     expect(told.map((message) => message.severity)).toEqual(["info"]);
-    expect(told[0]?.body).toContain("New sessions use the new version; a running one keeps its own until /reload.");
+    expect(told[0]?.body).toContain("Check loaded sessions for pending or failed reloads.");
     expect(packagesUpdateMessages(record, updated, w.now() + 25 * HOUR)).toEqual([]);
     expect(packagesUpdateMessages(record, [row({ installed: "1.0.0" })], w.now())).toEqual([]);
   });

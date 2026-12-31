@@ -32,12 +32,8 @@ import {
   type ProjectTrustEvent,
   type ProjectTrustEventResult,
   type ResourceDiagnostic,
-  CURRENT_SESSION_VERSION,
-  migrateSessionEntries,
-  parseSessionEntries,
-  type FileEntry,
 } from "@earendil-works/pi-coding-agent";
-import type { DeferredImageRef, ExtensionCompletionApplied, ExtensionCompletionItem, ExtensionCompletionSuggestions, ExtensionTerminalKey, TranscriptHead } from "../../../shared/apiTypes.js";
+import type { ModelChoiceScope, DeferredImageRef, ExtensionCompletionApplied, ExtensionCompletionItem, ExtensionCompletionSuggestions, ExtensionTerminalKey, TranscriptHead } from "../../../shared/apiTypes.js";
 import type { BackgroundWorkSession } from "../../../server-plugin-api.js";
 import type { ClientArchiveSessionsResponse, ClientCommand, ClientCommandResult, ClientMessagePage, ClientSession, ClientSessionCleanupExecuteResponse, ClientSessionCleanupPreviewResponse, ClientSessionModel, ClientSessionModelCatalogEntry, ClientSessionStatus, ClientSessionTreeForkRequest, ClientSessionTreeForkResult, ClientSessionTreeNavigateRequest, ClientSessionTreeNavigateResult, ClientThinkingLevel, SessionStreamSnapshot, SessionStreamSync, SessionTranscriptTail, SessionUiEvent } from "../../shared/types.js";
 import { projectBrowserMessage } from "../browserMessageProjection.js";
@@ -47,6 +43,7 @@ import { readableMessageCount } from "./readableMessageCount.js";
 import { firstUserMessageOf } from "./sessionSummaryScanner.js";
 import { RETRY_REASON_SESSION_CLOSED, RetryRecoveries, retryRecoveryEventOf, type RetryRecoveryEffect } from "./retryRecovery.js";
 import { compactionFailureReason } from "./compactionFailure.js";
+import { CompactionGate, CompactionRefusal, PreflightWithdrawal } from "./compactionGate.js";
 import { BranchStateMemo, branchStateKey } from "./branchStateMemo.js";
 import { pluginSurfacePresence } from "./pluginSurfaces.js";
 import type { SessionEventHub } from "../realtime/sessionEventHub.js";
@@ -125,10 +122,14 @@ import { newSessionSeamExtension, newSessionSeamRunsLast } from "./newSessionSea
 import { READMITTED, SETTLEABLE, createDurableAcceptanceLedger, type AcceptanceFace } from "./operationLedger.js";
 import { CommandHandlerScope, type CommandAnswer } from "./commandHandlerScope.js";
 import { SdkPromptQueue, sdkQueuedImages, sdkQueuedText, sdkQueueSnapshot, senderMarks, type SdkPromptOwner, type SdkPromptRead, type SdkQueuedPrompt, type SdkQueueLanding, type SdkQueueTicket } from "./sdkPromptQueue.js";
+import { returnToSteeringLane, watchTurnPreparation, type PreparingAgent, type TurnPreparation } from "./turnPreparation.js";
 import { messageSentAt } from "./messageSentAt.js";
 import { lastSessionActivityAt, sessionTreeLeafMatches } from "./sessionEntryActivity.js";
 import { LOCAL_HOLD_ID_PREFIX, OwnedPromptQueue, dataDirInboxLocation, entryKey, listWaitingInboxes, memoryInboxLocation, type OwnedQueueEntry, type QueuedCommand } from "./ownedPromptQueue.js";
-import { branchFromFileEntries, isCurrentVersionFile } from "./fileBranch.js";
+import { SessionFileReads } from "./sessionFileReads.js";
+import { RevisionDirectories } from "../../shared/plugins/revisionDirectories.js";
+import { ResourceVersions } from "./resourceVersions.js";
+import { LiveResources } from "./liveResources.js";
 import { applyProviderSafeToolSchemas } from "./providerSafeToolSchema.js";
 import { buildTranscriptView } from "./subsessionTranscript.js";
 import { archiveInputFromListEntry, planSessionCleanup, summarizeSessionCleanupExecution, type NormalizedSessionCleanupRequest, type SessionCleanupPlan } from "./sessionCleanup.js";
@@ -154,7 +155,8 @@ import { DECLARABLE_SCREENS, refusedDeclarationSummary } from "./declaredScreen.
 import { readInteractiveCard } from "../../../shared/interactiveCardReader.js";
 import { dialogAnswerText } from "../../../shared/dialogAnswerText.js";
 import { SessionUnreadStore, type SessionUnreadMutation } from "./sessionUnreadStore.js";
-import { applyEnabledModelToggle, catalogWithEnabledFirst, liveScopedModelIds, modelScopeId, persistedEnabledModelPatterns, refreshScopedModelsFromSettings, resolveEnabledModelIds, resolveSessionModelOptions, type EnabledModelCatalogEntry } from "./sessionModelScope.js";
+import { resolveSessionModelOptions, type EnabledModelCatalogEntry } from "./sessionModelScope.js";
+import { ModelPreferences } from "./modelPreferences.js";
 import { deferImages, findDeferredImage, toolCallOwner } from "./deferredImages.js";
 import { boundToolResultText } from "./toolResultBounds.js";
 import { SessionNotFoundError } from "./sessionErrors.js";
@@ -352,7 +354,59 @@ function sdkLaneEntry(prompt: SdkQueuedPrompt): LaneEntry {
   return { kind: prompt.kind, text: sdkQueuedText(prompt.message), message: prompt.message, ...(prompt.owner === undefined ? {} : { clientMessageId: prompt.owner.key }) };
 }
 
-/** Only a proven pending object may be returned; drained objects still commit during abort. */
+function isUserMessage(message: unknown): message is object {
+  return isRecord(message) && message["role"] === "user";
+}
+
+/** What a reply states when the reader's Stop, or their `/new`, cuts it inside its loop's preparation: the words pi's own abort leaves. The daemon's mark names the Stop, not these words. */
+function stoppedEnding(): Error {
+  return new Error("This operation was aborted");
+}
+
+/** What a cut took from pi's loop: the reader's messages as lane entries, and everything else the loop held. */
+interface CutBatch {
+  readonly entries: LaneEntry[];
+  readonly others: unknown[];
+}
+
+/** pi's lanes, emptied: what still waited there, and the held-steer records that name it. */
+interface TakenFromLanes {
+  readonly waiting: readonly LaneEntry[];
+  readonly records: readonly HeldSteerRecord[];
+}
+
+/** A message pi's lane held, as a queue listing and a Stop's answer state it. */
+function returnedMessage(held: LaneEntry, records: readonly HeldSteerRecord[]): QueuedSessionMessage {
+  const original = records.find((record) => record.clientMessageId === held.clientMessageId)?.entry;
+  const id = publishedId(held.clientMessageId);
+  return { kind: held.kind, text: original?.text ?? held.text, ...(id === undefined ? {} : { clientMessageId: id }), ...(original === undefined ? {} : { imageCount: original.images.length }) };
+}
+
+/** A message pi's lane held, as the inbox keeps it: the entry it was handed from, or one made from what pi holds, with its identity and images. */
+function ownedEntryOf(held: LaneEntry, records: readonly HeldSteerRecord[]): OwnedQueueEntry {
+  const original = records.find((record) => record.clientMessageId === held.clientMessageId)?.entry;
+  if (original !== undefined) return original;
+  const images = sdkQueuedImages(held.message);
+  const id = publishedId(held.clientMessageId);
+  const acceptedAt = new Date().toISOString();
+  return {
+    ...(id === undefined ? {} : { clientMessageId: id }),
+    lane: held.kind,
+    text: held.text,
+    images: images.map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType })),
+    acceptedAt,
+    sentAt: acceptedAt,
+    prepared: true,
+    echoUserMessage: false,
+  };
+}
+
+/** Whether somebody can be told what became of a waiting message: the page that wrote it, or the one whose command it is. */
+function hasSender(entry: OwnedQueueEntry): boolean {
+  return entry.clientMessageId !== undefined || entry.command?.clientMessageId !== undefined;
+}
+
+/** Only a proven pending object may be returned; drained objects still commit during abort, unless their loop is cut (`cutLoopHeld`). */
 function partitionLanes(session: PiAgentSession, queue: SdkPromptQueue): { loopHeld: LaneEntry[]; waiting: LaneEntry[] } {
   const snapshot = sdkQueueSnapshot(session.agent);
   if (snapshot.steer === undefined || snapshot.followUp === undefined) throw new Error("Runtime queue state is unavailable");
@@ -688,6 +742,7 @@ interface PiExtensionBindings {
 }
 
 export interface PiAgentSession {
+  readonly resourceVersions?: ResourceVersions;
   modelRuntime: ModelRuntime;
   /**
    * Narrow read/write of the SDK `SettingsManager`, exposing the warning
@@ -701,6 +756,9 @@ export interface PiAgentSession {
     getWarnings(): { anthropicExtraUsage?: boolean };
     setWarnings(warnings: { anthropicExtraUsage?: boolean }): void;
     getEnabledModels(): string[] | undefined;
+    getGlobalSettings(): { enabledModels?: string[] };
+    isProjectTrusted?(): boolean;
+    setDefaultModelAndProvider(provider: string, modelId: string): void;
     setEnabledModels(patterns: string[] | undefined): void;
     /** pi's per-model thinking level (`modelThinkingLevels`), which a new session or a switch to that model starts on. */
     setModelThinkingLevel(provider: string, modelId: string, level: ClientThinkingLevel): void;
@@ -771,13 +829,15 @@ export interface PiAgentSession {
   getAllTools(): readonly { name: string; parameters?: unknown }[];
   getToolDefinition(name: string): { parameters: unknown } | undefined;
   getContextUsage(): ClientSessionStatus["contextUsage"] | undefined;
-  prompt(text: string, options?: { streamingBehavior?: "steer" | "followUp"; images?: ImageContent[]; preflightResult?: (disposition: PromptDisposition) => void }): Promise<void>;
+  prompt(text: string, options?: PromptOptions): Promise<void>;
   /** Queue a message in pi's steering lane whatever the run state; input handlers and expansion run first. Refuses an extension command. */
   steer(text: string, images?: ImageContent[]): Promise<"handled" | "queued">;
   sendCustomMessage(message: { customType: string; content: string; display: boolean; details?: unknown }, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): Promise<void>;
   executeBash(command: string, onChunk?: (chunk: string) => void, options?: { excludeFromContext?: boolean }): Promise<{ output: string; exitCode: number | undefined; cancelled: boolean; truncated: boolean; fullOutputPath?: string; fullOutputError?: string }>;
   navigateTree?(targetId: string, options?: { summarize?: boolean; customInstructions?: string }): Promise<{ editorText?: string; cancelled: boolean; aborted?: boolean; summaryEntry?: unknown }>;
   abortBranchSummary?(): void;
+  /** pi's `abortCompaction`: stops a compaction that is running, whoever started it. */
+  abortCompaction?(): void;
   abort(): Promise<void>;
   clearQueue(): { steering: string[]; followUp: string[] };
   getSteeringMessages(): readonly string[];
@@ -796,7 +856,7 @@ export interface PiAgentSession {
    * calls without depending on pi-ai's deprecated `/compat` provider registry or
    * leaking the full `Agent`/`AgentSession` surface.
    */
-  agent: { streamFunction: StreamFn; steeringMode?: "all" | "one-at-a-time"; readonly state?: { readonly isStreaming: boolean } };
+  agent: { streamFunction: StreamFn; readonly signal?: AbortSignal | undefined; steeringMode?: "all" | "one-at-a-time"; readonly state?: { readonly isStreaming: boolean } } & PreparingAgent;
   /**
    * Debug-only capture of the exact model surface this session was constructed
    * with — the system prompt and the configured tools (name + description).
@@ -1282,6 +1342,7 @@ export function piWebResourceLoaderOptions(
 
 function createDefaultRuntimeFactory(
   modelRuntime: ModelRuntime,
+  revisions: RevisionDirectories,
   appendSystemPromptSections: readonly string[] = [],
   extensionPaths: readonly string[] = [],
   extensionFactories: readonly InlineExtension[] = [],
@@ -1310,60 +1371,69 @@ function createDefaultRuntimeFactory(
     const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
     const extensionBus = new SessionExtensionBus();
     const launch = launches.launchFor(sessionManager, sessionStartEvent);
-    const services: AgentSessionServices = await createAgentSessionServices({
-      cwd,
-      agentDir,
-      modelRuntime,
-      settingsManager,
-      resourceLoaderOptions: { ...launchResourceLoaderOptions(resourceLoaderOptions, launch), eventBus: extensionBus.bus },
-      ...(projectTrustRequiring
-        ? {
-            resourceLoaderReloadOptions: {
-              resolveProjectTrust: async ({ extensionsResult }) =>
-                resolveWebProjectTrusted({
-                  cwd,
-                  trustStore: new ProjectTrustStore(agentDir),
-                  settingsManager,
-                  extensionsResult,
-                  onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message }),
-                }),
-            },
-          }
-        : {}),
-    });
-    const modelOptions = await resolveSessionModelOptions({
-      services,
-      hasExistingSession: sessionManager.buildSessionContext().messages.length > 0,
-      ...(initialModel === undefined ? {} : { initialModel }),
-      ...(initialThinkingLevel === undefined ? {} : { initialThinkingLevel }),
-    });
-    services.diagnostics.push(...modelOptions.diagnostics);
-    const customTools = createPiWebCustomToolDefinitions(cwd);
-    // Before any extension handler runs: a state published at session start is kept only if its channel is declared by then.
-    extensionBus.declare(busDeclarationsOf(services.resourceLoader.getExtensions().extensions.map((extension) => extension.path)).channels);
-    const result = await createAgentSessionFromServices({
-      services,
-      sessionManager,
-      customTools,
-      ...launchToolOptions(launch),
-      ...(sessionStartEvent === undefined ? {} : { sessionStartEvent }),
-      ...(modelOptions.model === undefined ? {} : { model: modelOptions.model }),
-      ...(modelOptions.thinkingLevel === undefined ? {} : { thinkingLevel: modelOptions.thinkingLevel }),
-      ...(modelOptions.scopedModels.length === 0 ? {} : { scopedModels: modelOptions.scopedModels }),
-    });
-    // Attach the debug-only model-surface capture to the SDK session itself:
-    // the narrow PiAgentSession interface declares it optional, real sessions
-    // carry it, test fakes legitimately do not.
-    const sdkSession = result.session;
-    if (process.env["PI_WEB_RAW_TOOL_SCHEMAS"] !== "1") applyProviderSafeToolSchemas(sdkSession);
-    const sessionWithCapture: typeof sdkSession & Pick<PiAgentSession, "captureModelSurface" | "extensionBus"> = Object.assign(sdkSession, {
-      extensionBus,
-      captureModelSurface: (): { systemPrompt: string; tools: readonly { name: string; description: string }[] } => ({
-        systemPrompt: sdkSession.systemPrompt,
-        tools: sdkSession.getAllTools().map((tool) => ({ name: tool.name, description: tool.description })),
-      }),
-    });
-    return { ...result, session: sessionWithCapture, services, diagnostics: [...projectTrustDiagnostics, ...services.diagnostics] };
+    const resourceVersions = new ResourceVersions(cwd, agentDir, settingsManager, revisions);
+    const trustOptions: NonNullable<CreateAgentSessionServicesOptions["resourceLoaderReloadOptions"]> = {
+      resolveProjectTrust: async ({ extensionsResult }) => {
+        const trusted = await resolveWebProjectTrusted({
+          cwd,
+          trustStore: new ProjectTrustStore(agentDir),
+          settingsManager,
+          extensionsResult,
+          onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message: resourceVersions.diagnostic(message) }),
+        });
+        if (trusted) await resourceVersions.includeProject();
+        return trusted;
+      },
+    };
+    try {
+      const services: AgentSessionServices = await resourceVersions.load(() => createAgentSessionServices({
+        cwd,
+        agentDir,
+        modelRuntime,
+        settingsManager,
+        resourceLoaderOptions: { ...launchResourceLoaderOptions(resourceLoaderOptions, launch), eventBus: extensionBus.bus },
+        ...(projectTrustRequiring ? { resourceLoaderReloadOptions: trustOptions } : {}),
+      }));
+      const reloadResources = services.resourceLoader.reload.bind(services.resourceLoader);
+      services.resourceLoader.reload = () => resourceVersions.load(() => reloadResources(trustOptions));
+      const modelOptions = await resolveSessionModelOptions({
+        services,
+        hasExistingSession: sessionManager.buildSessionContext().messages.length > 0,
+        ...(initialModel === undefined ? {} : { initialModel }),
+        ...(initialThinkingLevel === undefined ? {} : { initialThinkingLevel }),
+      });
+      services.diagnostics.push(...modelOptions.diagnostics);
+      const customTools = createPiWebCustomToolDefinitions(cwd);
+      // Before any extension handler runs: a state published at session start is kept only if its channel is declared by then.
+      extensionBus.declare(busDeclarationsOf(services.resourceLoader.getExtensions().extensions.map((extension) => extension.path)).channels);
+      const result = await createAgentSessionFromServices({
+        services,
+        sessionManager,
+        customTools,
+        ...launchToolOptions(launch),
+        ...(sessionStartEvent === undefined ? {} : { sessionStartEvent }),
+        ...(modelOptions.model === undefined ? {} : { model: modelOptions.model }),
+        ...(modelOptions.thinkingLevel === undefined ? {} : { thinkingLevel: modelOptions.thinkingLevel }),
+        ...(modelOptions.scopedModels.length === 0 ? {} : { scopedModels: modelOptions.scopedModels }),
+      });
+      // Attach the debug-only model-surface capture to the SDK session itself:
+      // the narrow PiAgentSession interface declares it optional, real sessions
+      // carry it, test fakes legitimately do not.
+      const sdkSession = result.session;
+      if (process.env["PI_WEB_RAW_TOOL_SCHEMAS"] !== "1") applyProviderSafeToolSchemas(sdkSession);
+      const sessionWithCapture: typeof sdkSession & Pick<PiAgentSession, "captureModelSurface" | "extensionBus"> = Object.assign(sdkSession, {
+        resourceVersions,
+        extensionBus,
+        captureModelSurface: (): { systemPrompt: string; tools: readonly { name: string; description: string }[] } => ({
+          systemPrompt: sdkSession.systemPrompt,
+          tools: sdkSession.getAllTools().map((tool) => ({ name: tool.name, description: tool.description })),
+        }),
+      });
+      return { ...result, session: sessionWithCapture, services, diagnostics: [...projectTrustDiagnostics, ...services.diagnostics] };
+    } catch (error) {
+      resourceVersions.release();
+      throw error;
+    }
   };
 }
 
@@ -1489,6 +1559,8 @@ export class PiSessionService implements SessionRouteService {
   private readonly active = new Map<string, ActiveSession<PiSessionRuntime>>();
   /** Transcript heads by session manager, valid while its leaf is the one they were computed at. */
   private readonly transcriptHeads = new WeakMap<object, { leafId: string | null; head: TranscriptHead }>();
+  private readonly sessionFiles = new SessionFileReads();
+  private readonly revisions = new RevisionDirectories();
   private readonly pendingSessionOpens = new Map<string, PendingSessionOpen>();
   private readonly creations = new SessionCreations();
   /** The phase a running startup last reported, so a joining repeat re-states it rather than a generic label. */
@@ -1519,6 +1591,7 @@ export class PiSessionService implements SessionRouteService {
   private readonly workspaceWatcher: WorkspaceWatcher;
   private readonly heartbeat: NodeJS.Timeout;
   private readonly commandService: SessionCommandService<PiAgentSession>;
+  readonly resources: LiveResources;
   /** Runtime-identity gate held while Pi may await abandoned-branch summarization. */
   private readonly treeNavigations = new WeakSet<PiAgentSession>();
   /** Counts async operations that may append an entry before they settle. */
@@ -1529,8 +1602,7 @@ export class PiSessionService implements SessionRouteService {
   private readonly deferredSubsessionNotifications = new WeakMap<PiAgentSession, DeferredSubsessionNotification[]>();
   private readonly deferredGeneratedSessionNames = new WeakMap<PiAgentSession, string>();
   private readonly arrivalChains = new Map<string, Promise<unknown>>();
-  /** Thinking-level saves, one at a time: pi writes `modelThinkingLevels` whole. */
-  private thinkingLevelSaves: Promise<void> = Promise.resolve();
+  private readonly modelPreferences: ModelPreferences;
   private readonly handoffChains = new Map<string, Promise<unknown>>();
   private readonly handing = new Set<string>();
   private readonly handingCommands = new Set<string>();
@@ -1546,11 +1618,15 @@ export class PiSessionService implements SessionRouteService {
   private readonly sequences: SequenceCursors;
   private readonly commandAnswers: CommandAnswers = createCommandAnswers();
   private readonly sdkPromptQueues = new WeakMap<PiAgentSession, SdkPromptQueue>();
+  /** Each runtime's watch on the gap between its loop taking what waits and writing it (turnPreparation.ts). */
+  private readonly turnPreparations = new WeakMap<PiAgentSession, TurnPreparation>();
+  private readonly compactionGates = new WeakMap<PiAgentSession, CompactionGate>();
+  private readonly compactionStops = new WeakMap<PiAgentSession, Promise<void>>();
   private readonly ownedQueue: OwnedPromptQueue;
   private readonly inboxDataDir: string | undefined;
   /** Original accepted payloads for proven SDK handoffs; identity and consumption belong to sdkPromptQueues. */
   private readonly queuedPromptClientIds = new Map<string, HeldSteerRecord[]>();
-  private readonly openRuns = new Map<string, { quietSince: number | undefined; lastReply?: RunLastReply | undefined; cutByReader?: boolean }>();
+  private readonly openRuns = new Map<string, { quietSince: number | undefined; lastReply?: RunLastReply | undefined; cutByReader?: boolean; stopRecorded?: boolean; compactionFailure?: string }>();
   private readonly directCommitWatchers = new Map<string, () => void>();
   private readonly runStartWatchers = new Map<string, () => void>();
   private readonly steerBatches = new Map<string, Promise<void>>();
@@ -1671,6 +1747,7 @@ export class PiSessionService implements SessionRouteService {
     this.folderHolds = deps.folderHolds ?? new FolderHolds();
     this.archiveStore = deps.archiveStore ?? new SessionArchiveStore();
     this.agentDir = deps.agentDir;
+    this.modelPreferences = new ModelPreferences(this.agentDir);
     this.sessionManager = deps.sessionManager;
     this.modelRuntime = deps.modelRuntime;
     this.spawnTargets = deps.spawnTargets;
@@ -1689,6 +1766,7 @@ export class PiSessionService implements SessionRouteService {
     this.unreadPublicationRetryDelayMs = this.unreadPublicationRetryInitialMs;
     this.createRuntime = deps.createRuntime ?? createDefaultRuntimeFactory(
       this.modelRuntime,
+      this.revisions,
       deps.hostContributions?.systemPromptSections ?? [],
       deps.hostContributions?.extensionPaths ?? [],
       [...(deps.hostContributions?.extensionFactories ?? []), newSessionSeamExtension((sessionId) => this.stopForNewSession(sessionId))],
@@ -1714,6 +1792,10 @@ export class PiSessionService implements SessionRouteService {
           this.publishStatus(session);
         },
         reloadSession: (session) => this.reloadSessionRuntime(session),
+        reloadBlocked: (session) => this.reloadBlocked(session),
+        onReload: (session, phase, detail) => {
+          if (this.resources.mark(session, phase, detail)) this.events.publishRealtime({ type: "plugins.changed" });
+        },
         getSessionTree: (session) => {
           if (typeof session.sessionManager.getTree !== "function" || typeof session.navigateTree !== "function") return undefined;
           return projectSessionTree(session.sessionManager.getTree(), session.sessionManager.getLeafId());
@@ -1747,6 +1829,12 @@ export class PiSessionService implements SessionRouteService {
         readPiChangelog: () => readFile(join(getPackageDir(), "CHANGELOG.md"), "utf8"),
       },
       { listSessionNames: (cwd) => this.listSessionNames(cwd) },
+    );
+    this.resources = new LiveResources(
+      () => [...this.active.values()].map((entry) => entry.runtime.session).filter((s) => !this.archivedRuntimes.has(s)),
+      this.commandService,
+      (session) => this.hasActiveWork(session) || this.reloadBlocked(session),
+      folderSessionLabel,
     );
   }
 
@@ -1950,6 +2038,7 @@ export class PiSessionService implements SessionRouteService {
         await active.runtime.dispose();
       }
     }));
+    await this.revisions.dispose();
     await this.publishUnreadMutations([]);
   }
 
@@ -2175,50 +2264,6 @@ export class PiSessionService implements SessionRouteService {
   }
 
   /**
-   * Re-resolve this session's `enabledModels` patterns against the catalog the
-   * caller just refreshed: a provider that publishes new models through
-   * `refreshModels` reaches sessions that are already open, and models it
-   * dropped stop being offered. The selected model is left alone, even when it
-   * drops out of the scope.
-   */
-  private async refreshSessionScope(session: PiAgentSession): Promise<void> {
-    await refreshScopedModelsFromSettings({
-      settingsManager: session.settingsManager,
-      modelRuntime: session.modelRuntime,
-      scopedModels: session.scopedModels,
-      setScopedModels: (models) => { session.setScopedModels(models); },
-    });
-  }
-
-  /**
-   * The models a session may pick from: its scoped set when model-scoped,
-   * otherwise the runtime's available snapshot. Refreshes the runtime catalog
-   * first so callers see newly configured providers and models. The refresh
-   * stays local (`allowNetwork: false`); network refreshes belong to the
-   * bounded background catalog refresher, not this request path.
-   */
-  private async sessionModelCandidates(session: PiAgentSession): Promise<readonly AgentModel[]> {
-    await session.modelRuntime.refresh({ allowNetwork: false });
-    await this.refreshSessionScope(session);
-    return session.scopedModels.length > 0
-      ? session.scopedModels.map((scoped) => scoped.model)
-      : session.modelRuntime.getAvailableSnapshot();
-  }
-
-  /**
-   * The session machine's full available catalog with per-model enabled state,
-   * ordered enabled-first the way the All-models picker lists it. Reads the
-   * snapshot after every refresh so the rows and the enabled-id resolution
-   * describe the same catalog.
-   */
-  private async enabledModelCatalog(session: PiAgentSession): Promise<EnabledModelCatalogEntry<AgentModel>[]> {
-    await session.modelRuntime.refresh({ allowNetwork: false });
-    await this.refreshSessionScope(session);
-    const enabledIds = await resolveEnabledModelIds(sessionScopeSource(session));
-    return catalogWithEnabledFirst(session.modelRuntime.getAvailableSnapshot(), enabledIds);
-  }
-
-  /**
    * Resolve a strict `provider/model-id` spec from a spawn tool against the
    * *spawning* session's model runtime, using the same candidates
    * {@link setModel} offers plus a direct runtime lookup as fallback. Unknown
@@ -2228,7 +2273,7 @@ export class PiSessionService implements SessionRouteService {
   private async resolveSpawnModel(spawningRef: PiSessionRef, modelSpec: string): Promise<AgentModel> {
     const session = await this.getOrOpen(spawningRef);
     const parsed = parseModelSpec(modelSpec);
-    const candidates = await this.sessionModelCandidates(session);
+    const candidates = await this.modelPreferences.candidates(session);
     const model = parsed === undefined
       ? undefined
       : candidates.find((candidate) => candidate.provider === parsed.provider && candidate.id === parsed.modelId)
@@ -3019,7 +3064,7 @@ export class PiSessionService implements SessionRouteService {
     const open = this.activeForRef(ref)?.runtime.session;
     if (open !== undefined) return this.openTranscriptPage(open, page);
     const closed = await this.closedSessionFile(ref);
-    const branch = closed === undefined ? undefined : await closedBranch(closed.path);
+    const branch = closed === undefined ? undefined : await this.sessionFiles.branch(closed.path);
     if (branch !== undefined) return transcriptPage(branch, page);
     const session = await this.getOrOpen(ref);
     return this.openTranscriptPage(session, page);
@@ -3051,6 +3096,10 @@ export class PiSessionService implements SessionRouteService {
    */
   async status(ref: PiSessionRef): Promise<ClientSessionStatus> {
     const session = await this.sessionForStatusOrDialogClose(ref);
+    return this.positionedStatus(session);
+  }
+
+  private positionedStatus(session: PiAgentSession): ClientSessionStatus {
     return { ...this.statusFromSession(session), streamPosition: this.streamPosition(session.sessionId) };
   }
 
@@ -3111,10 +3160,8 @@ export class PiSessionService implements SessionRouteService {
     if (active !== undefined) return this.openTranscriptPage(active.runtime.session, page);
     const listed = await this.sessionManager.findSession(ref.cwd, ref.id);
     if (listed === undefined) return undefined;
-    const entries = await readSessionFileEntries(listed.path);
-    if (entries === undefined) return undefined;
-    migrateSessionEntries(entries);
-    return transcriptPage(branchFromFileEntries(entries), page);
+    const branch = await this.sessionFiles.branch(listed.path, "plugin");
+    return branch === undefined ? undefined : transcriptPage(branch, page);
   }
 
   /**
@@ -3134,7 +3181,7 @@ export class PiSessionService implements SessionRouteService {
     if (open !== undefined) return { page: this.openTranscriptPage(open, page), stream: this.streamSnapshotOf(open) };
     const file = await this.closedSessionFile(ref);
     const stream = file === undefined ? undefined : { ...this.streamPosition(file.id), partial: null };
-    const branch = file === undefined ? undefined : await closedBranch(file.path);
+    const branch = file === undefined ? undefined : await this.sessionFiles.branch(file.path);
     if (stream === undefined || branch === undefined) return { page: await this.messages(ref, page), stream: await this.streamSnapshot(ref) };
     return { page: transcriptPage(branch, page), stream };
   }
@@ -3149,7 +3196,7 @@ export class PiSessionService implements SessionRouteService {
     const open = this.activeForRef(ref)?.runtime.session;
     if (open !== undefined) return findDeferredImage(allEntriesOf(open), image);
     const closed = await this.closedSessionFile(ref);
-    const entries = closed === undefined ? undefined : await closedEntries(closed.path);
+    const entries = closed === undefined ? undefined : await this.sessionFiles.entries(closed.path);
     if (entries !== undefined) return findDeferredImage(entries, image);
     return findDeferredImage(allEntriesOf(await this.getOrOpen(ref)), image);
   }
@@ -3199,86 +3246,66 @@ export class PiSessionService implements SessionRouteService {
    */
   async availableModels(ref: PiSessionRef): Promise<ClientSessionModel[]> {
     const session = await this.getOrOpen(ref);
-    const models = await this.sessionModelCandidates(session);
+    const models = await this.modelPreferences.candidates(session);
     return models.map(modelToClientModel);
   }
 
   async modelCatalog(ref: PiSessionRef): Promise<ClientSessionModelCatalogEntry[]> {
     const session = await this.getOrOpen(ref);
-    return (await this.enabledModelCatalog(session)).map(catalogEntryToClientModel);
+    return (await this.modelPreferences.catalog(session)).map(catalogEntryToClientModel);
   }
 
-  /**
-   * Add/remove one model to/from pi's `enabledModels` scope, the way pi's own
-   * models selector does: the checkbox edit applies to the effective enabled
-   * ids (live scope, else configured patterns, else all), persists through the
-   * session's `SettingsManager` with pi's "everything enabled" → `undefined`
-   * normalization, and updates the live session's cycling scope so the change
-   * takes effect without a session restart. Scope is selection UX only — never
-   * an authorization boundary. Returns the updated full catalog.
-   */
   async setModelEnabled(ref: PiSessionRef, provider: string, modelId: string, enabled: boolean): Promise<ClientSessionModelCatalogEntry[]> {
     await this.assertWritable(ref);
     const session = await this.getOrOpen(ref);
-    this.assertTreeNavigationInactive(session, "change enabled models");
+    const check = this.modelGuard(session);
+    const choice = this.modelPreferences.nextChoice();
     await session.modelRuntime.refresh({ allowNetwork: false });
-    const currentIds = await resolveEnabledModelIds(sessionScopeSource(session));
-    const available = session.modelRuntime.getAvailableSnapshot();
-    const availableIds = available.map(modelScopeId);
-    const targetId = `${provider}/${modelId}`;
-    if (!availableIds.includes(targetId)) throw new Error(`Model not found: ${targetId}`);
-    const nextIds = applyEnabledModelToggle(currentIds, availableIds, targetId, enabled);
-    this.assertTreeNavigationInactive(session, "change enabled models");
-    if (nextIds !== currentIds) {
-      // Decide the live scope before writing so a failure cannot leave the
-      // persisted patterns and the session scope disagreeing about the edit.
-      const scopeIds = liveScopedModelIds(nextIds, availableIds);
-      const modelsById = new Map(available.map((model) => [modelScopeId(model), model]));
-      // nextIds holds canonical `provider/id` keys plus possibly stale patterns
-      // that matched nothing on this same catalog, so exact lookup resolves the
-      // scope exactly the way pi's resolver would (unknown ids drop out).
-      const scoped = scopeIds === null
-        ? []
-        : scopeIds.flatMap((id) => {
-          const model = modelsById.get(id);
-          return model === undefined ? [] : [{ model }];
-        });
-      session.settingsManager.setEnabledModels(persistedEnabledModelPatterns(nextIds, availableIds));
-      session.setScopedModels(scoped);
-    }
-    // Respond from a fresh post-edit read (settings + live scope) so the
-    // response is exactly what GET models/catalog returns after the edit,
-    // including pi's normalizations (re-enabling everything collapses the
-    // scope, and an emptied list reads back as "all enabled").
-    return (await this.enabledModelCatalog(session)).map(catalogEntryToClientModel);
+    await this.modelPreferences.update(session, check, { choice, kind: "toggle", id: `${provider}/${modelId}`, enabled });
+    return (await this.modelPreferences.catalog(session)).map(catalogEntryToClientModel);
   }
 
-  /**
-   * The reader's switch, saved as pi's default model (owner, 2026-10-06): the next new session
-   * starts on the model last switched to, and existing sessions keep the model their own file
-   * records. pi's "set as default" does the same, and with an enabled-model scope adds the model
-   * to it, since a new session only starts on a default inside its scope. The provider is kept as
-   * chosen, whatever registered it: rewriting it to another, machine-wide choice made every other
-   * session follow, and a concurrent switch could fail an unrelated session with a 401.
-   */
-  async setModel(ref: PiSessionRef, provider: string, modelId: string): Promise<ClientSessionStatus> {
+  async setModel(ref: PiSessionRef, provider: string, modelId: string, scope: ModelChoiceScope = "remember"): Promise<ClientSessionStatus> {
     await this.assertWritable(ref);
     const session = await this.getOrOpen(ref);
-    this.assertTreeNavigationInactive(session, "change models");
-    const candidates = await this.sessionModelCandidates(session);
-    this.assertTreeNavigationInactive(session, "change models");
-    const model = candidates.find((candidate) => candidate.provider === provider && candidate.id === modelId)
-      ?? session.modelRuntime.getModel(provider, modelId);
+    const check = this.modelGuard(session);
+    const choice = this.modelPreferences.nextChoice();
+    await session.modelRuntime.refresh({ allowNetwork: false });
+    const model = session.modelRuntime.getModel(provider, modelId);
     if (model === undefined) throw new Error(`Model not found: ${provider}/${modelId}`);
+    if (scope === "remember") await this.modelPreferences.prepare(session, check);
+    check();
     await this.runSessionEntryMutation(session, "change models", async () => {
-      session.settingsManager.drainErrors();
-      await session.settingsManager.reload();
-      await session.setModel(model, { persist: true });
+      await session.setModel(model, { persist: false });
+      if (scope === "remember") await this.rememberModel(session, check, choice, model);
     });
-    await this.reportSettingUnsaved(session, "This session switched models, but the model was not saved as the default for new sessions");
+    check();
     this.publishActivity(session, `model: ${model.id}`, "idle", model.provider);
     this.publishStatus(session);
-    return this.statusFromSession(session);
+    return this.positionedStatus(session);
+  }
+
+  private modelGuard(session: PiAgentSession): () => void {
+    const id = session.sessionId;
+    const check = (): void => {
+      this.assertTreeNavigationInactive(session, "change models");
+      if (this.active.get(id)?.runtime.session !== session || session.sessionId !== id || this.archivedRuntimes.has(session)
+        || this.sessionsBeingReplaced.has(session) || this.closingSessions.has(id) || this.tornDownSessions.has(session)) {
+        throw new Error("The session is no longer active.");
+      }
+    };
+    check();
+    return check;
+  }
+
+  private async rememberModel(session: PiAgentSession, check: () => void, choice: number, model: AgentModel): Promise<void> {
+    try {
+      await this.modelPreferences.update(session, check, { choice, kind: "remember", model });
+    } catch (error: unknown) {
+      check();
+      const reason = error instanceof Error ? error.message : String(error);
+      this.events.publish(session.sessionId, { type: "session.error", message: `This session switched models, but the model was not saved as the default for new sessions: ${reason}` });
+    }
   }
 
   /**
@@ -3308,7 +3335,7 @@ export class PiSessionService implements SessionRouteService {
    * and the level saved is the one the session holds when the file is written.
    */
   private rememberThinkingLevel(session: PiAgentSession): Promise<void> {
-    const save = this.thinkingLevelSaves.then(async () => {
+    return this.modelPreferences.serialize(async () => {
       session.settingsManager.drainErrors();
       await session.settingsManager.reload();
       const model = session.model;
@@ -3316,22 +3343,25 @@ export class PiSessionService implements SessionRouteService {
       session.settingsManager.setModelThinkingLevel(model.provider, model.id, session.thinkingLevel);
       await this.reportSettingUnsaved(session, "This session changed its thinking level, but the level was not saved for new sessions on this model");
     });
-    this.thinkingLevelSaves = save.catch(() => undefined);
-    return save;
   }
 
   /** A cycle is a switch too: the model it lands on becomes the default, as setModel's does. */
   async cycleModel(ref: PiSessionRef, direction: "forward" | "backward"): Promise<ClientSessionStatus> {
     await this.assertWritable(ref);
     const session = await this.getOrOpen(ref);
-    const result = await this.runSessionEntryMutation(session, "change models", async () => {
-      session.settingsManager.drainErrors();
-      await session.settingsManager.reload();
-      return session.cycleModel(direction, { persist: true });
+    const check = this.modelGuard(session);
+    const choice = this.modelPreferences.nextChoice();
+    await this.modelPreferences.prepare(session, check);
+    await this.modelPreferences.refreshCycle(session, check);
+    check();
+    const model = await this.runSessionEntryMutation(session, "change models", async () => {
+      const result = await session.cycleModel(direction, { persist: false });
+      if (result === undefined) throw new Error(session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available");
+      await this.rememberModel(session, check, choice, result.model);
+      return result.model;
     });
-    await this.reportSettingUnsaved(session, "This session switched models, but the model was not saved as the default for new sessions");
-    if (result === undefined) throw new Error(session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available");
-    this.publishActivity(session, `model: ${result.model.id}`, "idle", result.model.provider);
+    check();
+    this.publishActivity(session, `model: ${model.id}`, "idle", model.provider);
     this.publishStatus(session);
     return this.statusFromSession(session);
   }
@@ -3341,7 +3371,7 @@ export class PiSessionService implements SessionRouteService {
     return session.getAvailableThinkingLevels();
   }
 
-  async setThinkingLevel(ref: PiSessionRef, level: string): Promise<ClientSessionStatus> {
+  async setThinkingLevel(ref: PiSessionRef, level: string, scope: ModelChoiceScope = "remember"): Promise<ClientSessionStatus> {
     await this.assertWritable(ref);
     const session = await this.getOrOpen(ref);
     this.assertTreeNavigationInactive(session, "change the thinking level");
@@ -3351,10 +3381,10 @@ export class PiSessionService implements SessionRouteService {
     const match = available.find((candidate) => candidate === level);
     if (match === undefined) throw new Error(`Invalid thinking level: ${level}`);
     session.setThinkingLevel(match);
-    await this.rememberThinkingLevel(session);
+    if (scope === "remember") await this.rememberThinkingLevel(session);
     this.publishActivity(session, `thinking: ${session.thinkingLevel}`, "idle");
     this.publishStatus(session);
-    return this.statusFromSession(session);
+    return this.positionedStatus(session);
   }
 
   async cycleThinkingLevel(ref: PiSessionRef): Promise<ClientSessionStatus> {
@@ -3716,7 +3746,7 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * A session the daemon does not hold, known from its file as a closed session's transcript read
-   * knows it (`closedSessionFile`, `closedBranch`): no file is a session that does not exist (404),
+   * knows it (`closedSessionFile`, `sessionFiles.branch`): no file is a session that does not exist (404),
    * as opening it would answer, and the file's branch names every identity already committed, so a
    * resend of one is answered and never queued again. Undefined when the daemon holds the session,
    * or the file is not one the SDK reads as it is (an older version, which opening migrates): the
@@ -3727,7 +3757,7 @@ export class PiSessionService implements SessionRouteService {
     await this.closingSessions.get(ref.id)?.catch(() => undefined);
     const file = await this.sessionManager.resolveSessionFile(ref.cwd, ref.id);
     if (file === undefined) throw new SessionNotFoundError();
-    const branch = await closedBranch(file.path);
+    const branch = await this.sessionFiles.branch(file.path, "delivery");
     if (branch === undefined || this.activeForRef(ref) !== undefined) return undefined;
     const committed = committedClientMessageIds(branch);
     return { sessionId: file.id, cwd: file.cwd, committed: () => committed };
@@ -3789,11 +3819,11 @@ export class PiSessionService implements SessionRouteService {
   private async handOff(session: PiAgentSession): Promise<void> {
     const sessionId = session.sessionId;
     if (this.active.get(sessionId)?.runtime.session !== session) return;
-    if (this.emptying.has(sessionId) || this.archivedRuntimes.has(session) || this.sessionsBeingReplaced.has(session)) return;
+    if (this.compactionStops.has(session) || this.emptying.has(sessionId) || this.archivedRuntimes.has(session) || this.sessionsBeingReplaced.has(session)) return;
     const run = this.runStateFor(session);
     if (run === "idle") await this.takeBackHeldMessages(session);
     const waiting = this.ownedQueue.entries(sessionId);
-    const leadingCommands = leadingCommandCount(waiting.map((entry) => this.isExtensionCommand(session, entry.text)));
+    const leadingCommands = leadingCommandCount(waiting.map((entry) => queuedCommandDispatch(session, entry) === "extension"));
     const decision = nextHandoff({ waiting: waiting.length, leadingCommands, run });
     if (decision.kind === "wait") return;
     if (decision.kind === "steer") {
@@ -3805,14 +3835,15 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * The idle injection point (D1, B33): everything waiting up to the first extension command
-   * reaches the model in one request. pi's run polls its steering queue once it has emitted the
+   * or recovered literal reaches the model in one request. Only fresh input can use the SDK's
+   * expanding steer-ahead path. pi's run polls its steering queue once it has emitted the
    * prompt's own entry, so the later messages are queued with `session.steer` before the oldest
    * starts the run, and that first poll takes them all. Measured before: three messages that
    * waited through a restart became three runs.
    */
   private async handIdleBatch(session: PiAgentSession): Promise<void> {
     const sessionId = session.sessionId;
-    const size = idleBatchSize(this.ownedQueue.entries(sessionId).map((entry) => this.isExtensionCommand(session, entry.text)));
+    const size = idleBatchSize(this.ownedQueue.entries(sessionId).map((entry) => entry.prepared === true || this.isExtensionCommand(session, entry.text)));
     if (size <= 1) {
       await this.handDirect(session);
       return;
@@ -3867,7 +3898,7 @@ export class PiSessionService implements SessionRouteService {
       this.refuse(session, entry, "The queued command is no longer available in this session.");
       return true;
     }
-    if (dispatch === "extension") return false;
+    if (dispatch !== "input") return false;
     const images: ImageContent[] = entry.images.map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType }));
     const queue = this.sdkPromptQueue(session);
     const ticket = queue.begin("steer", this.sdkPromptOwner(session, entry), images, sdkQueueSnapshot(session.agent));
@@ -3898,6 +3929,15 @@ export class PiSessionService implements SessionRouteService {
     const queue = new SdkPromptQueue(scope);
     this.sdkPromptQueues.set(session, queue);
     return queue;
+  }
+
+  /** The runtime's turn-preparation watch, set on its agent once: a second one would see only the first one's hook. */
+  private turnPreparation(session: PiAgentSession): TurnPreparation {
+    const existing = this.turnPreparations.get(session);
+    if (existing !== undefined) return existing;
+    const watch = watchTurnPreparation(session.agent);
+    this.turnPreparations.set(session, watch);
+    return watch;
   }
 
   private sdkPromptOwner(session: PiAgentSession, entry: OwnedQueueEntry): SdkPromptOwner {
@@ -3986,7 +4026,7 @@ export class PiSessionService implements SessionRouteService {
     const [entry] = await this.ownedQueue.take(sessionId, 1);
     if (entry === undefined) return;
     this.handing.add(sessionId);
-    if (this.isExtensionCommand(session, entry.text)) this.handingCommands.add(sessionId);
+    if (queuedCommandDispatch(session, entry) === "extension") this.handingCommands.add(sessionId);
     let verdict: HandoffVerdict;
     try {
       verdict = await this.handToRuntime(session, entry, undefined);
@@ -4065,28 +4105,39 @@ export class PiSessionService implements SessionRouteService {
       if (!handoffEnters(this.liveRunState(session), behavior ?? "direct", extension)) throw new Error("The agent is already processing or settling another entry.");
       const invoke = (): Promise<void> => {
         if (extension && entry.clientMessageId !== undefined) this.acceptanceLedger.settle(sessionId, entry.clientMessageId, "consumed");
-        return session.prompt(text, { ...buildPromptOptions(behavior, images), preflightResult });
+        const options: PromptOptions = {
+          ...(behavior === undefined ? {} : { streamingBehavior: behavior }),
+          ...(images.length === 0 ? {} : { images }),
+          ...(current === "prepared" ? { source: "extension", expandPromptTemplates: false } : {}),
+          preflightResult,
+        };
+        return gate && entry.clientMessageId !== undefined && !extension
+          ? gate.submit(entry.clientMessageId, text, options) : session.prompt(text, options);
       };
       return extension ? this.runCommandHandler(sessionId, entry.command?.clientMessageId, invoke) : invoke();
     };
+    const gate = behavior === undefined && !isCommand ? this.compactionGates.get(session) : undefined;
     const settled = this.runSessionEntryMutation(session, "send a prompt", send).then(
       () => ({ verdict: "handed" as const, message: "" }),
       (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        return { verdict: refusalKind(message), message };
+        return { verdict: refusalKind(message), message, compaction: error instanceof CompactionRefusal, withdrawn: error instanceof PreflightWithdrawal };
       },
     );
     if (behavior === "steer" && isCommand) markHanded();
     const verdict = await Promise.race([handed, settled.then((result) => result.verdict)]);
+    gate?.handed();
     if (verdict === "handed") {
       void settled.then((result) => { this.afterHandoff(session, entry, { ...result, committed, landed }, watchers); });
       return "handed";
     }
     this.forgetHandoffWatchers(sessionId, watchers);
-    const { message } = await settled;
+    const refusal = await settled;
     this.releaseHandoff(sessionId, entry, landed, queue);
     if (verdict === "transient") return "transient";
-    this.refuseScopedHandoff(session, entry, message, queue);
+    if ("withdrawn" in refusal && refusal.withdrawn) return "terminal";
+    if ("compaction" in refusal && refusal.compaction) this.refuseAccepted(sessionId, entry, refusal.message);
+    else this.refuseScopedHandoff(session, entry, refusal.message, queue);
     return "terminal";
   }
 
@@ -4139,6 +4190,10 @@ export class PiSessionService implements SessionRouteService {
   private refuseAccepted(sessionId: string, entry: OwnedQueueEntry, message: string): void {
     const key = entryKey(entry);
     if (entry.command?.clientMessageId !== undefined) this.events.publish(sessionId, { type: "command.failed", clientMessageId: entry.command.clientMessageId, message, returned: [] });
+    this.refuseHanded(sessionId, key, message);
+  }
+
+  private refuseHanded(sessionId: string, key: string, message: string): void {
     this.settleHanded(sessionId, key);
     const clientMessageId = publishedId(key);
     if (clientMessageId !== undefined) {
@@ -4291,7 +4346,10 @@ export class PiSessionService implements SessionRouteService {
     }
     if (eventType === "agent_settled") {
       const open = this.openRuns.get(sessionId);
-      this.endRun(session, settledRunEnding(getProperty(event, "aborted") === true, open?.lastReply, open?.cutByReader === true));
+      const ending = open?.compactionFailure === undefined || open.cutByReader === true
+        ? settledRunEnding(getProperty(event, "aborted") === true, open?.lastReply, open?.cutByReader === true)
+        : { outcome: "failed" as const, error: open.compactionFailure };
+      this.endRun(session, ending);
     }
     if (eventType === "queue_update") this.sdkPromptQueue(session).observe(sdkQueueSnapshot(session.agent));
     if (eventType !== "message_start" || commit === undefined) return;
@@ -4306,6 +4364,20 @@ export class PiSessionService implements SessionRouteService {
     this.forgetQueuedPromptClientId(sessionId, commit.owner.key);
   }
 
+  /** The SDK lanes have already been cleared. One unreadable image must not take the other messages with it. */
+  private recoveredEntries(sessionId: string, { waiting, records }: TakenFromLanes): OwnedQueueEntry[] {
+    return waiting.flatMap((held) => {
+      try {
+        return [ownedEntryOf(held, records)];
+      } catch {
+        const message = "A queued message could not be restored with its images and was not sent.";
+        if (held.clientMessageId !== undefined) this.refuseHanded(sessionId, held.clientMessageId, message);
+        this.events.publish(sessionId, { type: "session.error", message });
+        return [];
+      }
+    });
+  }
+
   /**
    * Take back what the runtime still holds, to the head of the inbox, with each message's
    * identity and images.
@@ -4316,7 +4388,7 @@ export class PiSessionService implements SessionRouteService {
    * accepted and never read, so they wait again, first. Messages the agent loop has already
    * taken are the exception: the loop commits them even if the run is aborted, so they stay.
    */
-  private async takeBackHeldMessages(session: PiAgentSession): Promise<void> {
+  private async takeBackHeldMessages(session: PiAgentSession, recall?: object): Promise<LaneEntry | undefined> {
     const sessionId = session.sessionId;
     if (!this.ownsSessionId(session)) return;
     const records = this.queuedPromptClientIds.get(sessionId) ?? [];
@@ -4330,25 +4402,13 @@ export class PiSessionService implements SessionRouteService {
     const snapshot = sdkQueueSnapshot(session.agent);
     this.notices.clearLanesKeepingNotices(session);
     queue.clearShown(snapshot);
-    const entries = waiting.map((held): OwnedQueueEntry => {
-      const original = records.find((record) => record.clientMessageId === held.clientMessageId)?.entry;
-      if (original !== undefined) return original;
-      const images = sdkQueuedImages(held.message);
-      const id = publishedId(held.clientMessageId);
-      const acceptedAt = new Date().toISOString();
-      return {
-        ...(id === undefined ? {} : { clientMessageId: id }),
-        lane: held.kind,
-        text: held.text,
-        images: images.map((image) => ({ type: "image", data: image.data, mimeType: image.mimeType })),
-        acceptedAt,
-        sentAt: acceptedAt,
-        echoUserMessage: false,
-      };
-    });
+    const recalled = recall === undefined ? undefined : waiting.find((entry) => entry.message === recall);
+    const remaining = recalled === undefined ? waiting : waiting.filter((entry) => entry !== recalled);
+    const entries = this.recoveredEntries(sessionId, { waiting: remaining, records });
     this.queuedPromptClientIds.delete(sessionId);
-    await this.ownedQueue.restoreFront(sessionId, entries);
+    await this.ownedQueue.restoreFront(sessionId, entries, recalled?.clientMessageId);
     this.releaseUnattributed(session);
+    return recalled;
   }
 
   /**
@@ -4458,7 +4518,10 @@ export class PiSessionService implements SessionRouteService {
    * history reads after a reload (`branchMessages`); the map marks the live reply.
    */
   private recordStopByReader(session: PiAgentSession): void {
-    if (this.stoppedByReader.has(session.sessionId)) return;
+    /** Once a run: a Stop recorded at a cut can settle on the reply it cut before the rest of that Stop runs. */
+    const open = this.openRuns.get(session.sessionId);
+    if (this.stoppedByReader.has(session.sessionId) || open?.stopRecorded === true) return;
+    if (open !== undefined) open.stopRecorded = true;
     const at = new Date().toISOString();
     this.stoppedByReader.set(session.sessionId, at);
     try {
@@ -4474,7 +4537,8 @@ export class PiSessionService implements SessionRouteService {
    * or the end of the work it stopped, reached first, settles it on its own, returned here as the
    * message_end the transcript and the command watch both receive. pi schedules a retry after the
    * failed run's `agent_end`, so a Stop during that wait is ended by `auto_retry_end`; a Stop during
-   * the compaction after a finished reply, by `compaction_end`. Settled on its own, the outcome is appended for history to honour (D1, B30).
+   * the compaction after a finished reply, by `compaction_end`. A compaction inside a run is not such
+   * an end: pi's loop goes on to the request the Stop cut, and that reply carries the mark. Settled on its own, the outcome is appended for history to honour (D1, B30).
    */
   private settleStopByReader(session: PiAgentSession, event: unknown): unknown {
     const at = this.stoppedByReader.get(session.sessionId);
@@ -4486,7 +4550,9 @@ export class PiSessionService implements SessionRouteService {
       this.stoppedByReader.delete(session.sessionId);
       return undefined;
     }
-    const reachedFirst = STOP_SETTLING_EVENTS.has(eventType ?? "") || (eventType === "message_end" && getString(message, "role") === "user");
+    /** A compaction inside the loop's preparation is followed by the reply the Stop cut, and that reply settles it. */
+    const cutReplyFollows = eventType === "compaction_end" && this.turnPreparation(session).inside;
+    const reachedFirst = (STOP_SETTLING_EVENTS.has(eventType ?? "") && !cutReplyFollows) || (eventType === "message_end" && getString(message, "role") === "user");
     if (!reachedFirst) return undefined;
     this.stoppedByReader.delete(session.sessionId);
     try {
@@ -4502,12 +4568,12 @@ export class PiSessionService implements SessionRouteService {
    * to come; when none came, recorded and shown again with the row saying why. It runs before a
    * Stop settles on the same event, so the Stop's own row follows the attempt live as in history.
    */
-  private followRetryRecovery(session: PiAgentSession, event: unknown): readonly RetryRecoveryEffect[] {
+  private followRetryRecovery(session: PiAgentSession, event: unknown, held = false): readonly RetryRecoveryEffect[] {
     const manager = session.sessionManager;
     const effects = getString(event, "type") === "agent_start"
       ? this.retryRecoveries.firstRun(session, () => attemptsAwaitingRetry(manager.getBranch()))
       : this.observedRetryRecovery(session, event);
-    for (const effect of effects) this.applyRetryRecoveryEffect(session, effect);
+    for (const effect of effects) this.applyRetryRecoveryEffect(session, effect, held);
     return effects;
   }
 
@@ -4516,7 +4582,7 @@ export class PiSessionService implements SessionRouteService {
     return recovery === undefined ? [] : this.retryRecoveries.observe(session, recovery);
   }
 
-  private applyRetryRecoveryEffect(session: PiAgentSession, effect: RetryRecoveryEffect): void {
+  private applyRetryRecoveryEffect(session: PiAgentSession, effect: RetryRecoveryEffect, held = false): void {
     const attempts = this.attemptMessages(session, effect.attempts);
     if (effect.kind === "hide") {
       this.events.publish(session.sessionId, { type: "attempt.retry", state: "pending", messages: attempts });
@@ -4524,11 +4590,11 @@ export class PiSessionService implements SessionRouteService {
     }
     const at = new Date().toISOString();
     try {
-      session.sessionManager.appendCustomEntry?.(RETRY_UNREPLACED_CUSTOM_TYPE, { attemptIds: effect.attempts, reason: effect.reason, at });
+      session.sessionManager.appendCustomEntry?.(RETRY_UNREPLACED_CUSTOM_TYPE, { attemptIds: effect.attempts, reason: effect.reason, at, ...(held ? { held: true } : {}) });
     } catch (error) {
       console.error("[retry] could not record an attempt no retry replaced", String(error));
     }
-    this.events.publish(session.sessionId, { type: "attempt.retry", state: "unreplaced", messages: [...attempts, retryUnreplacedMessage(effect.reason, at)] });
+    this.events.publish(session.sessionId, { type: "attempt.retry", state: "unreplaced", messages: [...attempts, retryUnreplacedMessage(effect.reason, at, held)] });
   }
 
   /**
@@ -4538,17 +4604,68 @@ export class PiSessionService implements SessionRouteService {
    * leaves it out. How full the context still is comes from pi's own measure at the failure, said
    * only when pi can tell.
    */
-  private recordCompactionFailure(session: PiAgentSession, event: unknown, recovery: readonly RetryRecoveryEffect[]): void {
+  private followRecoveryAndCompaction(session: PiAgentSession, event: unknown): void {
     const reason = compactionFailureReason(event);
-    if (reason === undefined || recovery.some((effect) => effect.kind === "unreplaced")) return;
-    const failure: CompactionFailure = { reason, ...measuredContext(session) };
-    const at = new Date().toISOString();
-    try {
-      session.sessionManager.appendCustomEntry?.(COMPACTION_FAILED_CUSTOM_TYPE, { ...failure, at });
-    } catch (error) {
-      console.error("[compaction] could not record a failed compaction", String(error));
+    if (reason === undefined) {
+      this.followRetryRecovery(session, event);
+      return;
     }
-    this.events.publish(session.sessionId, { type: "message.end", message: compactionFailedMessage(failure, at) });
+    const automatic = getString(event, "reason") !== "manual";
+    const at = new Date().toISOString();
+    const gate = this.compactionGates.get(session);
+    const held = automatic && gate?.hold(at) === true;
+    const recovery = this.followRetryRecovery(session, event, held);
+    if (!recovery.some((effect) => effect.kind === "unreplaced")) {
+      const failure: CompactionFailure = { reason, ...measuredContext(session), ...(held ? { held: true } : {}) };
+      try {
+        session.sessionManager.appendCustomEntry?.(COMPACTION_FAILED_CUSTOM_TYPE, { ...failure, at });
+      } catch (error) {
+        console.error("[compaction] could not record a failed compaction", String(error));
+      }
+      this.events.publish(session.sessionId, { type: "message.end", message: compactionFailedMessage(failure, at) });
+    }
+    if (!automatic || !this.servesSessionId(session) || this.compactionStops.has(session)) return;
+    const stopping = this.stopOnFailedCompaction(session, reason, gate?.refusePreflight() === true);
+    this.compactionStops.set(session, stopping);
+    void stopping.catch((error: unknown) => {
+      console.error("[compaction] could not return the waiting messages", String(error));
+    }).finally(() => {
+      this.compactionStops.delete(session);
+      if (!this.servesSessionId(session)) return;
+      this.publishStatus(session);
+      this.pumpInbox(session);
+    });
+  }
+
+  /**
+   * A failed preflight rejects the initial prompt through its own handoff. Cut a running loop
+   * synchronously, before pi can write the messages it drained. Return them to steering:
+   * the queue already knows those objects and their owners. Never invent a reader's Stop.
+   * The queue lock puts the handoff's refusal before its batch and any later inbox entries.
+   */
+  private async stopOnFailedCompaction(session: PiAgentSession, reason: string, preflight: boolean): Promise<void> {
+    const sessionId = session.sessionId;
+    const open = this.openRuns.get(sessionId);
+    if (open !== undefined) open.compactionFailure = reason;
+    const batch = this.turnPreparation(session).cut(new CompactionRefusal()) ?? [];
+    returnToSteeringLane(session.agent, batch.filter(isUserMessage));
+    this.abortRunScopedExtensionDialogs(sessionId);
+    const stopped = preflight ? Promise.resolve() : session.abort();
+    const returned = this.withQueueLock(session, async () => {
+      if (!this.ownsSessionId(session)) return;
+      const taken = await this.takeEverythingWaiting(session);
+      if (!this.ownsSessionId(session)) return;
+      const waiting = [...this.recoveredEntries(sessionId, taken.lanes), ...taken.inbox];
+      const refusal = new CompactionRefusal();
+      for (const entry of waiting) if (hasSender(entry)) this.refuseAccepted(sessionId, entry, refusal.message);
+      await this.ownedQueue.restoreFront(sessionId, waiting.filter((entry) => !hasSender(entry)));
+    });
+    try {
+      await Promise.all([stopped, returned]);
+    } finally {
+      returnToSteeringLane(session.agent, batch.filter((message) => !isUserMessage(message)));
+      await this.notices.commit(session);
+    }
   }
 
   /** A runtime closing, the daemon's shutdown included, ends its wait: no retry of it will replace an attempt still waiting (D11). */
@@ -4904,7 +5021,7 @@ export class PiSessionService implements SessionRouteService {
     replacement.release = this.markClosing(sessionId);
     this.sessionsBeingReplaced.set(session, replacement);
     try {
-      replacement.returned.push(...await this.emptyQueues(session));
+      replacement.returned.push(...await this.emptyQueues(session, stoppedEnding()));
       this.stopByReader(session);
       await this.endStoppedWork(session);
       this.publishActivity(session, "starting a new session", "opening");
@@ -5088,17 +5205,19 @@ export class PiSessionService implements SessionRouteService {
    * drops whatever the old extensions' shutdown handlers wrote.
    */
   private async reloadSessionRuntime(session: PiAgentSession): Promise<void> {
-    if (this.hasActiveWork(session)) throw new Error("Stop current session activity before reloading");
+    if (!this.isCurrentActiveSession(session) || this.hasActiveWork(session) || this.reloadBlocked(session)) throw new Error("Stop current session activity before reloading");
     await this.runTreeExclusiveOperation(
       [{ sessionId: session.sessionId, session }],
       "Stop current session activity before reloading",
       async () => {
+        const verify = await this.resources.check(session);
         this.publishActivity(session, "reloading resources", "opening");
         this.extensionStanding.get(session)?.clear();
         this.extensionOrigins.forget();
         const priorGeneration = this.notificationGenerationBySession.get(session);
         let candidateGeneration: SessionNotificationGeneration | undefined;
         try {
+          session.resourceVersions?.guardReload(verify);
           await session.reload({
             beforeSessionStart: () => {
               session.extensionBus?.forget();
@@ -5114,6 +5233,9 @@ export class PiSessionService implements SessionRouteService {
           if (candidateGeneration !== undefined) {
             this.publishNotificationMutations(this.notificationStore.commitReplacement(candidateGeneration));
           }
+          candidateGeneration = undefined;
+          const errors = session.resourceLoader.getExtensions?.().errors ?? [];
+          if (errors.length > 0) throw new Error(`Some extensions did not load: ${errors.map((item) => `${session.resourceVersions?.diagnostic(item.path) ?? item.path}: ${item.error}`).join("; ")}`);
           this.publishActivity(session, "resources reloaded", "idle");
           this.publishStatus(session);
         } catch (error: unknown) {
@@ -5126,6 +5248,8 @@ export class PiSessionService implements SessionRouteService {
           this.events.publish(session.sessionId, { type: "session.error", message });
           this.publishStatus(session);
           throw error;
+        } finally {
+          session.resourceVersions?.guardReload(undefined);
         }
       },
     );
@@ -5410,10 +5534,8 @@ export class PiSessionService implements SessionRouteService {
   /**
    * Take one message back, as a device's numbered take-back with its own identity
    * (docs/design/message-states.md, "Take-back answers"). The runtime has no such operation -
-   * `clearQueue()` empties both lanes and hands them back - so `recallNow` takes the messages pi still
-   * holds back into the inbox, each with its own identity and payload, and recalls the target from
-   * there; the inbox hands the rest again (`recallFromRuntime`). A repeat of the take-back is answered
-   * from the ledger and recalls nothing.
+   * `clearQueue()` empties both lanes - so `recallFromRuntime` withholds the selected object and
+   * returns the others to the inbox. A repeat is answered from the ledger and recalls nothing.
    */
   private takeBackInTurn(ref: PiSessionRef, target: { kind?: QueuedPromptKind; text: string; clientMessageId: string }, sequence: SequencedOperation, takeBackId: string): Promise<boolean> {
     return this.inArrivalOrder(ref.id, async () => {
@@ -5466,10 +5588,21 @@ export class PiSessionService implements SessionRouteService {
     const session = await this.getOrOpen(ref);
 
     const owned = await this.ownedQueue.recall(session.sessionId, { ...(target.clientMessageId === undefined ? {} : { clientMessageId: target.clientMessageId }), ...(target.kind === undefined ? {} : { lane: target.kind }), text: target.text });
-    if (owned !== undefined) {
-      this.withdraw(session, owned.clientMessageId);
+    const id = target.clientMessageId;
+    if (owned !== undefined || (id !== undefined && this.servesSessionId(session) && await this.compactionGates.get(session)?.withdraw(id) === true)) {
+      this.withdraw(session, owned?.clientMessageId ?? id);
       this.publishStatus(session);
       return { recalled: true, status: this.statusFromSession(session) };
+    }
+    if (id !== undefined) {
+      const outcome = this.acceptanceLedger.outcomesFor(session.sessionId, [id])[id];
+      if (outcome !== undefined && !SETTLEABLE[outcome]) return { recalled: outcome === "withdrawn", status: this.statusFromSession(session) };
+      if (outcome !== "pending" && !this.ownedQueue.handed(session.sessionId).some((entry) => entry.clientMessageId === id)
+        && !this.queuedMessages(session).some((entry) => entry.clientMessageId === id)) {
+        const removed = !committedClientMessageIds(session.sessionManager.getBranch()).has(id) && this.acceptanceLedger.tombstone(session.sessionId, id);
+        if (removed) this.withdraw(session, id);
+        return { recalled: removed, status: this.statusFromSession(session) };
+      }
     }
 
     // Inside the session-entry mutation, because the queue is empty in the
@@ -5493,21 +5626,19 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * Take one message out of what pi holds. Messages the agent loop has already taken are about
-   * to be read and cannot be recalled. Everything pi still queues goes back to the inbox, in
-   * order and each with its own identity and payload, and the message is recalled from there;
-   * the inbox hands the rest back as usual. Re-queueing pi's shown texts instead would give the
-   * survivors new objects no handoff owns, and after the run would start each as a run under
-   * the queue lock.
+   * to be read and cannot be recalled. Once selected, recall by object: conversion can reject a
+   * neighbor with the same text or restore a follow-up's original lane instead of its shown one.
    */
   private async recallFromRuntime(session: PiAgentSession, target: { kind?: QueuedPromptKind; text: string; clientMessageId?: string }): Promise<{ removed: boolean; clientMessageId?: string }> {
-    const sessionId = session.sessionId;
     const { loopHeld, waiting } = partitionLanes(session, this.sdkPromptQueue(session));
     const matchesTarget = (entry: LaneEntry): boolean => (target.kind === undefined || target.kind === entry.kind)
       && (target.clientMessageId === undefined ? entry.text === target.text : entry.clientMessageId === target.clientMessageId);
-    if (loopHeld.some(matchesTarget) || !waiting.some(matchesTarget)) return { removed: false };
-    await this.takeBackHeldMessages(session);
-    const owned = await this.ownedQueue.recall(sessionId, { ...(target.clientMessageId === undefined ? {} : { clientMessageId: target.clientMessageId }), ...(target.kind === undefined ? {} : { lane: target.kind }), text: target.text });
-    return owned === undefined ? { removed: false } : { removed: true, ...(owned.clientMessageId === undefined ? {} : { clientMessageId: owned.clientMessageId }) };
+    const selected = waiting.find(matchesTarget);
+    if (selected === undefined || loopHeld.some(matchesTarget)) return { removed: false };
+    const recalled = await this.takeBackHeldMessages(session, selected.message);
+    if (recalled === undefined) return { removed: false };
+    const clientMessageId = publishedId(recalled.clientMessageId);
+    return { removed: true, ...(clientMessageId === undefined ? {} : { clientMessageId }) };
   }
 
   /** Drop the correlation record of a message the agent has read or that was withdrawn, so the sender's bubble is not later re-stamped as still queued. */
@@ -5541,18 +5672,27 @@ export class PiSessionService implements SessionRouteService {
    * every other device needs the frame. A returned command names its command row, as the queue
    * listing does, so the device that sent it for a plugin keeps it out of the reader's composer.
    */
-  private async emptyQueues(session: PiAgentSession): Promise<QueuedSessionMessage[]> {
+  private async emptyQueues(session: PiAgentSession, cut?: Error): Promise<QueuedSessionMessage[]> {
+    const sessionId = session.sessionId;
+    const activeStop = this.compactionStops.get(session);
+    if (activeStop !== undefined) await activeStop;
+    const taken = await this.takeEverythingWaiting(session, cut);
+    const discarded = taken.lanes.waiting.map((held) => returnedMessage(held, taken.lanes.records));
+    for (const entry of taken.inbox) discarded.push({ kind: entry.lane, text: entry.text, ...(entry.clientMessageId === undefined ? {} : { clientMessageId: entry.clientMessageId }), imageCount: entry.images.length, ...(entry.command?.clientMessageId === undefined ? {} : { commandClientMessageId: entry.command.clientMessageId }) });
+    for (const entry of discarded) this.withdraw(session, entry.clientMessageId);
+    for (const entry of taken.inbox) this.answerReturnedCommand(sessionId, entry.command);
+    return discarded;
+  }
+
+  /** The inbox and pi's lanes, emptied with nothing handed meanwhile; the inbox's entries oldest first. What became of them is the caller's to tell. */
+  private async takeEverythingWaiting(session: PiAgentSession, cut?: Error): Promise<{ lanes: TakenFromLanes; inbox: OwnedQueueEntry[] }> {
     const sessionId = session.sessionId;
     this.emptying.add(sessionId);
     try {
       const inbox = await this.ownedQueue.clear(sessionId);
       await this.steerBatches.get(sessionId);
       const restoredMeanwhile = await this.ownedQueue.clear(sessionId);
-      const discarded = this.takeRuntimeLanes(session);
-      for (const entry of [...restoredMeanwhile, ...inbox]) discarded.push({ kind: entry.lane, text: entry.text, ...(entry.clientMessageId === undefined ? {} : { clientMessageId: entry.clientMessageId }), imageCount: entry.images.length, ...(entry.command?.clientMessageId === undefined ? {} : { commandClientMessageId: entry.command.clientMessageId }) });
-      for (const entry of discarded) this.withdraw(session, entry.clientMessageId);
-      for (const entry of [...restoredMeanwhile, ...inbox]) this.answerReturnedCommand(sessionId, entry.command);
-      return discarded;
+      return { lanes: this.takeRuntimeLanes(session, cut), inbox: [...restoredMeanwhile, ...inbox] };
     } finally {
       this.emptying.delete(sessionId);
     }
@@ -5560,27 +5700,60 @@ export class PiSessionService implements SessionRouteService {
 
   /**
    * Empty pi's lanes and return what still waited there, with identities. Messages the agent
-   * loop has already taken are neither handed back nor withdrawn: the loop commits them even
-   * when the run is aborted, so handing them back would have them read twice. Clearing pi's
-   * copy of them is harmless, since the loop holds its own.
+   * loop has already taken and will write are neither handed back nor withdrawn: the loop commits
+   * them even when the run is aborted, so handing them back would have them read twice. Clearing
+   * pi's copy of them is harmless, since the loop holds its own.
+   *
+   * With `cut`, the caller is ending the run, and `cut` is what the cut reply states. A loop that
+   * holds messages while it prepares its next turn is cut there and never writes them, so the
+   * reader's are returned as well, in front: they were queued first (owner report, 2026-12-22;
+   * turnPreparation.ts). Whatever else the loop held goes back to the head of pi's steering lane
+   * once the lane is emptied: PI WEB's notices, which the stop then writes, and another
+   * extension's messages, which wait there as any of them does, for the next run to read first.
    */
-  private takeRuntimeLanes(session: PiAgentSession): QueuedSessionMessage[] {
+  private takeRuntimeLanes(session: PiAgentSession, cut?: Error): TakenFromLanes {
     const sessionId = session.sessionId;
     const records = this.queuedPromptClientIds.get(sessionId) ?? [];
     const queue = this.sdkPromptQueue(session);
-    const { loopHeld, waiting } = partitionLanes(session, queue);
-    this.settleLoopHeld(sessionId, loopHeld);
+    const { loopHeld, waiting: pending } = partitionLanes(session, queue);
+    const givenUp = cut === undefined ? undefined : this.cutLoopHeld(session, queue, loopHeld, cut);
+    if (givenUp === undefined) this.settleLoopHeld(sessionId, loopHeld);
+    const waiting = [...(givenUp?.entries ?? []), ...pending];
     for (const entry of waiting) this.settleHanded(sessionId, entry.clientMessageId);
     const snapshot = sdkQueueSnapshot(session.agent);
     this.notices.clearLanesKeepingNotices(session);
+    if (givenUp !== undefined) returnToSteeringLane(session.agent, givenUp.others);
     queue.clearShown(snapshot);
     this.queuedPromptClientIds.delete(sessionId);
     this.releaseUnattributed(session);
-    return waiting.map((entry) => {
-      const original = records.find((record) => record.clientMessageId === entry.clientMessageId)?.entry;
-      const id = publishedId(entry.clientMessageId);
-      return { kind: entry.kind, text: original?.text ?? entry.text, ...(id === undefined ? {} : { clientMessageId: id }), ...(original === undefined ? {} : { imageCount: original.images.length }) };
+    return { waiting, records };
+  }
+
+  /**
+   * End the run inside its loop's preparation and take what the loop holds. Undefined, and
+   * nothing is cut, when the loop is not preparing a turn, holds none of the reader's messages,
+   * or holds less than this queue saw it take: then it writes what it took, as it always did, and
+   * the caller settles those as read.
+   *
+   * The reader's Stop is recorded before the cut, and the abort starts with it. The rest of the
+   * stop follows a few awaits later, and the cut reply, which the Stop settles on, can end before
+   * that: pi must already know the run was asked to stop, or it goes on with what is queued.
+   */
+  private cutLoopHeld(session: PiAgentSession, queue: SdkPromptQueue, loopHeld: readonly LaneEntry[], ending: Error): CutBatch | undefined {
+    const preparation = this.turnPreparation(session);
+    const holding = preparation.holding;
+    const users = holding.filter(isUserMessage);
+    if (users.length === 0 || !loopHeld.every((entry) => holding.includes(entry.message))) return undefined;
+    this.recordStopByReader(session);
+    const given = preparation.cut(ending);
+    if (given === undefined) return undefined;
+    void session.abort().catch(() => undefined);
+    const entries = users.map((message): LaneEntry => {
+      const known = queue.held(message);
+      return known === undefined ? { kind: "steer", text: sdkQueuedText(message), message } : sdkLaneEntry(known);
     });
+    queue.release(users);
+    return { entries, others: given.filter((message) => !isUserMessage(message)) };
   }
 
   /**
@@ -5639,7 +5812,7 @@ export class PiSessionService implements SessionRouteService {
     const sessionId = active.runtime.session.sessionId;
     /** A Stop for work that has since ended stops nothing and returns nothing from the queues, which were filled for the turn after it. */
     if (stopVerdict(seen, this.events.currentEpoch(sessionId), this.workEndedAt.get(sessionId)) === "stale") return { discarded: [], stale: true };
-    const discarded = await this.emptyQueues(active.runtime.session);
+    const discarded = await this.emptyQueues(active.runtime.session, stoppedEnding());
     this.stopByReader(active.runtime.session);
     try {
       await this.endStoppedWork(active.runtime.session);
@@ -6088,7 +6261,15 @@ export class PiSessionService implements SessionRouteService {
       await this.abortStampingCommits(active.runtime.session);
       await this.notices.commit(active.runtime.session);
     } finally {
-      if (!this.tornDownSessions.has(active.runtime.session)) await active.runtime.dispose();
+      const session = active.runtime.session;
+      if (!this.tornDownSessions.has(session)) {
+        try {
+          await active.runtime.dispose();
+        } finally {
+          this.resources.retire(session);
+          session.resourceVersions?.release();
+        }
+      }
     }
   }
 
@@ -6425,7 +6606,12 @@ export class PiSessionService implements SessionRouteService {
       startup.report(STARTUP_PHASE_EXTENSIONS);
       await this.bindSessionExtensions(runtime.session, notificationGeneration);
       await this.bindRuntime(active);
-      runtime.setBeforeSessionInvalidate(() => { this.tornDownSessions.add(runtime.session); });
+      runtime.setBeforeSessionInvalidate(() => {
+        this.commandService.cancelQueuedReload(runtime.session.sessionId);
+        this.resources.retire(runtime.session);
+        runtime.session.resourceVersions?.release();
+        this.tornDownSessions.add(runtime.session);
+      });
       runtime.setRebindSession(async (session) => {
         const priorGeneration = notificationGeneration;
         let candidateGeneration: SessionNotificationGeneration | undefined;
@@ -6503,6 +6689,7 @@ export class PiSessionService implements SessionRouteService {
         await runtime.session.abort();
       } finally {
         await runtime.dispose();
+        runtime.session.resourceVersions?.release();
       }
       throw error;
     }
@@ -6844,6 +7031,8 @@ export class PiSessionService implements SessionRouteService {
     // runtime events before this session has a client event bridge.
     const restoredQueue = await this.restoreOwnedQueue(session, active.runtime.cwd);
     session.agent.steeringMode = "all";
+    this.turnPreparation(session);
+    if (!this.compactionGates.has(session)) this.compactionGates.set(session, new CompactionGate(session));
     active.unsubscribe = session.subscribe((event) => { this.observeRuntimeEvent(session, event); });
     this.active.set(session.sessionId, active);
     this.watchExtensionBus(session);
@@ -6884,6 +7073,10 @@ export class PiSessionService implements SessionRouteService {
     const endsWork = runtimeEventEndsWork(getString(event, "type"), this.openRuns.has(session.sessionId));
     const before = this.events.currentSeq(session.sessionId);
     try {
+      if (this.compactionGates.get(session)?.skip(event, this.openRuns.get(session.sessionId)?.cutByReader === true || session.agent.signal?.aborted === true) === true) {
+        if (getString(event, "type") === "compaction_end") this.pumpInbox(session);
+        return;
+      }
       this.handleRuntimeEventFrames(session, event);
     } finally {
       if (endsWork) this.recordWorkEnded(session, before);
@@ -6891,8 +7084,13 @@ export class PiSessionService implements SessionRouteService {
   }
 
   private handleRuntimeEventFrames(session: PiAgentSession, event: unknown): void {
+    if (getString(event, "type") === "message_start") this.turnPreparation(session).written(getProperty(event, "message"));
     const committedRead = this.stampCommittedUserMessage(session, event);
-    this.recordCompactionFailure(session, event, this.followRetryRecovery(session, event));
+    this.followRecoveryAndCompaction(session, event);
+    if (getString(event, "type") === "message_end" && this.openRuns.get(session.sessionId)?.compactionFailure !== undefined) {
+      const message = getProperty(event, "message");
+      if (isRecord(message) && isCutAssistant(message)) message["stoppedBy"] = "compaction";
+    }
     const settledStop = this.settleStopByReader(session, event);
     if (settledStop !== undefined) {
       this.events.publish(session.sessionId, { type: "message.end", message: getProperty(settledStop, "message") });
@@ -7077,6 +7275,7 @@ export class PiSessionService implements SessionRouteService {
       // latch may not fire. The heartbeat re-checks once the session settles.
       this.updateSubsessionTracking(session);
       this.pumpInbox(session);
+      this.commandService.runQueuedReload(session);
       const activity = this.activities.get(session.sessionId);
       if (!this.hasActiveWork(session)) {
         if (activity?.phase === "active") this.publishStatus(session, "if-changed");
@@ -7097,6 +7296,12 @@ export class PiSessionService implements SessionRouteService {
       isStreaming: session.isStreaming,
       pendingMessageCount: this.pendingMessageCount(session),
     });
+  }
+
+  private reloadBlocked(session: PiAgentSession): boolean {
+    return this.pendingExtensionDialogStore.pendingDialogs(session.sessionId).length > 0
+      || (this.backgroundRunCounts.get(session.sessionId) ?? 0) > 0
+      || this.workingSubsessionIds(session.sessionId).length > 0;
   }
 
   private hasActiveWork(session: PiAgentSession): boolean {
@@ -7376,10 +7581,6 @@ export class PiSessionService implements SessionRouteService {
     const step = this.steps.get(session.sessionId)?.step;
     const stale = this.activities.get(session.sessionId)?.phase === "active" || (step !== undefined && step.kind !== "idle");
     if (!stale || this.hasActiveWork(session)) return;
-    // Same edge, second path: this runs off the heartbeat, so it also covers a
-    // session that fell idle without emitting a terminal event (an aborted run,
-    // a bash command that ended between beats).
-    this.commandService.runQueuedReload(session);
     this.steps.set(session.sessionId, { step: IDLE_STEP, since: new Date().toISOString() });
     this.publishActivity(session, "idle", "idle");
   }
@@ -7742,11 +7943,6 @@ function modelToClientModel(model: PiAgentSession["model"]): ClientSessionModel 
     ...(reasoning === undefined ? {} : { reasoning }),
     ...(label === undefined || label === "" ? {} : { label }),
   };
-}
-
-/** The scope source pi's enabled-id precedence reads from: live scope, settings patterns, runtime catalog. */
-function sessionScopeSource(session: PiAgentSession): { settingsManager: PiAgentSession["settingsManager"]; modelRuntime: PiAgentSession["modelRuntime"]; scopedModels: PiAgentSession["scopedModels"] } {
-  return { settingsManager: session.settingsManager, modelRuntime: session.modelRuntime, scopedModels: session.scopedModels };
 }
 
 function catalogEntryToClientModel(entry: EnabledModelCatalogEntry<AgentModel>): ClientSessionModelCatalogEntry {
@@ -8258,13 +8454,6 @@ function userMessage(text: string, images: ImageContent[]): { role: "user"; cont
   return { role: "user", content };
 }
 
-function buildPromptOptions(behavior: QueuedPromptKind | undefined, images: ImageContent[]): { streamingBehavior?: "steer" | "followUp"; images?: ImageContent[] } | undefined {
-  const options: { streamingBehavior?: "steer" | "followUp"; images?: ImageContent[] } = {};
-  if (behavior !== undefined) options.streamingBehavior = behavior;
-  if (images.length > 0) options.images = images;
-  return Object.keys(options).length > 0 ? options : undefined;
-}
-
 /**
  * The transcript, as the browser receives it. What this pushes is what the
  * reader can see, so `readableMessageCount` counts exactly this set - the two
@@ -8286,21 +8475,6 @@ function historyMessagesFromEntries(entries: readonly unknown[]): unknown[] {
   return branchMessages(entries).map(boundToolResultMessage);
 }
 
-/**
- * A transcript page with the head it was read at, each message naming its entry.
- *
- * Ids are attached to the page's slice only: a 69k-message branch is not copied a second time
- * to label messages nobody asked for.
- */
-/** A session file's entries as the SDK parses them, or undefined when it cannot be read. */
-async function readSessionFileEntries(path: string): Promise<FileEntry[] | undefined> {
-  try {
-    return parseSessionEntries(await readFile(path, "utf8"));
-  } catch {
-    return undefined;
-  }
-}
-
 /** What a session's extensions draw with, when its runtime is open: their renderers and its directory. */
 interface TranscriptDrawing {
   readonly renderers: ExtensionRenderers;
@@ -8319,6 +8493,9 @@ const PI_DEFAULT_OUTPUT_PAD = 1;
  * become rows, and the page's custom rows and extension tool rows carry what the extensions draw
  * for them. Only the page's slice is drawn. A session read without its runtime has none
  * (pi-insertion-points.md).
+ *
+ * The page includes the head it was read at. Ids are attached to its slice only, so a
+ * 69k-message branch is not copied a second time to label messages nobody asked for.
  */
 function transcriptPage(entries: readonly unknown[], page?: { before?: number; limit?: number }, drawing?: TranscriptDrawing, retrying?: ReadonlySet<string>): ClientMessagePage {
   const rows = branchTranscript(entries, shownEntriesOf(drawing?.renderers), retrying);
@@ -8678,22 +8855,6 @@ function stringifyPrimitive(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
   return "";
-}
-
-/**
- * A closed session's branch read from its file the way the SDK reads it, or undefined when the
- * file is unreadable or not a current-version file: an older one takes the runtime path, which
- * migrates it on disk (P2 slice c).
- */
-async function closedBranch(path: string): Promise<ReturnType<typeof branchFromFileEntries> | undefined> {
-  const entries = await closedEntries(path);
-  return entries === undefined ? undefined : branchFromFileEntries(entries);
-}
-
-/** A closed session's entries, off-branch ones included, when its file is a current-version file the SDK reads as it is. */
-async function closedEntries(path: string): Promise<FileEntry[] | undefined> {
-  const entries = await readSessionFileEntries(path);
-  return entries !== undefined && isCurrentVersionFile(entries, CURRENT_SESSION_VERSION) ? entries : undefined;
 }
 
 /** Every entry a held session has, off-branch ones included, so an image on a branch left behind still answers. */

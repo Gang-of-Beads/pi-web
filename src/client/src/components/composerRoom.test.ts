@@ -44,7 +44,7 @@ describe("what floats over the composer", () => {
    */
   it("keeps the drawn attach box at the comfort height on a touch screen and reaches the floor invisibly", () => {
     expect(sheets).toMatch(/button\.editor-attach \{ width: min\(var\(--pi-control-height-comfort\)/u);
-    expect(sheets).toContain(".icon-button::after { content: \"\"; position: absolute; inset: calc((var(--pi-control-height-comfort) - var(--pi-control-height-touch, 44px)) / 2); }");
+    expect(sheets).toContain(".icon-button::after, .select-model::after { content: \"\"; position: absolute; inset: calc((var(--pi-control-height-comfort) - var(--pi-control-height-touch, 44px)) / 2 - 1px); }");
     expect(sheets).toContain(".composer-status-close::after { content: \"\"; position: absolute; inset: calc((var(--composer-status-close-size) - var(--pi-control-height-touch, 44px)) / 2); }");
     expect(sheets).not.toContain("padding-right: calc(var(--pi-space-4) + 44px)");
   });

@@ -1,3 +1,4 @@
+import { APPLICATION_BUS_READER } from "../../../shared/extensionBusFrames.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { EXTENSION_DIALOG_ID_MAX_LENGTH,
   EXTENSION_DIALOG_INPUT_MAX_LENGTH, SESSION_TREE_CUSTOM_INSTRUCTIONS_MAX_LENGTH, SESSION_UNREAD_CATALOG_ID_MAX_LENGTH, SESSION_UNREAD_CWD_MAX_LENGTH, SESSION_UNREAD_SESSION_ID_MAX_LENGTH, type ExtensionDialogAnswerRequest, type ExtensionDialogCancelRequest, type SessionBulkMutationRequest, type SessionSubsessionsSnapshot, type SessionBulkMutationRef, type SessionCleanupRequest, type SessionTreeForkRequest, type SessionTreeNavigateRequest, type SessionTreeSummaryChoice, type SessionUnreadAcknowledgeRequest } from "../../../shared/apiTypes.js";
@@ -348,14 +349,27 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
     }
   });
 
-  app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; provider?: unknown; modelId?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/model`, async (request, reply) => {
-    try {
-      const body = optionalRecord(request.body);
-      return await sessions.setModel(sessionRefFromBody(request.params.sessionId, body), requireString(body, "provider"), requireString(body, "modelId"));
-    } catch (error) {
-      return sendError(reply, sessionErrorReply(error, 400));
-    }
-  });
+  /** Old daemons ignore new body fields. A separate route must fail closed instead of saving a session-only choice as a default. */
+  for (const scope of ["remember", "session"] as const) {
+    const suffix = scope === "session" ? "/session" : "";
+    app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; provider?: unknown; modelId?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/model${suffix}`, async (request, reply) => {
+      try {
+        const body = optionalRecord(request.body);
+        return await sessions.setModel(sessionRefFromBody(request.params.sessionId, body), requireString(body, "provider"), requireString(body, "modelId"), scope);
+      } catch (error) {
+        return sendError(reply, sessionErrorReply(error, 400));
+      }
+    });
+
+    app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; level?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/thinking-level${suffix}`, async (request, reply) => {
+      try {
+        const body = optionalRecord(request.body);
+        return await sessions.setThinkingLevel(sessionRefFromBody(request.params.sessionId, body), requireThinkingLevel(body["level"]), scope);
+      } catch (error) {
+        return sendError(reply, sessionErrorReply(error, 400));
+      }
+    });
+  }
 
   app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; direction?: "forward" | "backward" } | undefined }>(`${prefix}/sessions/:sessionId/model/cycle`, async (request, reply) => {
     try {
@@ -375,17 +389,6 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
       return { levels: await sessions.availableThinkingLevels(ref) };
     } catch (error) {
       return sendError(reply, sessionErrorReply(error, 500));
-    }
-  });
-
-  app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; level?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/thinking-level`, async (request, reply) => {
-    try {
-      const body = optionalRecord(request.body);
-      // The level string is validated against the session's live available levels
-      // in the service, so it stays correct if pi changes the set.
-      return await sessions.setThinkingLevel(sessionRefFromBody(request.params.sessionId, body), requireThinkingLevel(body["level"]));
-    } catch (error) {
-      return sendError(reply, sessionErrorReply(error, 400));
     }
   });
 
@@ -500,7 +503,7 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
   app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; channel?: unknown; input?: unknown; pluginId?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/bus/request`, async (request, reply) => {
     try {
       const body = requireRecord(request.body);
-      return await sessions.extensionBusRequest(sessionRefFromBody(request.params.sessionId, body), requireString(body, "channel"), body["input"], requireString(body, "pluginId"));
+      return await sessions.extensionBusRequest(sessionRefFromBody(request.params.sessionId, body), requireString(body, "channel"), body["input"], busReader(body));
     } catch (error) {
       return sendError(reply, sessionErrorReply(error, 400));
     }
@@ -510,7 +513,7 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
   app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; channel?: unknown; input?: unknown; pluginId?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/bus/resolve`, async (request, reply) => {
     try {
       const body = requireRecord(request.body);
-      return await sessions.extensionBusResolveResource(sessionRefFromBody(request.params.sessionId, body), requireString(body, "channel"), body["input"], requireString(body, "pluginId"));
+      return await sessions.extensionBusResolveResource(sessionRefFromBody(request.params.sessionId, body), requireString(body, "channel"), body["input"], busReader(body));
     } catch (error) {
       return sendError(reply, sessionErrorReply(error, 400));
     }
@@ -919,6 +922,11 @@ function optionalRecord(value: unknown): Record<string, unknown> {
 function requireRecord(value: unknown): Record<string, unknown> {
   if (!isRecord(value)) throw new Error("request body must be an object");
   return value;
+}
+
+/** Null is deliberately not a plugin ID. An older daemon rejects it before dispatching an application request. */
+function busReader(record: Record<string, unknown>): string {
+  return record["pluginId"] === null ? APPLICATION_BUS_READER : requireString(record, "pluginId");
 }
 
 function requireString(record: Record<string, unknown>, field: string): string {

@@ -238,9 +238,12 @@ function answeredWithPage(response: Response): boolean {
   return (response.headers.get("content-type") ?? "").includes("text/html");
 }
 
-/** The route-missing answer, read by its code alone. */
+/** Old Fastify hosts lack the typed code. Accept only the framework's exact missing-route envelope, never an ordinary resource 404. */
 function routeMissingCode(status: number, body: unknown): typeof ROUTE_MISSING_CODE | undefined {
-  return status === 404 && isRecord(body) && body["code"] === ROUTE_MISSING_CODE ? ROUTE_MISSING_CODE : undefined;
+  if (status !== 404 || !isRecord(body)) return undefined;
+  if (body["code"] !== undefined) return body["code"] === ROUTE_MISSING_CODE ? ROUTE_MISSING_CODE : undefined;
+  const message = body["message"];
+  return body["statusCode"] === 404 && body["error"] === "Not Found" && typeof message === "string" && /^Route (?:GET|POST|PUT|DELETE|PATCH):\/\S+ not found$/u.test(message) ? ROUTE_MISSING_CODE : undefined;
 }
 
 /** The typed code an error body names, such as the daemon's missing session (object model §1.6). */

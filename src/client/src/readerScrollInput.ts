@@ -23,9 +23,21 @@ export function wheelReachesScroller(path: readonly EventTarget[], scroller: Ele
 
 const SCROLLING_OVERFLOW: ReadonlySet<string> = new Set(["auto", "scroll", "overlay"]);
 
+/** Unlike a wheel, a key belongs to a focused inner scroller even after it reaches its end. */
+export function keyReachesScroller(path: readonly EventTarget[], scroller: Element): boolean {
+  for (const target of path) {
+    if (target === scroller) return true;
+    if (target instanceof Element && scrollsVertically(target)) return false;
+  }
+  return false;
+}
+
+function scrollsVertically(element: Element): boolean {
+  return element.scrollHeight > element.clientHeight && SCROLLING_OVERFLOW.has(getComputedStyle(element).overflowY);
+}
+
 function absorbsWheel(element: Element, deltaY: number): boolean {
-  if (element.scrollHeight <= element.clientHeight) return false;
-  if (!SCROLLING_OVERFLOW.has(getComputedStyle(element).overflowY)) return false;
+  if (!scrollsVertically(element)) return false;
   return deltaY < 0 ? element.scrollTop > 0 : element.scrollTop + element.clientHeight < element.scrollHeight - 1;
 }
 

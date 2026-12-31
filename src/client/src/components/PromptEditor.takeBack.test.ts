@@ -48,7 +48,7 @@ describe("prompt-editor takeBack", () => {
     expect(chips.map((chip) => chip.getAttribute("title"))).toEqual(["shot.png", "image-2"]);
   });
 
-  it("keeps what the reader already has and adds the taken-back message after it, its words at once and a referenced image when it arrives", async () => {
+  it("puts the taken-back message before the draft, its words at once and a referenced image when it arrives", async () => {
     const editor = await mountEditor();
     let answerImage: (response: Response) => void = () => undefined;
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answerImage = resolve; })));
@@ -66,7 +66,7 @@ describe("prompt-editor takeBack", () => {
     answerImage(new Response(new Blob(["png"], { type: "image/png" })));
     await vi.waitFor(() => { expect(chips()).toBe(3); });
 
-    expect({ whileJoining, draft: String(Reflect.get(editor, "draft")) }).toEqual({ whileJoining: { chips: 2, draft: "first\n\nsecond\n\nthird" }, draft: "first\n\nsecond\n\nthird" });
+    expect({ whileJoining, draft: String(Reflect.get(editor, "draft")) }).toEqual({ whileJoining: { chips: 2, draft: "third\n\nsecond\n\nfirst" }, draft: "third\n\nsecond\n\nfirst" });
   });
 
   it("restores a text-only prompt without inventing an attachment", async () => {

@@ -6,9 +6,8 @@ allowBuilds:
   node-pty: true
   protobufjs: true
 
-# Keep patched floors until pi drops its exact minimatch 11.0.9 and semver 7.8.5 pins.
-# ESLint and @fastify/static also need newer majors of minimatch and glob respectively.
+# Keep patched floors for transitive dependencies, including those of ESLint and @fastify/static.
 overrides:
-  minimatch@<11.0.10: ^11.0.10
+  minimatch@<11.0.25: ^11.0.25
   semver@>=7.0.0 <7.8.6: ^7.8.6
-  glob@>=9.0.0 <14.0.2: ^14.0.6
+  glob@>=9.0.0 <15.0.14: ^15.0.14

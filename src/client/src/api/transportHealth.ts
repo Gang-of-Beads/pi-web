@@ -50,9 +50,13 @@ export function machineIdFromUrl(url: string): string | undefined {
  * that succeeded to look like it failed.
  */
 export function reportTransportReachable(url: string, scope: { machineId?: string } = {}): void {
+  reportMachineReachable(scope.machineId ?? machineIdFromUrl(url));
+}
+
+/** A reply proves reachability, not that a particular operation or stream has caught up. */
+export function reportMachineReachable(machineId: string | undefined): void {
   const current = listener;
   if (current === undefined) return;
-  const machineId = scope.machineId ?? machineIdFromUrl(url);
   try {
     current(machineId);
   } catch {

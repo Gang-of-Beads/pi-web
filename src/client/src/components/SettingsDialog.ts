@@ -11,6 +11,7 @@ import type { MachineReachabilityView } from "../machineReachability";
 import type { PiWebFleetReport, PiWebFleetRunResponse } from "../../../shared/apiTypes";
 import type { FleetStatusRead } from "../fleetMachineOffer";
 import type { QualifiedContributionId, QualifiedThemeContribution } from "../plugins/types";
+import type { ProviderChoice } from "../plugins/providerChoices";
 import { isPluginSettingsSection, type SettingsReveal, type SettingsSection } from "../settingsRoute";
 import { searchSettings, type SettingsEntry } from "../settingsSearch";
 import type { PluginRuntimeContext, QualifiedSettingsSectionContribution } from "../plugins/types";
@@ -19,6 +20,8 @@ import "./ModalSurface";
 import "./settings/SettingsAppearancePanel";
 import "./settings/SettingsGeneralPanel";
 import "./settings/SettingsMachinesPanel";
+import "./settings/SessionResourcePanel";
+import "./settings/WorkspacePluginControls";
 import "./settings/SettingsPackagesPanel";
 import "./settings/SettingsPluginsPanel";
 import "./settings/SettingsShortcutsPanel";
@@ -77,7 +80,7 @@ export class SettingsDialog extends LitElement {
   /** The app's instant actions (instant-actions.md): the packages and pages being removed leave these lists at once. */
   @property({ attribute: false }) instantActions: readonly InstantAction[] = [];
   /** Removes a Pi package of a machine at once, held for the Undo window; the host owns the window. */
-  @property({ attribute: false }) onRemovePiPackage?: (target: SettingsMachineTarget, source: string, scope: PiPackageScope) => void;
+  @property({ attribute: false }) onRemovePiPackage?: (target: SettingsMachineTarget, source: string, scope: PiPackageScope, adopt?: boolean) => void;
   /** Forgets a page this machine approved, held for the Undo window. */
   @property({ attribute: false }) onForgetPageAccess?: (entry: ApprovedMachineOrigin) => void;
   private readonly packageRemovals = new SettledRemovals();
@@ -86,6 +89,8 @@ export class SettingsDialog extends LitElement {
   @property({ attribute: false }) onRefreshFleet?: () => void | Promise<void>;
   @property({ attribute: false }) onRunFleet?: (operation: "restart" | "update", machineIds?: readonly string[]) => Promise<PiWebFleetRunResponse | undefined>;
   @property({ attribute: false }) onNavigate?: (section: SettingsSection) => void;
+  @property({ attribute: false }) providerChoices?: (machineId: string) => ProviderChoice[];
+  @property({ attribute: false }) onProviderChange?: () => void;
   @property({ attribute: false }) pluginSections: readonly QualifiedSettingsSectionContribution[] = [];
   @property({ attribute: false }) pluginRuntimeContext?: PluginRuntimeContext;
   @property({ attribute: false }) onClose?: () => void;
@@ -335,7 +340,7 @@ export class SettingsDialog extends LitElement {
           .machineAvailability=${this.machineAvailability}
           .foreground=${this.machinesForeground}
           .onMachinesVisibilityChange=${this.onMachinesVisibilityChange}
-          .onAdd=${() => this.onAddMachine?.()}
+          .onAdd=${this.onAddMachine}
           .onRename=${(machine: Machine, name: string) => this.onRenameMachine?.(machine, name)}
           .onRemove=${(machine: Machine) => this.onRemoveMachine?.(machine)}
           .hiddenPageAccess=${instantHiddenIds("remove-page-access", LOCAL_MACHINE_ID, this.instantActions)}
@@ -388,6 +393,9 @@ export class SettingsDialog extends LitElement {
         <settings-packages-panel
           .packagesResponse=${this.shownPackagesResponse()}
           .targetMachine=${this.packageTarget()}
+          .workspace=${this.pluginRuntimeContext?.state.selectedWorkspace}
+          .currentSession=${this.pluginRuntimeContext?.state.selectedSession?.id ?? ""}
+          .newSessionsOnly=${this.newSessionsOnly}
           .loading=${this.packageLoading}
           .operation=${this.packageOperation}
           .error=${this.packageError}
@@ -415,7 +423,16 @@ export class SettingsDialog extends LitElement {
           .onReload=${() => this.loadPluginsForTarget()}
           .onTogglePlugin=${(pluginId: string, enabled: boolean) => this.togglePlugin(pluginId, enabled)}
           .browserFailures=${this.pluginLoadFailures.get(this.settingsTarget().id)}
-        ></settings-plugins-panel>
+          .providerChoices=${this.providerChoices?.(this.settingsTarget().id) ?? []}
+          .onProviderChange=${this.onProviderChange}
+        >
+          ${this.pluginRuntimeContext?.state.selectedWorkspace ? html`<workspace-plugin-controls
+            .workspace=${this.pluginRuntimeContext.state.selectedWorkspace}
+            .machineId=${this.settingsTarget().id}
+            .sessionId=${this.pluginRuntimeContext.state.status?.sessionId === this.pluginRuntimeContext.state.selectedSession?.id ? this.pluginRuntimeContext.state.selectedSession?.id ?? "" : ""}
+            .refreshKey=${this.pluginsResponse}
+          ></workspace-plugin-controls>` : null}
+        </settings-plugins-panel>
       `;
     }
     return html`
@@ -709,18 +726,25 @@ export class SettingsDialog extends LitElement {
     }
   }
 
+  private readonly newSessionsOnly = new Set<string>();
+
+  private adoption(machineId: string): [] | [false] {
+    return this.newSessionsOnly.has(machineId) ? [false] : [];
+  }
+
   private async installPiPackage(source: string): Promise<void> {
     const target = this.packageTarget();
-    await this.runPiPackageMutation({ kind: "install", source }, "install Pi package", target, () => piPackagesApi.install(source, target.id));
+    await this.runPiPackageMutation({ kind: "install", source }, "install Pi package", target, () => piPackagesApi.install(source, target.id, ...this.adoption(target.id)));
   }
 
   private removePiPackage(source: string, scope: PiPackageScope): void {
-    this.onRemovePiPackage?.(this.packageTarget(), source, scope);
+    const target = this.packageTarget();
+    this.onRemovePiPackage?.(target, source, scope, ...this.adoption(target.id));
   }
 
   private async updatePiPackage(source?: string): Promise<void> {
     const target = this.packageTarget();
-    await this.runPiPackageMutation(source === undefined ? { kind: "update-all" } : { kind: "update", source }, "update Pi packages", target, () => piPackagesApi.update(source, target.id));
+    await this.runPiPackageMutation(source === undefined ? { kind: "update-all" } : { kind: "update", source }, "update Pi packages", target, () => piPackagesApi.update(source, target.id, ...this.adoption(target.id)));
   }
 
   private async runPiPackageMutation(operation: PiPackageOperationState, label: string, target: SettingsMachineTarget, mutate: () => Promise<PiPackageMutationResponse>): Promise<void> {

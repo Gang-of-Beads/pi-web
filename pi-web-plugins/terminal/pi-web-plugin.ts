@@ -50,6 +50,7 @@ const plugin: PiWebPlugin = {
 
 function renderTerminalPanel(context: WorkspacePanelContext): TemplateResult {
   return html`<terminal-panel
+    .visit=${context.host.visit}
     .workspace=${context.workspace}
     .machineId=${context.machine.id}
     .sessions=${context.terminal.sessions}
@@ -67,6 +68,7 @@ function renderTerminalPanel(context: WorkspacePanelContext): TemplateResult {
  */
 function renderGlobalTerminalPanel(context: GlobalPanelContext): TemplateResult {
   return html`<terminal-panel
+    .visit=${context.host.visit}
     .scopeFolder=${MACHINE_HOME_SCOPE}
     .machineId=${context.machine.id}
     .sessions=${context.terminal.sessions}

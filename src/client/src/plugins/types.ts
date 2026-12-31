@@ -1,12 +1,12 @@
 import type { CSSResultGroup, TemplateResult } from "lit";
 import type { AppAction } from "../actions";
-import type { DeleteWorkspaceFileResponse, FileContentResponse, FileTreeResponse, Machine, MoveWorkspaceFileOptions, MoveWorkspaceFileResponse, RunTerminalCommandInput, TerminalCommandRun, TerminalCommandRunFilter, TerminalCommandRunHandle, TerminalInfo, WriteWorkspaceFileOptions, WriteWorkspaceFileResponse, Workspace } from "../api";
+import type { DeleteWorkspaceFileResponse, FileContentResponse, FileTreeResponse, Machine, MoveWorkspaceFileOptions, MoveWorkspaceFileResponse, RunTerminalCommandInput, TerminalCommandRun, TerminalCommandRunFilter, TerminalCommandRunHandle, WriteWorkspaceFileOptions, WriteWorkspaceFileResponse, Workspace } from "../api";
 import type { AppState } from "../appState";
 import type { SettingsSection } from "../settingsRoute";
 import type { FileSuggestion, PluginFleet, PluginListModel, PluginMachineFacts, PluginReadFailure, PluginSessionFacts, StagedFileRequest, WorkspaceUploadBatchProgress, WorkspaceUploadCancelHandle } from "../../../shared/pluginApiTypes";
 import type { LocalContributionId, PluginId, QualifiedContributionId } from "./ids";
 import type { PiWebUpdateModes, PluginButton, PluginExpandableRow, PluginMessageField, PluginOutputView, PluginPanelComposer, PluginPanelSession, PluginToggle } from "../../../shared/pluginApiTypes";
-import type { StagedFile, CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlot, ComposerStatusLine, ContributionPresentation, GlobalPanelScope, HtmlTemplateTag, ListActionContribution, ListLabelContribution, ListSectionContribution, MessageRendererViewModel, NavProjectSnapshot, NavProjectsLoad, NavSectionDisplay, NavStatusSnapshot, NavProjectTrustActions, NavWorkspaceTrustActions, PluginBreakpoints, PluginDialog, PluginDialogHandle, PluginLifecycleEventKind, PluginLifecycleListener, PluginProjectCreateInput, PluginProjectFolders, PluginProjectTrustRead, PluginSettings, SessionSectionContribution, SvgTemplateTag, ThemeColorScheme, ThemePairContribution, ThemeTokens, ToolRendererContribution, WorkspaceBackend, WorkspaceLabelItem, WorkspacePanelIcon } from "../../../plugin-api";
+import type { MachineTerminalSessions, PluginAppearance, WorkspaceTask, WorkspaceTerminalSessions, StagedFile, CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlot, ComposerStatusLine, ContributionPresentation, GlobalPanelScope, HtmlTemplateTag, ListActionContribution, ListLabelContribution, ListSectionContribution, MessageRendererViewModel, NavProjectSnapshot, NavProjectsLoad, NavSectionDisplay, NavStatusSnapshot, NavProjectTrustActions, NavWorkspaceTrustActions, PluginBreakpoints, PluginDialog, PluginDialogHandle, PluginLifecycleEventKind, PluginLifecycleListener, PluginProjectCreateInput, PluginProjectFolders, PluginProjectTrustRead, PluginSettings, SessionSectionContribution, SvgTemplateTag, ThemeColorScheme, ThemePairContribution, ThemeTokens, ToolRendererContribution, WorkspaceBackend, WorkspaceLabelItem, WorkspacePanelIcon } from "../../../plugin-api";
 
 export type { ComposerSendResult, ListContext, ListItem, ListItemAction, ListItemContext, ListKind, ListSection } from "../../../shared/pluginApiTypes";
 
@@ -18,6 +18,9 @@ export type { CodeFenceRendererContribution, ComposerRuntimeContext, ComposerSlo
 export interface PiWebPluginRegistration {
   id: PluginId;
   plugin: PiWebPlugin;
+  workspaceBinding?: { address: string; machineId: string; projectId: string; workspaceId: string; sessionId: string | undefined };
+  /** From the serving machine's manifest, not from the plugin module. */
+  bundled?: true;
   machineId?: string;
   sourcePluginId?: PluginId;
   backendRevision?: string;
@@ -85,11 +88,13 @@ export interface PluginHostUi {
   }) => { readonly isTop: boolean; focus(): boolean; unregister(): void };
   /** Present a dialog over the app's modal layer: the host owns the shared
    *  surface, focus, Escape, backdrop, and the back gesture; the plugin owns
-   *  only the content and its close callbacks. */
+   *  only the content and its close callbacks. Dialogs of different plugins
+   *  take turns (`DialogQueue`). */
   readonly showDialog: (dialog: PluginDialog) => PluginDialogHandle;
   /** Ask the reader to confirm on the app's own dialog (B40), never `window.confirm`.
-   *  Resolves true only for the confirming key; Cancel, Escape, the backdrop and
-   *  the back gesture resolve false. */
+   *  Resolves true only for the confirming key; Cancel, Escape, the backdrop,
+   *  the back gesture and the plugin being turned off resolve false. It waits
+   *  its turn like `showDialog`. */
   readonly confirm: (request: PluginConfirmRequest) => Promise<boolean>;
   readonly renderList: (model: PluginListModel) => TemplateResult;
   readonly renderButton: (button: PluginButton) => TemplateResult;
@@ -149,6 +154,10 @@ export interface PluginActivationContext {
   /** Start this machine's PI WEB update, which the machine follows to its end. */
   readonly applyPiWebUpdate?: () => Promise<void>;
   readonly openPage?: (pageId: QualifiedContributionId) => void;
+  /** Whether this page's frontend brings contributions of this kind to the reader; see the public declaration. */
+  readonly presents?: (kind: PluginContributionKind) => boolean;
+  /** The look of the page; see the public declaration. */
+  readonly appearance?: PluginAppearance;
   /**
    * Host utilities a plugin surface needs but must not reimplement: the same
    * clipboard fallback chain, the same words for a failure, the same
@@ -287,6 +296,9 @@ export interface PluginContributions {
   listActions?: ListActionContribution[];
   listSections?: ListSectionContribution[];
 }
+
+/** A kind of contribution, by its key; the public `PluginContributionKind`. */
+export type PluginContributionKind = keyof PluginContributions;
 
 export interface QualifiedListLabelContribution extends ListLabelContribution {
   id: QualifiedContributionId;
@@ -473,6 +485,8 @@ export interface WorkspaceFiles {
 }
 
 export interface WorkspaceHost {
+  /** Ends when this workspace visit or plugin activation ends, not when a page is merely hidden. */
+  readonly visit?: AbortSignal;
   requestRender(): void;
   /** Whether the shown page holds the whole app canvas now. False for a
    *  page that did not declare `fullscreen`, and on a window too narrow to
@@ -522,25 +536,7 @@ export interface WorkspacePanelTerminal {
   select: (terminalId: string | undefined, options?: { replace?: boolean | undefined }) => void;
 }
 
-export interface WorkspaceTerminalSessions {
-  list(): Promise<TerminalInfo[]>;
-  start(options?: { name?: string; cols?: number; rows?: number }): Promise<TerminalInfo>;
-  close(terminalId: string): Promise<void>;
-  closeAll(): Promise<void>;
-  continue(terminalId: string): Promise<TerminalInfo>;
-  /** Give a shell a new name; the daemon keeps it, so every page that lists the shell reads it (R12). */
-  rename(terminalId: string, name: string): Promise<TerminalInfo>;
-  connect(terminalId: string, initialSize?: { cols: number; rows: number }): WebSocket;
-  /** Command runs belonging to this workspace, and the ability to stop one. */
-  listCommandRuns(): Promise<TerminalCommandRun[]>;
-  cancelCommandRun(runId: string): Promise<TerminalCommandRun>;
-}
-
-/**
- * The machine's own terminals, in its home folder (docs/design/go-to-scopes.md): sessions without
- * command runs, whose records stay project-scoped.
- */
-export type MachineTerminalSessions = Omit<WorkspaceTerminalSessions, "listCommandRuns" | "cancelCommandRun">;
+export type { MachineTerminalSessions, WorkspaceTask, WorkspaceTerminalSessions } from "../../../plugin-api";
 
 /** The terminal capability a global page is handed: the machine's home folder, never a project's. */
 export interface GlobalPanelTerminal {
@@ -563,8 +559,10 @@ export interface GlobalPanelContext {
   state: AppState;
   host: WorkspaceHost;
   terminal: GlobalPanelTerminal;
-  checkForPiWebUpdates: () => Promise<void>;
-  openUpdateCommandSetting: () => void;
+  /** Absent where the frontend checks for no release. */
+  checkForPiWebUpdates?: () => Promise<void>;
+  /** Absent where the frontend has no such setting to open. */
+  openUpdateCommandSetting?: () => void;
   /** The page's own plugin's fleet; the registry hands each page its plugin's, so its subscriptions go with that plugin. */
   fleet?: PluginFleet;
 }
@@ -690,11 +688,7 @@ export interface PluginRuntimeContext {
   stopActiveWork: () => void | Promise<void>;
 }
 
-/**
- * Local ids of the actions the shell runs from keys it draws itself: `add-project` from its
- * Add project keys and `add-machine` from Add machine. A plugin claims the key by contributing its
- * action under that id; the shell names the slot, never the plugin.
- */
+/** The official shell only binds these buttons to its own enabled, bundled providers. */
 export type ReservedActionId = "add-project" | "add-machine";
 
 export interface PluginAction {
@@ -724,6 +718,7 @@ export interface WorkspacePanelContext extends WorkspaceContext {
   session?: PluginPanelSession;
   /** The draft and Send of the session on screen; absent with no session open or an archived one. */
   composer?: PluginPanelComposer;
+  task?: () => WorkspaceTask;
   piWebUnstable?: Pick<PiWebUnstableRuntimeContext, "terminalCommandRuns">;
   activeTerminalCount: number;
   selectedTerminalId: string | undefined;

@@ -5,7 +5,7 @@ import { styleMap, type StyleInfo } from "lit/directives/style-map.js";
 import { Terminal, type ITerminalOptions, type ITheme } from "@xterm/xterm";
 import { FitAddon, type ITerminalDimensions } from "@xterm/addon-fit";
 import { xtermStyles } from "./xtermStyles.js";
-import type { MachineTerminalSessions, TerminalCommandRun, TerminalInfo, Workspace, WorkspaceTerminalSessions } from "@gang-of-beads/pi-web/plugin-api";
+import type { TerminalAttachment, MachineTerminalSessions, TerminalCommandRun, TerminalInfo, Workspace, WorkspaceTerminalSessions } from "@gang-of-beads/pi-web/plugin-api";
 import { selectFallbackTerminal, selectPreferredTerminal } from "./terminalChoice.js";
 import { createTerminalCopySnapshot, DEFAULT_TERMINAL_ANSI_THEME, snapshotOffsetAt, wordRangeAt, type TerminalCopyRunStyle, type TerminalCopySnapshot, type TextRange } from "./terminalCopySnapshot.js";
 import "./TerminalSoftKeys";
@@ -42,6 +42,7 @@ export class TerminalPanel extends LitElement {
    */
   @property() scopeFolder: string | undefined;
   @property() machineId = "local";
+  @property({ attribute: false }) visit: AbortSignal | undefined;
   @property({ attribute: false }) selectedTerminalId: string | undefined;
   @property({ type: Boolean }) autoStart = false;
   @property({ type: Boolean }) expanded = false;
@@ -87,7 +88,8 @@ export class TerminalPanel extends LitElement {
 
   private terminal: Terminal | undefined;
   private fitAddon: FitAddon | undefined;
-  private socket: WebSocket | undefined;
+  private socket: WebSocket | TerminalAttachment | undefined;
+  private mount = 0;
   private resizeObserver: ResizeObserver | undefined;
   private themeObserver: MutationObserver | undefined;
   private suppressTerminalInput = false;
@@ -116,6 +118,8 @@ export class TerminalPanel extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.mount += 1;
+    if (this.hasUpdated) this.requestUpdate();
     this.onTouchLayoutChange();
     this.onViewportResize();
     this.touchLayoutQuery?.addEventListener("change", this.onTouchLayoutChange);
@@ -127,6 +131,9 @@ export class TerminalPanel extends LitElement {
   }
 
   override disconnectedCallback(): void {
+    this.loading = false;
+    this.readAgain = false;
+    this.loadedCwd = undefined;
     this.themeObserver?.disconnect();
     this.themeObserver = undefined;
     this.touchLayoutQuery?.removeEventListener("change", this.onTouchLayoutChange);
@@ -151,11 +158,13 @@ export class TerminalPanel extends LitElement {
   override willUpdate(changed: PropertyValues<this>): void {
     if (!this.selectedTerminalAcceptsInput() && anyModifier(this.modifiers)) this.modifiers = NO_MODIFIERS;
     const folder = this.folder();
-    const workspaceScope = folder === undefined ? undefined : JSON.stringify([this.machineId, folder]);
-    if (workspaceScope !== this.observedWorkspaceScope) {
+    const workspaceScope = folder === undefined ? undefined : JSON.stringify([this.machineId, this.workspace?.projectId, this.workspace?.id, folder]);
+    if (workspaceScope !== this.observedWorkspaceScope || changed.has("visit")) {
+      this.loading = false;
+      this.readAgain = false;
+      if (workspaceScope !== this.observedWorkspaceScope) this.autoStartConsumedCwd = undefined;
       this.observedWorkspaceScope = workspaceScope;
       this.loadedCwd = undefined;
-      this.autoStartConsumedCwd = undefined;
       this.terminals = [];
       this.commandRuns = [];
       this.selectedId = undefined;
@@ -185,6 +194,7 @@ export class TerminalPanel extends LitElement {
   }
 
   override updated(changed: PropertyValues<this>): void {
+    if (!this.isConnected || this.visit?.aborted === true) return;
     if (changed.has("expanded")) this.scheduleFitAfterLayout();
     if (!this.shown) this.updateCommandRunPolling(false);
     else if (this.hasPendingCommandRuns()) this.updateCommandRunPolling(true);
@@ -196,6 +206,14 @@ export class TerminalPanel extends LitElement {
       this.tabNameInput.focus();
       this.tabNameInput.select();
     }
+  }
+
+  /** No answer or recovery from a detached view can select a shell or schedule fresh work. */
+  private viewGuard(): () => boolean {
+    const scope = this.observedWorkspaceScope;
+    const visit = this.visit;
+    const mount = this.mount;
+    return () => this.isConnected && mount === this.mount && scope === this.observedWorkspaceScope && visit === this.visit && visit?.aborted !== true;
   }
 
   private loadShownWorkspaceTerminals(): void {
@@ -211,7 +229,8 @@ export class TerminalPanel extends LitElement {
    * up the start, and a start whose answer was lost is never repeated (`terminalRecovery`).
    */
   private async loadTerminals(): Promise<void> {
-    const scope = this.observedWorkspaceScope;
+    const current = this.viewGuard();
+    if (!current()) return;
     this.loading = true;
     this.refusal = undefined;
     try {
@@ -220,7 +239,7 @@ export class TerminalPanel extends LitElement {
         this.terminalSessions().list(),
         this.listCommandRuns(),
       ]);
-      if (scope !== this.observedWorkspaceScope) return;
+      if (!current()) return;
       this.terminals = terminals;
       this.commandRuns = commandRuns;
       this.selectPreferredLoadedTerminal({ replaceUrl: true });
@@ -228,12 +247,14 @@ export class TerminalPanel extends LitElement {
       this.reconcileAfterListing();
       if (terminals.length === 0 && this.consumeAutoStart()) await this.startTerminal();
     } catch (error) {
-      if (scope === this.observedWorkspaceScope) this.recover("list", error);
+      if (current()) this.recover("list", error);
     } finally {
-      this.loading = false;
-      if (this.readAgain) {
-        this.readAgain = false;
-        void this.loadTerminals();
+      if (current()) {
+        this.loading = false;
+        if (this.readAgain) {
+          this.readAgain = false;
+          void this.loadTerminals();
+        }
       }
     }
   }
@@ -362,20 +383,25 @@ export class TerminalPanel extends LitElement {
   private async startTerminal(): Promise<void> {
     if (this.folder() === undefined) return;
     this.refusal = undefined;
+    const current = this.viewGuard();
     try {
       const size = this.measureTerminalSize() ?? DEFAULT_TERMINAL_SIZE;
       const terminal = await this.terminalSessions().start(size);
+      if (!current()) return;
       this.terminals = [...this.terminals, terminal];
       this.selectTerminal(terminal.id);
     } catch (error) {
+      if (!current()) return;
       this.recover("start", error);
     }
   }
 
   private async closeTerminal(id: string): Promise<void> {
+    const current = this.viewGuard();
     try {
       if (this.folder() === undefined) return;
       await this.terminalSessions().close(id);
+      if (!current()) return;
       this.unansweredCloses.delete(id);
       const next = this.terminals.filter((terminal) => terminal.id !== id);
       this.terminals = next;
@@ -386,6 +412,7 @@ export class TerminalPanel extends LitElement {
       }
       this.settleReconnecting();
     } catch (error) {
+      if (!current()) return;
       this.unansweredCloses.delete(id);
       this.recover("close", error, () => { this.unansweredCloses.add(id); });
     }
@@ -416,12 +443,15 @@ export class TerminalPanel extends LitElement {
   }
 
   private async renameTerminal(id: string, name: string): Promise<void> {
+    const current = this.viewGuard();
     try {
       const renamed = await this.terminalSessions().rename(id, name);
+      if (!current()) return;
       this.unansweredRenames.delete(id);
       this.terminals = this.terminals.map((terminal) => terminal.id === renamed.id ? renamed : terminal);
       this.settleReconnecting();
     } catch (error) {
+      if (!current()) return;
       this.unansweredRenames.delete(id);
       this.recover("rename", error, () => { this.unansweredRenames.set(id, name); });
     }
@@ -471,18 +501,21 @@ export class TerminalPanel extends LitElement {
 
   private async loadCommandRuns(): Promise<void> {
     if (this.folder() === undefined) return;
+    const current = this.viewGuard();
     try {
       const commandRuns = await this.listCommandRuns();
+      if (!current()) return;
       this.commandRuns = commandRuns;
       this.cancellingRunIds = this.cancellingRunIds.filter((runId) => commandRuns.some((run) => run.id === runId && isCommandRunPending(run)));
       this.updateCommandRunPolling(this.hasPendingCommandRuns(commandRuns));
     } catch (error) {
+      if (!current()) return;
       this.recover("list", error);
     }
   }
 
   private updateCommandRunPolling(shouldPoll: boolean): void {
-    if (shouldPoll && this.commandRunPollTimer === undefined) {
+    if (shouldPoll && this.shown && this.commandRunPollTimer === undefined) {
       // Surface backed up: the terminal command-run list (COMMAND_RUN_POLL_INTERVAL_MS).
       this.commandRunPollTimer = window.setInterval(() => { void this.loadCommandRuns(); }, COMMAND_RUN_POLL_INTERVAL_MS);
       return;
@@ -501,14 +534,17 @@ export class TerminalPanel extends LitElement {
     if (!isCommandRunPending(run) || this.cancellingRunIds.includes(run.id)) return;
     this.refusal = undefined;
     this.cancellingRunIds = [...this.cancellingRunIds, run.id];
+    const current = this.viewGuard();
     try {
       const sessions = this.terminalSessions();
       if ("cancelCommandRun" in sessions) await sessions.cancelCommandRun(run.id);
+      if (!current()) return;
       await this.loadCommandRuns();
     } catch (error) {
+      if (!current()) return;
       this.recover("cancel-run", error);
     } finally {
-      this.cancellingRunIds = this.cancellingRunIds.filter((runId) => runId !== run.id);
+      if (current()) this.cancellingRunIds = this.cancellingRunIds.filter((runId) => runId !== run.id);
     }
   }
 
@@ -516,16 +552,19 @@ export class TerminalPanel extends LitElement {
     if (this.folder() === undefined || this.continuingTerminalIds.includes(id)) return;
     this.refusal = undefined;
     this.continuingTerminalIds = [...this.continuingTerminalIds, id];
+    const current = this.viewGuard();
     try {
       const terminal = await this.terminalSessions().continue(id);
+      if (!current()) return;
       this.terminals = this.terminals.map((item) => item.id === id ? terminal : item);
       if (this.socket === undefined) this.disposeTerminalView();
       this.fitAndNotify();
       this.terminal?.focus();
     } catch (error) {
+      if (!current()) return;
       this.recover("continue", error);
     } finally {
-      this.continuingTerminalIds = this.continuingTerminalIds.filter((terminalId) => terminalId !== id);
+      if (current()) this.continuingTerminalIds = this.continuingTerminalIds.filter((terminalId) => terminalId !== id);
     }
   }
 
@@ -585,7 +624,7 @@ export class TerminalPanel extends LitElement {
     terminalHost.addEventListener("focusin", this.onTerminalFocusIn);
     terminalHost.addEventListener("focusout", this.onTerminalFocusOut);
     terminal.onData((data) => {
-      if (this.suppressTerminalInput || this.copySnapshot !== undefined) return;
+      if (this.terminal !== terminal || this.suppressTerminalInput || this.copySnapshot !== undefined) return;
       this.sendTypedInput(data);
     });
     const initialSize = this.fitTerminal();
@@ -624,36 +663,46 @@ export class TerminalPanel extends LitElement {
    * socket the panel closed itself is no longer `this.socket` and is let go.
    */
   private connectSocket(terminalId: string, terminal: Terminal, initialSize: TerminalSize | undefined): boolean {
-    let socket: WebSocket;
+    const sessions = this.terminalSessions();
+    const current = this.viewGuard();
+    let socket: WebSocket | TerminalAttachment;
+    const ready = () => {
+      if (!current() || this.socket !== socket) return;
+      this.fitAndNotify();
+      this.socketReopening = false;
+      this.retryNow();
+    };
+    const message = (data: unknown) => {
+      if (current() && this.socket === socket) void this.handleSocketMessage(data, terminalId, terminal);
+    };
+    const closed = () => {
+      if (!current() || this.socket !== socket) return;
+      this.socket = undefined;
+      this.socketReopening = false;
+      if (this.terminals.find((item) => item.id === terminalId)?.exited !== true) this.recover("connect", new Error("The terminal stream closed"));
+    };
     try {
-      socket = this.terminalSessions().connect(terminalId, initialSize);
+      if (sessions.attach !== undefined) socket = sessions.attach(terminalId, { ready, message, closed }, initialSize);
+      else {
+        socket = sessions.connect(terminalId, initialSize);
+        socket.binaryType = "arraybuffer";
+        socket.addEventListener("open", ready);
+        socket.addEventListener("message", (event) => { message(event.data); });
+        socket.addEventListener("close", closed);
+      }
+      this.socket = socket;
+      return true;
     } catch (error) {
       this.recover("connect", error);
       return false;
     }
-    socket.binaryType = "arraybuffer";
-    this.socket = socket;
-    socket.addEventListener("open", () => {
-      this.fitAndNotify();
-      if (this.socket !== socket) return;
-      this.socketReopening = false;
-      this.retryNow();
-    });
-    socket.addEventListener("message", (event) => {
-      void this.handleSocketMessage(event.data, terminalId, terminal);
-    });
-    socket.addEventListener("close", () => {
-      if (this.socket !== socket) return;
-      this.socket = undefined;
-      this.socketReopening = false;
-      if (this.terminals.find((item) => item.id === terminalId)?.exited !== true) this.recover("connect", new Error("The terminal stream closed"));
-    });
-    return true;
   }
 
   private async handleSocketMessage(data: unknown, terminalId: string, terminal: Terminal): Promise<void> {
     try {
-      const message = parseServerMessage(await socketDataToString(data));
+      const text = await socketDataToString(data);
+      if (terminal !== this.terminal || this.visit?.aborted === true) return;
+      const message = parseServerMessage(text);
       if (message.type === "output") {
         this.writeTerminalOutput(terminal, message.data, message.replay === true);
       }
@@ -664,7 +713,7 @@ export class TerminalPanel extends LitElement {
       }
       if (message.type === "error") terminal.writeln(`\r\n[terminal error: ${message.message}]`);
     } catch (error) {
-      terminal.writeln(`\r\n[terminal error: ${describeTerminalError(error)}]`);
+      if (terminal === this.terminal && this.visit?.aborted !== true) terminal.writeln(`\r\n[terminal error: ${describeTerminalError(error)}]`);
     }
   }
 
@@ -750,7 +799,12 @@ export class TerminalPanel extends LitElement {
   }
 
   private send(message: { type: "input"; data: string } | { type: "resize"; cols: number; rows: number }): void {
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
+    const socket = this.socket;
+    if (socket === undefined || this.visit?.aborted === true) return;
+    if ("input" in socket) {
+      if (message.type === "input") socket.input(message.data);
+      else socket.resize(message);
+    } else if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   }
 
   private disposeTerminalView(): void {
@@ -773,7 +827,8 @@ export class TerminalPanel extends LitElement {
     this.pinch = undefined;
     this.contentHold.cancel();
     this.inputFocused = false;
-    this.socket?.close();
+    if (this.socket !== undefined && "detach" in this.socket) this.socket.detach();
+    else this.socket?.close();
     this.socket = undefined;
     this.terminal?.dispose();
     this.terminal = undefined;

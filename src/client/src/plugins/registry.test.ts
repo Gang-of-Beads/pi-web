@@ -10,7 +10,7 @@ import { corePlugin } from "./core";
 import { PluginRegistry, installWorkspaceLabelScope, installWorkspacePanelScope } from "./registry";
 import { createPluginRuntimeContext } from "./pluginRuntimeContextTestSupport";
 import type { ListActionContribution, ListItemAction, ListLabelContribution, ListSection, PiWebPlugin, PluginContributions, SessionSectionSubject, WorkspaceFiles, WorkspaceHost, WorkspaceLabelContext, WorkspaceLabelContribution, WorkspaceLabelItem, WorkspacePanelContext, WorkspacePluginBinding } from "./types";
-import { createPluginWorkspaceBackend } from "./workspaceBackend";
+import { createPluginWorkspaceBackend } from "../runtime/workspaceBackend";
 import { ListEntryPort } from "./listEntries";
 import { sectionOf, sessionSections } from "../sessionOrder";
 import type { NavigateListSubject } from "../navigateListEntries";

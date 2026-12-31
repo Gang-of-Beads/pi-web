@@ -13,6 +13,7 @@ Code cites these documents for the reasons behind its shape. Start with the cont
 
 ## Current designs
 
+- [A client runtime shared by frontends](frontend-runtime.md): ownership, lifetimes and migration gates from the current UI to independent clients.
 - [Browser-direct machines](browser-direct-machines.md): the browser connects to each machine, with access requested and approved on the remote.
 - [Long press selects: one bulk mode for every list](bulk-selection.md): selection on every list with actions, with the states it adds.
 - [Show what is known at once, then move it into place](cached-first-and-motion.md): the remembered session board and list motion.

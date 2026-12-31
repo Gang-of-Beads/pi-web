@@ -10,6 +10,7 @@ import { fetchWithDeadline } from "../api/requestDeadline";
 export interface PluginManifestEntry {
   id: string;
   module: string;
+  bundled?: true;
   backendRevision?: string;
   machineSpecific: boolean;
   /** The plugin's own `plugins.<id>.settings` on the machine that serves the manifest; absent when unconfigured. */
@@ -23,8 +24,10 @@ interface PluginManifest {
 }
 
 export interface LoadExternalPluginsOptions {
+  signal?: AbortSignal;
   machineId?: string;
   shouldLoadPlugin?: (entry: PluginManifestEntry) => boolean;
+  replacing?: (entry: PluginManifestEntry) => boolean;
   moduleLoader?: (moduleUrl: string) => Promise<unknown>;
   /** A retry's number; each retry imports a URL of its own (see `retriedModuleUrl`). */
   attempt?: number;
@@ -40,14 +43,15 @@ export interface ExternalPluginLoadResult {
   failures: ExternalPluginLoadFailure[];
   /** Every plugin the manifest lists, by its id on this page; undefined when no manifest was read, which proves nothing about what is running. */
   listed?: readonly string[];
+  modules?: ReadonlyMap<string, string>;
   /** Each listed plugin's settings by its id on this page, so a plugin already running can follow a change. */
   settings?: ReadonlyMap<string, PluginSettings | undefined>;
 }
 
 export async function loadExternalPlugins(manifestUrl = "pi-web-plugins/manifest.json", options: LoadExternalPluginsOptions = {}): Promise<ExternalPluginLoadResult> {
   const resolvedManifestUrl = resolveAppUrl(manifestUrl);
-  const manifest = await fetchPluginManifest(resolvedManifestUrl);
-  if (manifest === undefined) return { registrations: [], failures: [] };
+  const manifest = await fetchPluginManifest(resolvedManifestUrl, options.signal);
+  if (manifest === undefined || options.signal?.aborted === true) return { registrations: [], failures: [] };
 
   const registrations: PiWebPluginRegistration[] = [];
   const failures: ExternalPluginLoadFailure[] = [];
@@ -57,12 +61,14 @@ export async function loadExternalPlugins(manifestUrl = "pi-web-plugins/manifest
   const settled = await Promise.all(manifest.plugins.map(async (entry) => {
     if (options.shouldLoadPlugin?.(entry) === false) return undefined;
     try {
-      const moduleUrl = retriedModuleUrl(resolvePluginModuleUrl(entry.module, resolvedManifestUrl), options.attempt);
+      const resolved = resolvePluginModuleUrl(entry.module, resolvedManifestUrl);
+      const moduleUrl = retriedModuleUrl(options.replacing?.(entry) === true ? revisionUrl(resolved) : resolved, options.attempt);
       const module = await (options.moduleLoader ?? importPluginModule)(moduleUrl);
       const plugin = parsePluginModule(module, moduleUrl);
       const registration: PiWebPluginRegistration = {
         id: options.machineId === undefined ? entry.id : machineScopedPluginId(options.machineId, entry.id),
         plugin,
+        ...(entry.bundled === true ? { bundled: true } : {}),
         machineSpecific: entry.machineSpecific,
         ...(entry.settings === undefined ? {} : { settings: entry.settings }),
         ...(entry.sessionCommands === undefined ? {} : { sessionCommands: entry.sessionCommands }),
@@ -82,7 +88,8 @@ export async function loadExternalPlugins(manifestUrl = "pi-web-plugins/manifest
   const runtimeIdOf = (entry: PluginManifestEntry): string => (options.machineId === undefined ? entry.id : machineScopedPluginId(options.machineId, entry.id));
   const listed = manifest.plugins.map(runtimeIdOf);
   const settings = new Map(manifest.plugins.map((entry) => [runtimeIdOf(entry), entry.settings]));
-  return { registrations, failures, listed, settings };
+  const modules = new Map(manifest.plugins.map((entry) => [runtimeIdOf(entry), entry.module]));
+  return { registrations, failures, listed, settings, modules };
 }
 
 /**
@@ -96,6 +103,15 @@ export function resolvePluginModuleUrl(moduleReference: string, manifestUrl: str
   return new URL(`.${moduleReference}`, new URL("..", manifestUrl)).toString();
 }
 
+/** A new entry query alone leaves relative imports pointing at old modules. */
+function revisionUrl(value: string): string {
+  const url = new URL(value);
+  const revision = url.searchParams.get("v") ?? "";
+  if (!/^sha256:[a-f0-9]{64}$/u.test(revision)) return value;
+  url.pathname = url.pathname.replace(/(\/pi-web-plugins\/[^/]+\/)/u, `$1.revision-${revision.slice(7)}/`);
+  return url.href;
+}
+
 /** A browser may answer a module URL whose import failed with the same failure, so a retry asks for a URL of its own. */
 function retriedModuleUrl(moduleUrl: string, attempt: number | undefined): string {
   if (attempt === undefined || attempt === 0) return moduleUrl;
@@ -104,14 +120,14 @@ function retriedModuleUrl(moduleUrl: string, attempt: number | undefined): strin
   return url.toString();
 }
 
-async function importPluginModule(moduleUrl: string): Promise<unknown> {
+export async function importPluginModule(moduleUrl: string): Promise<unknown> {
   return import(/* @vite-ignore */ moduleUrl);
 }
 
-async function fetchPluginManifest(manifestUrl: string): Promise<PluginManifest | undefined> {
+async function fetchPluginManifest(manifestUrl: string, signal: AbortSignal | undefined): Promise<PluginManifest | undefined> {
   // A third-party origin answering proves nothing about PI WEB's link; a
   // report here let an outside server retire a page claim it has no say in.
-  return fetchWithDeadline(manifestUrl, { cache: "no-store" }, async (response) => {
+  return fetchWithDeadline(manifestUrl, { cache: "no-store", signal: signal ?? null }, async (response) => {
     if (response.status === 404) return undefined;
     if (!response.ok) throw new Error(await pluginManifestResponseError(response));
     return parseManifest(await response.json());
@@ -128,6 +144,7 @@ function parseManifest(value: unknown): PluginManifest {
     return {
       id,
       module: entry["module"],
+      ...(entry["scope"] === "bundled" ? { bundled: true as const } : {}),
       ...(parseBackendRevision(entry["backendRevision"])),
       machineSpecific: parseMachineSpecific(entry["machineSpecific"]),
       ...(isRecord(entry["settings"]) ? { settings: entry["settings"] } : {}),
@@ -180,7 +197,7 @@ function parseMachineSpecific(value: unknown): boolean {
   return value;
 }
 
-function parsePluginModule(module: unknown, moduleUrl: string): PiWebPlugin {
+export function parsePluginModule(module: unknown, moduleUrl: string): PiWebPlugin {
   if (!isRecord(module)) throw new Error(`Plugin module ${moduleUrl} did not export an object`);
   const plugin = module["default"];
   if (isRecord(plugin) && plugin["apiVersion"] !== 2) {

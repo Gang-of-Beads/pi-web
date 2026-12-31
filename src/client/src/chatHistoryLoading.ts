@@ -6,25 +6,43 @@ const DEFAULT_TOP_THRESHOLD = 600;
  * page (213-322 KB) still left the reader waiting at the top about 1.3 s (r158). Three screens
  * start the read while there is still that much to read; the viewport policy asks for the next
  * page as soon as one lands within this distance, so the reader stays one page ahead. Six screens
- * on a phone-local read still felt like a stall between pages (owner, 2026-11-23), and the window
- * cap (1000 rows) leaves room for this end plus the newer one many times over.
+ * on a phone-local read still felt like a stall between pages (owner, 2026-11-23).
  */
 const EARLIER_PREFETCH_SCREENS = 6;
 /** The newer end's distance stays a screen and a half: it was not measured short. */
 const NEWER_PREFETCH_SCREENS = 1.5;
 const VIEWPORT_FILL_TOLERANCE = 1;
 
-export function isNearTop(state: { scrollTop: number; clientHeight: number }): boolean {
-  return state.scrollTop < Math.max(DEFAULT_TOP_THRESHOLD, state.clientHeight * EARLIER_PREFETCH_SCREENS);
+/** A page at one end must not evict the other end's prefetch buffer. */
+export function historyBuffer(side: "top" | "bottom", height: number): number {
+  const screens = side === "top" ? EARLIER_PREFETCH_SCREENS : NEWER_PREFETCH_SCREENS;
+  return Math.max(DEFAULT_TOP_THRESHOLD, height * screens);
 }
 
-export interface ChatNewerLoadState {
+interface HistoryPosition {
+  scrollTop: number;
+  clientHeight: number;
+  /** First live row or waiting card after the loaded history, relative to the visible top. */
+  unpagedTop?: number;
+}
+
+/** A history read can replace the live rows below the last saved entry, including the answer just received. */
+function readingPastHistory(state: HistoryPosition): boolean {
+  return state.unpagedTop !== undefined && state.unpagedTop < state.clientHeight;
+}
+
+export function isNearTop(state: HistoryPosition): boolean {
+  if (readingPastHistory(state)) return state.scrollTop <= VIEWPORT_FILL_TOLERANCE;
+  if (state.unpagedTop !== undefined && state.scrollTop >= state.clientHeight
+    && state.unpagedTop - state.clientHeight < historyBuffer("bottom", state.clientHeight)) return false;
+  return state.scrollTop < historyBuffer("top", state.clientHeight);
+}
+
+export interface ChatNewerLoadState extends HistoryPosition {
   hasNewer: boolean;
   loadingNewer: boolean;
   canRequest: boolean;
-  scrollTop: number;
   scrollHeight: number;
-  clientHeight: number;
 }
 
 /**
@@ -34,8 +52,9 @@ export interface ChatNewerLoadState {
  */
 export function shouldRequestNewerMessages(state: ChatNewerLoadState): boolean {
   if (!state.hasNewer || state.loadingNewer || !state.canRequest || state.clientHeight <= 0) return false;
-  const distanceToBottom = state.scrollHeight - state.scrollTop - state.clientHeight;
-  return distanceToBottom < Math.max(DEFAULT_TOP_THRESHOLD, state.clientHeight * NEWER_PREFETCH_SCREENS);
+  const edge = state.unpagedTop ?? state.scrollHeight - state.scrollTop;
+  if (readingPastHistory(state)) return edge + state.scrollTop < state.clientHeight;
+  return edge - state.clientHeight < historyBuffer("bottom", state.clientHeight);
 }
 
 export function doesNotFillViewport(state: { scrollHeight: number; clientHeight: number }): boolean {

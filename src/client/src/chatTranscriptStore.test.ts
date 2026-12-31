@@ -81,13 +81,17 @@ describe("ChatTranscriptStore", () => {
   it("keeps live streamed transcript state out of the raw history cache", () => {
     const cache = new MemoryChatHistoryCache();
     const store = new ChatTranscriptStore(cache);
-    const initial = page(0, 2, [{ role: "user", content: "hi" }, { role: "assistant", content: "hel" }]);
+    const initial = page(0, 2, [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }]);
     const updated = page(1, 3, [{ role: "assistant", content: "hello" }, { role: "user", content: "next" }]);
 
-    let visible = store.mergeHistory("s1", initial).messages;
-    visible = store.applyLiveEvent(visible, { type: "assistant.delta", text: "lo" }) ?? visible;
-
-    expect(visible.at(-1)).toEqual({ role: "assistant", parts: [{ type: "text", text: "hello" }] });
+    const history = store.mergeHistory("s1", initial).messages;
+    let visible = store.applyLiveEvent(history, { type: "assistant.delta", text: "fol" }) ?? history;
+    visible = store.applyLiveEvent(visible, { type: "assistant.delta", text: "low-up" }) ?? visible;
+    const expected = [...history, { role: "assistant", parts: [{ type: "text", text: "follow-up" }] }];
+    expect(visible).toEqual(expected);
+    const end = { type: "message.end", message: { role: "assistant", content: "follow-up" } } as const;
+    expect(store.applyLiveEvent(visible, end)).toEqual(expected);
+    expect(store.applyLiveEvent(history, end)).toEqual(expected);
     expect(cache.read("s1")?.messages).toEqual(initial.messages);
     expect(store.mergeHistory("s1", updated)).toEqual({
       messages: [

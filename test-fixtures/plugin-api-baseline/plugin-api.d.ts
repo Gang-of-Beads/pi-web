@@ -74,6 +74,14 @@ export interface PluginActivationContext {
     /** Show one of the app's pages by its qualified id (a plugin's global or workspace page), as Go to does. Absent on older hosts. */
     readonly openPage?: (pageId: QualifiedContributionId) => void;
     /**
+     * Whether the application offers this kind of contribution. The default application presents
+     * every kind except the legacy navSections and workspaceLabels. Ask when drawing, not just at
+     * activation. Absent on older hosts: those present every kind they know.
+     */
+    readonly presents?: (kind: PluginContributionKind) => boolean;
+    /** The look of the page: the themes on offer, the reader's choice and what is painted; see PluginAppearance. Absent on a host from before it. */
+    readonly appearance?: PluginAppearance;
+    /**
      * Host utilities a plugin surface needs but must not reimplement: the same
      * clipboard fallback chain, the same words for a failure, the same
      * interactive-surface styles every built-in surface carries, and the same
@@ -130,7 +138,25 @@ export type PluginLifecycleEvent = {
  * means unconfigured, which a plugin must not read as "configured empty".
  */
 export type PluginSettings = Readonly<Record<string, unknown>>;
+/** One view of a shell. Detach releases only this reader. False means the input was not sent. */
+export interface TerminalAttachment {
+    input(data: string): boolean;
+    resize(size: {
+        cols: number;
+        rows: number;
+    }): boolean;
+    detach(): void;
+}
 export interface WorkspaceTerminalSessions {
+    /** A live stream of the terminal protocol's JSON frames, without exposing the socket. */
+    attach?(terminalId: string, reader: {
+        ready(): void;
+        message(data: string): void;
+        closed(): void;
+    }, initialSize?: {
+        cols: number;
+        rows: number;
+    }): TerminalAttachment;
     list(): Promise<TerminalInfo[]>;
     start(options?: {
         name?: string;
@@ -198,11 +224,15 @@ export interface PluginHostUi {
     };
     /** Present a dialog over the app's modal layer: the host owns the shared
      *  surface, focus, Escape, backdrop, and the back gesture; the plugin owns
-     *  only the content and its close callbacks. */
+     *  only the content and its close callbacks. While another plugin's dialog is
+     *  open, this one waits its turn; a dialog opened from your own open dialog
+     *  stacks on it. `onClose` runs once however the dialog ends, also when the
+     *  plugin is turned off before a waiting dialog was ever shown. */
     readonly showDialog: (dialog: PluginDialog) => PluginDialogHandle;
     /** Ask the reader to confirm on the app's own dialog (B40), never `window.confirm`.
-     *  Resolves true only for the confirming key; Cancel, Escape, the backdrop and
-     *  the back gesture resolve false. Optional: an older host lacks it. */
+     *  Resolves true only for the confirming key; Cancel, Escape, the backdrop,
+     *  the back gesture and the plugin being turned off resolve false. It waits
+     *  its turn like `showDialog`. Optional: an older host lacks it. */
     readonly confirm?: (request: PluginConfirmRequest) => Promise<boolean>;
     /** Draw a status page's list the way every status page draws it (grouped rows,
      *  tone colours, the empty-page box). Optional: an older host lacks it. */
@@ -432,6 +462,8 @@ export interface PluginContributions {
     /** Sections of a Navigate list; see ListSectionContribution. */
     listSections?: ListSectionContribution[];
 }
+/** A kind of contribution, by its key in PluginContributions; see `PluginActivationContext.presents`. */
+export type PluginContributionKind = keyof PluginContributions;
 /**
  * Plugin-drawn content on every item of one of the Navigate page's lists, on one line under the
  * item's name and status. The host gives the line a fixed height and clips what overflows; a list
@@ -585,6 +617,9 @@ export interface FollowingCustomRow {
  * entry rows, the custom entries of that type an extension draws (`kind` tells them apart). The
  * runtime supplies the card chrome so plugin cards keep the corner and settled-outcome contracts;
  * an unclaimed tag is drawn by the extension's own pi renderer or as pi's default, never as nothing.
+ * Several plugins may claim one tag: the row is drawn as an unclaimed one until the reader chooses
+ * a plugin for it (Settings, PI WEB Plugins, Display choices), and load order never decides.
+ * Claiming a tag twice in one plugin is a registration error.
  */
 export interface MessageRendererViewModel {
     readonly sessionId: string;
@@ -663,8 +698,9 @@ export interface ToolRendererViewModel {
  * Claims one tool's rows in the transcript by its name: the claimant draws the call, live and
  * once it settles, in place of the host's tool card. It returns undefined for a call it cannot
  * draw yet (its details have not arrived), and the host's card draws it; a thrown error does the
- * same and is logged - a tool row is never an empty hole. One plugin per tool name per machine; a second
- * claim is a registration error, not a silent override.
+ * same and is logged - a tool row is never an empty hole. Several plugins may claim one tool name: the
+ * host's card draws it until the reader chooses one (Settings, PI WEB Plugins, Display choices), and
+ * load order never decides. Claiming a name twice in one plugin is a registration error.
  */
 export interface ToolRendererContribution {
     id: LocalContributionId;
@@ -679,8 +715,10 @@ export interface ToolRendererContribution {
  * transcript shows in the block's place, keeping the source block underneath
  * for copy. A thrown error or rejected promise leaves the plain code block
  * standing - a diagram that fails to draw is still readable text, never an
- * empty hole. One plugin per language per machine; a second claim is a
- * registration error, not a silent override.
+ * empty hole. Several plugins may claim one language: the plain code block stays
+ * until the reader chooses one (Settings, PI WEB Plugins, Display choices), and
+ * load order never decides. Claiming a language twice in one plugin is a
+ * registration error.
  */
 export interface CodeFenceRendererContribution {
     id: LocalContributionId;
@@ -951,10 +989,9 @@ export interface PluginRuntimeContext {
     stopActiveWork: () => void | Promise<void>;
 }
 /**
- * An entry of the action palette. Two local ids are reserved for keys the shell draws itself: it
- * runs the active action with id `add-project` from its Add project keys and the one with id
- * `add-machine` from Add machine, so a plugin that provides one of those flows contributes its
- * action under that id. The version strip restarts PI WEB itself.
+ * An entry of the action palette. The official app binds its Add project and Add machine buttons
+ * to the enabled actions of the bundled Workspaces and Machines plugins. Using the same local id
+ * in another plugin contributes an ordinary action, not a replacement for a button.
  */
 export interface PluginAction {
     id: LocalContributionId;
@@ -1049,6 +1086,8 @@ export interface WorkspaceBackend {
     request(operation: string, input: JsonValue): Promise<JsonValue>;
 }
 export interface WorkspaceHost {
+    /** Ends when this workspace visit or plugin activation ends, not when a page is merely hidden. */
+    readonly visit?: AbortSignal;
     requestRender(): void;
     /** Whether the shown page holds the whole app canvas now. False for a
      *  page that did not declare `fullscreen`, and on a window too narrow to
@@ -1092,6 +1131,7 @@ export interface WorkspaceTerminalCommandInput {
     open?: boolean;
 }
 export interface WorkspacePanelTerminal {
+    /** Show the Terminal page, on `terminalId` when given. A frontend that shows no page for it only chooses the terminal. */
     open(options?: {
         terminalId?: string | undefined;
     }): void;
@@ -1105,9 +1145,28 @@ export interface WorkspacePanelTerminal {
         replace?: boolean | undefined;
     }) => void;
 }
+/**
+ * A workspace's services for work the plugin goes on with after the reader leaves its page: a build
+ * that then tests, an import that then tags. A page's own `files`, `backend` and `terminal` take no
+ * new work once the reader leaves (`host.visit`); these keep working for the same machine, project
+ * and workspace until `ended` aborts, which is when the plugin is turned off, the app goes away, or
+ * the machine is removed or reached another way; the plugin's tasks on one machine share that
+ * signal. They never open, select or focus anything, so
+ * `open: true` on a command is ignored. A tab can close at any moment: work that must outlive it
+ * belongs in the plugin's server half.
+ */
+export interface WorkspaceTask {
+    readonly ended: AbortSignal;
+    readonly files: WorkspaceFiles;
+    /** Present only when this browser entry has a paired active server backend. */
+    readonly backend?: WorkspaceBackend;
+    readonly terminal: Pick<WorkspacePanelTerminal, "runCommand" | "sessions">;
+}
 export interface WorkspacePanelContext extends WorkspaceContext {
     prompt: PluginPromptEditor;
     terminal: WorkspacePanelTerminal;
+    /** This workspace's services for work that goes on after the reader leaves the page; see `WorkspaceTask`. Absent on hosts older than this method. */
+    task?: () => WorkspaceTask;
     /** The session on screen, while it is this workspace's; `runCommand` only for a plugin that declared `sessionCommands`. Absent on older hosts, with no session open, while the session is another workspace's, and while its folder is not known yet. */
     session?: PluginPanelSession;
     /** The draft and Send of the session on screen. Absent on older hosts and with no session open; archived sessions have none. */
@@ -1122,11 +1181,15 @@ export interface GlobalPanelTerminal {
     select: (terminalId: string | undefined, options?: {
         replace?: boolean | undefined;
     }) => void;
-    /** Show the global Terminal page, on `terminalId` when given. */
+    /** Show the global Terminal page, on `terminalId` when given. A frontend that shows no page for it only chooses the terminal. */
     open(options?: {
         terminalId?: string | undefined;
     }): void;
-    /** Start a shell in the home folder, type `command` into it, and show it on the global Terminal page. */
+    /**
+     * Start a shell in the home folder, type `command` into it, and show it on the global Terminal
+     * page. Rejects with what became of a command that was not typed; PI WEB's own frontend tells
+     * the reader as well, another frontend leaves that to the caller.
+     */
     runInNewTerminal(input: {
         title: string;
         command: string;
@@ -1270,4 +1333,57 @@ export interface ThemePairContribution {
     order?: number;
     light: LocalContributionId;
     dark: LocalContributionId;
+}
+/**
+ * The look of the page, for whoever draws a way to choose it. The host paints the reader's choice
+ * and keeps it in this browser; the application offers the choice in
+ * Settings, Appearance. Where `presents("themes")` answers false nothing on the page offers it, and
+ * a plugin may: on a page of its own, from an action, in a dialog. Everything here is about this
+ * browser's page, never about a machine.
+ */
+export interface PluginAppearance {
+    /** What is on offer, chosen and painted now; the same object until something it reports changes. */
+    read(): AppearanceSnapshot;
+    /**
+     * Choose a theme by its qualified id: it is painted and remembered, and stops following the
+     * system, as a pick in PI WEB's own Settings does. False for a theme that is not on offer, and
+     * nothing changes.
+     */
+    chooseTheme(themeId: QualifiedContributionId): boolean;
+    /** Follow the system's light and dark with the chosen theme and its partner, or stop. A theme without a partner stays as it is. */
+    followSystem(follow: boolean): void;
+    /** Called after anything `read()` reports changed. It may also be called when nothing did: read and compare. Returns the unsubscribe. */
+    onDidChange(listener: () => void): () => void;
+}
+/** May carry members not named here: do not read them. */
+export interface AppearanceSnapshot {
+    /** Every theme the reader may choose: PI WEB's own two, then the plugins' in their order. */
+    readonly themes: readonly AppearanceTheme[];
+    /** The reader's choice. It need not be among `themes`: a theme whose plugin is not loaded stays chosen. */
+    readonly chosenThemeId: QualifiedContributionId;
+    /**
+     * The theme painted now: the chosen one; its partner while the system is followed and prefers the
+     * other side; PI WEB's own look while the chosen theme is not loaded. Undefined before the first
+     * paint of a page whose chosen theme has not loaded yet.
+     */
+    readonly appliedThemeId: QualifiedContributionId | undefined;
+    /** Whether the choice follows the system's light and dark: it does until the reader picks a theme or switches it off. True also for a chosen theme without a partner, where nothing switches. */
+    readonly followsSystem: boolean;
+    /**
+     * Whether this PI WEB keeps one choice for every browser that opens it (its config, set in PI
+     * WEB's own Settings): a choice made here is then made for all of them. A choice it could not
+     * keep for them is taken back here too: the page returns to what the config holds, and
+     * `onDidChange` tells. Undefined until its config has been read.
+     */
+    readonly sharedAcrossBrowsers: boolean | undefined;
+}
+export interface AppearanceTheme {
+    readonly id: QualifiedContributionId;
+    readonly name: string;
+    readonly description?: string;
+    readonly colorScheme: ThemeColorScheme;
+    /** The theme this one changes places with while the system is followed; absent for a theme without a pair. */
+    readonly partnerThemeId?: QualifiedContributionId;
+    /** The tokens the theme declares, to draw a sample of it. Tokens it leaves out are derived from these when it is painted and are not listed. */
+    readonly tokens: Readonly<ThemeTokens>;
 }

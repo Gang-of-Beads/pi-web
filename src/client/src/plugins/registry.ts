@@ -1,10 +1,15 @@
 import { html, svg } from "lit";
+import { isWorkspaceRegistration } from "../../../shared/pluginIds";
+import { browserLocalStorage } from "../browserLocalStorage";
+import { pageRoute, type PageRoute } from "./pageRoutes";
+import { ProviderChoices, type ProviderChoice, type ProviderPosition, type ProviderOption } from "./providerChoices";
 import { requirePluginBackendRevision } from "../../../shared/pluginBackendProtocol";
 import { pluginsPath } from "../api/clients";
 import type { PiWebUpdateModes, PluginFleet } from "../../../shared/pluginApiTypes";
 import { PluginFactBus, type PluginFactKind, type PluginFactPayloads } from "./pluginFacts";
 import { askPlugin, askPluginOr, pluginPageDrawFailure } from "./pluginContainment";
-import type { ActivityNoteContribution, QualifiedActivityNoteContribution, ListActionContribution, ListKind, ListLabelContribution, ListItem, ListSection, ListSectionContribution, QualifiedListActionContribution, QualifiedListLabelContribution, QualifiedListSectionContribution, SessionSectionContribution, SessionSectionSubject, ComposerContribution, NavSectionContribution, QualifiedNavSectionContribution, PluginHostUi, PluginSettings, MessageRendererContribution, QualifiedMessageRendererContribution, CodeFenceRendererContribution, QualifiedCodeFenceRendererContribution, ToolRendererContribution, QualifiedToolRendererContribution, MessageActionContribution, QualifiedMessageActionContribution, PluginLifecycleEvent, PluginLifecycleEventKind, PluginLifecycleListener, QualifiedSettingsSectionContribution, SettingsSectionContribution, PiWebPluginRegistration, PluginAction, QualifiedComposerContribution, PluginRuntimeContext, QualifiedContributionId, QualifiedPluginAction, ReservedActionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspaceLabelContribution, QualifiedWorkspacePanelContribution, GlobalPanelContext, GlobalPanelContribution, QualifiedGlobalPanelContribution, ThemeContribution, ThemePairContribution, WorkspaceLabelContext, WorkspaceLabelContribution, WorkspaceLabelItem, WorkspaceHost, WorkspacePanelContext, WorkspacePanelContribution, WorkspacePluginBinding } from "./types";
+import type { PluginAppearance } from "../../../plugin-api";
+import type { ActivityNoteContribution, PluginContributionKind, QualifiedActivityNoteContribution, ListActionContribution, ListKind, ListLabelContribution, ListItem, ListSection, ListSectionContribution, QualifiedListActionContribution, QualifiedListLabelContribution, QualifiedListSectionContribution, SessionSectionContribution, SessionSectionSubject, ComposerContribution, NavSectionContribution, QualifiedNavSectionContribution, PluginHostUi, PluginSettings, MessageRendererContribution, QualifiedMessageRendererContribution, CodeFenceRendererContribution, QualifiedCodeFenceRendererContribution, ToolRendererContribution, QualifiedToolRendererContribution, MessageActionContribution, QualifiedMessageActionContribution, PluginLifecycleEvent, PluginLifecycleEventKind, PluginLifecycleListener, QualifiedSettingsSectionContribution, SettingsSectionContribution, PiWebPluginRegistration, PluginAction, QualifiedComposerContribution, PluginRuntimeContext, QualifiedContributionId, QualifiedPluginAction, ReservedActionId, QualifiedThemeContribution, QualifiedThemePairContribution, QualifiedWorkspaceLabelContribution, QualifiedWorkspacePanelContribution, GlobalPanelContext, GlobalPanelContribution, QualifiedGlobalPanelContribution, ThemeContribution, ThemePairContribution, WorkspaceLabelContext, WorkspaceLabelContribution, WorkspaceLabelItem, WorkspaceHost, WorkspacePanelContext, WorkspacePanelContribution, WorkspacePluginBinding } from "./types";
 
 function eventHasKind<K extends PluginLifecycleEventKind>(event: PluginLifecycleEvent, kind: K): event is Extract<PluginLifecycleEvent, { kind: K }> {
   return event.kind === kind;
@@ -14,7 +19,8 @@ const idPattern = /^[a-z][a-z0-9.-]*$/u;
 const localIdPattern = /^[a-z][a-z0-9.-]*$/u;
 const qualifiedContributionIdPattern = /^[a-z][a-z0-9.-]*:[a-z][a-z0-9.-]*$/u;
 const routeAliasPattern = /^[a-z][a-z0-9.-]*(?::[a-z][a-z0-9.-]*)?$/u;
-const pluginRuntimeScopes = new WeakMap<PluginRuntimeContext, (pluginId: string) => PluginRuntimeContext>();
+const globalPanelScopes = new WeakMap<GlobalPanelContext, (owner: AbortSignal) => GlobalPanelContext>();
+const pluginRuntimeScopes = new WeakMap<PluginRuntimeContext, (pluginId: string, owner?: AbortSignal) => PluginRuntimeContext>();
 const workspacePanelScopes = new WeakMap<WorkspacePanelContext, (binding: WorkspacePluginBinding) => WorkspacePanelContext>();
 const workspaceLabelScopes = new WeakMap<WorkspaceLabelContext, (binding: WorkspacePluginBinding) => WorkspaceLabelContext>();
 
@@ -29,6 +35,11 @@ const LIST_SCOPE: Readonly<Record<ListKind, ListContributionScope>> = {
   machines: "served-here",
   projects: "shown-machine",
   sessions: "shown-machine",
+};
+
+const SHELL_ACTION_OWNERS: Readonly<Record<ReservedActionId, string>> = {
+  "add-project": "workspaces",
+  "add-machine": "machines",
 };
 
 const LIST_KINDS: readonly ListKind[] = ["machines", "projects", "sessions"];
@@ -66,30 +77,37 @@ export class PluginRegistry {
   private readonly settingsByPlugin = new Map<string, PluginSettings>();
   private shownPage: ShownPage | undefined;
   /** Each registered plugin's declared name, where it came from, by runtime id. */
-  private readonly pluginNames = new Map<string, { readonly name: string; readonly id: string; readonly machineId: string | undefined; readonly sourcePluginId: string | undefined }>();
+  private readonly pluginNames = new Map<string, { readonly bundled: boolean; readonly name: string; readonly id: string; readonly machineId: string | undefined; readonly sourcePluginId: string | undefined }>();
   private readonly fetchJson: ((path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>) | undefined;
   private readonly readPiWebStatus: ((machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>) | undefined;
   private readonly savePiWebAutoUpdate: ((machineId: string, enabled: boolean) => Promise<void>) | undefined;
   private readonly savePiWebUpdateModes: ((machineId: string, modes: Partial<PiWebUpdateModes>) => Promise<void>) | undefined;
   private readonly applyPiWebUpdate: ((machineId: string) => Promise<void>) | undefined;
   private readonly openPage: ((pageId: QualifiedContributionId) => void) | undefined;
+  private readonly presents: ((kind: PluginContributionKind) => boolean) | undefined;
+  private readonly appearance: PluginAppearance | undefined;
 
-  private readonly ui: PluginHostUi | undefined;
+  private readonly choices = new ProviderChoices(browserLocalStorage());
+  private readonly ui: PluginHostUi | ((lifetime: AbortSignal, pluginId: string) => PluginHostUi) | undefined;
   private readonly fleet: PluginFleetSource | undefined;
   private readonly facts = new PluginFactBus({ "machine.reachability-changed": (listening) => { this.fleet?.watchReachability(listening); } });
 
-  constructor(hostServices?: { fetchJson?: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>; readPiWebStatus?: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>; savePiWebAutoUpdate?: (machineId: string, enabled: boolean) => Promise<void>; savePiWebUpdateModes?: (machineId: string, modes: Partial<PiWebUpdateModes>) => Promise<void>; applyPiWebUpdate?: (machineId: string) => Promise<void>; ui?: PluginHostUi; openPage?: (pageId: QualifiedContributionId) => void; fleet?: PluginFleetSource }) {
+  constructor(hostServices?: { fetchJson?: (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>; readPiWebStatus?: (machineId: string, options?: { readonly fresh?: boolean }) => Promise<unknown>; savePiWebAutoUpdate?: (machineId: string, enabled: boolean) => Promise<void>; savePiWebUpdateModes?: (machineId: string, modes: Partial<PiWebUpdateModes>) => Promise<void>; applyPiWebUpdate?: (machineId: string) => Promise<void>; ui?: PluginHostUi | ((lifetime: AbortSignal, pluginId: string) => PluginHostUi); openPage?: (pageId: QualifiedContributionId) => void; presents?: (kind: PluginContributionKind) => boolean; appearance?: PluginAppearance; fleet?: PluginFleetSource }) {
     this.fetchJson = hostServices?.fetchJson;
     this.readPiWebStatus = hostServices?.readPiWebStatus;
     this.savePiWebAutoUpdate = hostServices?.savePiWebAutoUpdate;
     this.savePiWebUpdateModes = hostServices?.savePiWebUpdateModes;
     this.applyPiWebUpdate = hostServices?.applyPiWebUpdate;
     this.openPage = hostServices?.openPage;
+    this.presents = hostServices?.presents;
+    this.appearance = hostServices?.appearance;
     this.ui = hostServices?.ui;
     this.fleet = hostServices?.fleet;
   }
   private readonly listeners = new Map<PluginLifecycleEventKind, { pluginId: string; listener: (event: PluginLifecycleEvent) => void }[]>();
+  private readonly lifetimes = new WeakMap<object, AbortSignal>();
   private readonly disposers = new Map<string, (() => void)[]>();
+  private disposed = false;
   private readonly pluginIds = new Set<string>();
   private readonly registeringPluginIds = new Set<string>();
   private readonly gatewayPluginIds = new Set<string>();
@@ -97,8 +115,18 @@ export class PluginRegistry {
   private readonly remoteMachineSpecificPluginIds = new Map<string, Set<string>>();
   private readonly contributionIds = new Set<QualifiedContributionId>();
 
+  /** A retained view must never acquire the replacement registration's lifetime by ID. */
+  lifetime(contribution: object): AbortSignal | undefined {
+    return this.lifetimes.get(contribution);
+  }
+
+  private requireOpen(): void {
+    if (this.disposed) throw new Error("This plugin host has closed.");
+  }
+
   register(registration: PiWebPluginRegistration): void {
-    const { plugin } = registration;
+    this.requireOpen();
+    const { plugin, workspaceBinding } = registration;
     const runtimePluginId = registration.id;
     const sourcePluginId = registration.sourcePluginId ?? runtimePluginId;
     this.validatePluginId(runtimePluginId);
@@ -114,11 +142,13 @@ export class PluginRegistry {
       if (apiVersion !== 2) throw new Error(`Unsupported browser plugin API version for ${sourcePluginId}: ${String(apiVersion)} (expected 2)`);
       if (registration.settings !== undefined) this.settingsByPlugin.set(runtimePluginId, Object.freeze({ ...registration.settings }));
       const readPiWebStatus = this.readPiWebStatus;
-      const savePiWebAutoUpdate = this.savePiWebAutoUpdate;
-      const savePiWebUpdateModes = this.savePiWebUpdateModes;
-      const applyPiWebUpdate = this.applyPiWebUpdate;
+      const savePiWebAutoUpdate = workspaceBinding ? undefined : this.savePiWebAutoUpdate;
+      const savePiWebUpdateModes = workspaceBinding ? undefined : this.savePiWebUpdateModes;
+      const applyPiWebUpdate = workspaceBinding ? undefined : this.applyPiWebUpdate;
       const statusMachineId = registration.machineId ?? "local";
-      const fleet = this.fleet?.open();
+      const lifetime = new AbortController();
+      this.addDisposer(runtimePluginId, () => { lifetime.abort(); });
+      const fleet = workspaceBinding ? undefined : this.fleet?.open();
       if (fleet !== undefined) this.addDisposer(runtimePluginId, fleet.dispose);
       const activation = plugin.activate(Object.freeze({
         apiVersion: 2,
@@ -127,31 +157,40 @@ export class PluginRegistry {
         runtimePluginId,
         html,
         svg,
-        ...(this.fetchJson === undefined ? {} : { fetchJson: this.fetchJson }),
+        ...(workspaceBinding || this.fetchJson === undefined ? {} : { fetchJson: this.fetchJson }),
         ...(this.fetchJson === undefined ? {} : {
-          callOperation: (operation: string, input?: unknown) => this.callPluginOperation(pluginOperationPath(registration.machineId, sourcePluginId, operation), input),
+          callOperation: async (operation: string, input?: unknown) => {
+            lifetime.signal.throwIfAborted();
+            const machine = workspaceBinding !== undefined && registration.machineId === "local" ? undefined : registration.machineId;
+            const answer = await this.callPluginOperation(pluginOperationPath(machine, workspaceBinding?.address ?? sourcePluginId, operation), input);
+            lifetime.signal.throwIfAborted();
+            return answer;
+          },
         }),
-        ...(this.ui === undefined ? {} : { ui: this.ui }),
+        ...(this.ui === undefined ? {} : { ui: typeof this.ui === "function" ? this.ui(lifetime.signal, sourcePluginId) : this.ui }),
         ...(readPiWebStatus === undefined ? {} : { readPiWebStatus: (options?: { readonly fresh?: boolean }) => readPiWebStatus(statusMachineId, options) }),
         ...(savePiWebAutoUpdate === undefined ? {} : { savePiWebAutoUpdate: (enabled: boolean) => savePiWebAutoUpdate(statusMachineId, enabled) }),
         ...(savePiWebUpdateModes === undefined ? {} : { savePiWebUpdateModes: (modes: Partial<PiWebUpdateModes>) => savePiWebUpdateModes(statusMachineId, modes) }),
         ...(applyPiWebUpdate === undefined ? {} : { applyPiWebUpdate: () => applyPiWebUpdate(statusMachineId) }),
         ...(this.openPage === undefined ? {} : { openPage: this.openPage }),
-        on: <K extends PluginLifecycleEventKind>(kind: K, listener: PluginLifecycleListener<K>) => this.subscribe(runtimePluginId, kind, listener),
-        sessions: this.facts.sessionFacts(runtimePluginId),
-        machines: this.facts.machineFacts(runtimePluginId),
+        ...(this.presents === undefined ? {} : { presents: this.presents }),
+        ...(this.appearance === undefined ? {} : { appearance: this.appearance }),
+        on: <K extends PluginLifecycleEventKind>(kind: K, listener: PluginLifecycleListener<K>) => this.subscribe(runtimePluginId, kind, listener, workspaceBinding),
+        sessions: this.facts.sessionFacts(runtimePluginId, workspaceBinding),
+        ...(workspaceBinding ? {} : { machines: this.facts.machineFacts(runtimePluginId) }),
         ...(fleet === undefined ? {} : { fleet: fleet.fleet }),
       }));
       const contributions = activation.contributions;
       if (activation.dispose !== undefined) this.addDisposer(runtimePluginId, activation.dispose);
+      this.requireOpen();
       if (Reflect.get(contributions, "drawerSections") !== undefined) throw new Error(`${sourcePluginId}: drawerSections was removed; PI WEB owns the chrome around the transcript. Contribute a workspacePanels page instead.`);
       const contributionIds = new Set<QualifiedContributionId>();
       const actions = (contributions.actions ?? []).map((action) => this.qualifyAction(runtimePluginId, action, registration.machineId, registration.sourcePluginId, contributionIds));
-      const workspacePanels = (contributions.workspacePanels ?? []).map((panel) => this.qualifyWorkspacePanel(runtimePluginId, panel, registration, backendRevision, contributionIds));
+      const workspacePanels = (contributions.workspacePanels ?? []).map((panel) => this.qualifyWorkspacePanel(runtimePluginId, panel, registration, backendRevision, contributionIds, lifetime.signal));
       const globalPanels = (contributions.globalPanels ?? [])
-        .filter((panel) => panel.scope !== "fleet" || this.bringsFleetPage(registration.machineId, sourcePluginId, panel.id))
-        .map((panel) => this.qualifyGlobalPanel(runtimePluginId, panel, registration.machineId, registration.sourcePluginId, contributionIds, fleet?.fleet));
-      const workspaceLabels = (contributions.workspaceLabels ?? []).map((contribution) => this.qualifyWorkspaceLabelContribution(runtimePluginId, contribution, registration.machineId, registration.sourcePluginId, backendRevision, contributionIds));
+        .filter((panel) => panel.scope !== "fleet" || (!workspaceBinding && this.bringsFleetPage(registration.machineId, sourcePluginId, panel.id)))
+        .map((panel) => this.qualifyGlobalPanel(runtimePluginId, panel, registration.machineId, registration.sourcePluginId, contributionIds, fleet?.fleet, lifetime.signal));
+      const workspaceLabels = (contributions.workspaceLabels ?? []).map((contribution) => this.qualifyWorkspaceLabelContribution(runtimePluginId, contribution, registration.machineId, registration.sourcePluginId, backendRevision, contributionIds, lifetime.signal));
       const themes = registration.machineId === undefined
         ? (contributions.themes ?? []).map((theme) => this.qualifyTheme(runtimePluginId, theme, contributionIds))
         : [];
@@ -177,8 +216,9 @@ export class PluginRegistry {
         ? (contributions.themePairs ?? []).map((pair) => this.qualifyThemePair(runtimePluginId, pair, contributionIds))
         : [];
 
+      for (const item of [...actions, ...messageRenderers, ...toolRenderers]) this.lifetimes.set(item, lifetime.signal);
       this.pluginIds.add(runtimePluginId);
-      this.pluginNames.set(runtimePluginId, { name: plugin.name, id: sourcePluginId, machineId: registration.machineId, sourcePluginId: registration.sourcePluginId });
+      this.pluginNames.set(runtimePluginId, { bundled: registration.bundled === true || runtimePluginId === "core", name: plugin.name, id: sourcePluginId, machineId: registration.machineId, sourcePluginId: registration.sourcePluginId });
       for (const contributionId of contributionIds) this.contributionIds.add(contributionId);
       this.actions.push(...actions);
       this.workspacePanels.push(...workspacePanels);
@@ -200,7 +240,7 @@ export class PluginRegistry {
       if (registration.machineId === undefined) {
         this.gatewayPluginIds.add(runtimePluginId);
         if (machineSpecific) this.gatewayMachineSpecificPluginIds.add(runtimePluginId);
-      } else if (registration.sourcePluginId !== undefined && machineSpecific) {
+      } else if (registration.sourcePluginId !== undefined && machineSpecific && workspaceBinding === undefined) {
         addMappedSetValue(this.remoteMachineSpecificPluginIds, registration.sourcePluginId, registration.machineId);
       }
     } catch (error) {
@@ -222,8 +262,9 @@ export class PluginRegistry {
   getActions(context: PluginRuntimeContext): QualifiedPluginAction[] {
     const selectedMachineId = runtimeContextMachineId(context);
     return this.actions.filter((action) => this.isContributionActive(action.pluginId, action.machineId, selectedMachineId, action.sourcePluginId)).map((action) => {
-      const scopedContext = pluginRuntimeContextFor(context, action.pluginId);
-      const enabled = askPluginOr(action, "enabled", "the action is disabled", () => action.enabled?.(scopedContext), () => false);
+      const scopedContext = pluginRuntimeScopes.get(context)?.(action.pluginId, this.lifetime(action)) ?? context;
+      const available = () => askPluginOr(action, "enabled", "the action is disabled", () => action.enabled?.(scopedContext), () => false);
+      const enabled = available();
       const disabledReason = enabled === false ? askPlugin(action, "disabledReason", "the action gives no reason", () => action.disabledReason?.(scopedContext)) : undefined;
       const qualified: QualifiedPluginAction = {
         id: action.id,
@@ -231,7 +272,11 @@ export class PluginRegistry {
         localId: action.localId,
         ...(action.machineId === undefined ? {} : { machineId: action.machineId }),
         title: action.title,
-        run: () => action.run(scopedContext),
+        ...(this.pluginNames.get(action.pluginId)?.bundled === true ? {} : { externalPlugin: true }),
+        run: () => {
+          if (enabled === false || this.lifetime(action)?.aborted === true || available() === false) return;
+          return action.run(scopedContext);
+        },
       };
       if (action.description !== undefined) qualified.description = action.description;
       if (action.shortcut !== undefined) qualified.shortcut = action.shortcut;
@@ -243,21 +288,22 @@ export class PluginRegistry {
     });
   }
 
-  /** The action a shell key runs: the first active one contributed under that reserved local id. */
+  /** A matching local id in a third-party plugin is a palette entry, never a replacement for a shell button. */
   getReservedAction(context: PluginRuntimeContext, id: ReservedActionId): QualifiedPluginAction | undefined {
-    return this.getActions(context).find((action) => action.localId === id);
+    return this.getActions(context).find(action => action.localId === id && action.enabled !== false
+      && action.externalPlugin !== true && this.pluginNames.get(action.pluginId)?.id === SHELL_ACTION_OWNERS[id]);
   }
 
   getComposerContributions(selectedMachineId: string | undefined): QualifiedComposerContribution[] {
     return this.composerContributions
       .filter((contribution) => selectedMachineId !== undefined && this.isContributionActive(contribution.pluginId, contribution.machineId, selectedMachineId, contribution.sourcePluginId))
-      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title));
+      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 
   getActivityNotes(selectedMachineId: string | undefined): QualifiedActivityNoteContribution[] {
     return this.activityNotes
       .filter((note) => selectedMachineId !== undefined && this.isContributionActive(note.pluginId, note.machineId, selectedMachineId, note.sourcePluginId))
-      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.localId.localeCompare(right.localId));
+      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.localId.localeCompare(right.localId) || left.id.localeCompare(right.id));
   }
 
   /** The labels drawn on a Navigate list's items while `shownMachineId`'s lists are shown, in `order`, then id. */
@@ -282,6 +328,7 @@ export class PluginRegistry {
   }
 
   private isListContributionActive(contribution: { readonly list: ListKind; readonly pluginId: string; readonly machineId?: string; readonly sourcePluginId?: string }, shownMachineId: string): boolean {
+    if (isWorkspaceRegistration(contribution.pluginId)) return false;
     const active: Readonly<Record<ListContributionScope, () => boolean>> = {
       "served-here": () => contribution.machineId === undefined,
       "shown-machine": () => this.isContributionActive(contribution.pluginId, contribution.machineId, shownMachineId, contribution.sourcePluginId),
@@ -335,7 +382,7 @@ export class PluginRegistry {
   getNavSections(selectedMachineId: string | undefined): QualifiedNavSectionContribution[] {
     return this.navSections
       .filter((section) => selectedMachineId !== undefined && this.isContributionActive(section.pluginId, section.machineId, selectedMachineId, section.sourcePluginId))
-      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.localId.localeCompare(right.localId));
+      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.localId.localeCompare(right.localId) || left.id.localeCompare(right.id));
   }
 
   private qualifyNavSection(
@@ -358,24 +405,25 @@ export class PluginRegistry {
   getSettingsSections(selectedMachineId: string | undefined): QualifiedSettingsSectionContribution[] {
     return this.settingsSections
       .filter((section) => selectedMachineId !== undefined && this.isContributionActive(section.pluginId, section.machineId, selectedMachineId, section.sourcePluginId))
-      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title));
+      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 
   /**
-   * The renderer that claims a tag, or undefined when nobody does - which
-   * the transcript then draws with the extension's own pi drawing or pi's default, never as nothing.
+   * The renderer that draws a tag, or undefined when nobody claims it or several do and the reader
+   * has not chosen (`ProviderChoices`) - which the transcript then draws with the extension's own
+   * pi drawing or pi's default, never as nothing.
    */
   findMessageRenderer(tag: string, selectedMachineId: string | undefined): QualifiedMessageRendererContribution | undefined {
-    return this.messageRenderers.find((renderer) => renderer.tag === tag
-      && selectedMachineId !== undefined
-      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId));
+    if (selectedMachineId === undefined) return undefined;
+    return this.choices.pick(selectedMachineId, "Message", tag, this.messageRenderers.filter((renderer) => renderer.tag === tag
+      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId)), providerId);
   }
 
-  /** The renderer that claims a tool's rows, or undefined - the host's tool card draws it. */
+  /** The renderer that draws a tool's rows, or undefined when nobody claims the tool or several do and the reader has not chosen - the host's tool card draws it. */
   findToolRenderer(toolName: string, selectedMachineId: string | undefined): QualifiedToolRendererContribution | undefined {
-    return this.toolRenderers.find((renderer) => renderer.toolName === toolName
-      && selectedMachineId !== undefined
-      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId));
+    if (selectedMachineId === undefined) return undefined;
+    return this.choices.pick(selectedMachineId, "Tool", toolName, this.toolRenderers.filter((renderer) => renderer.toolName === toolName
+      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId)), providerId);
   }
 
   /** The name a plugin declares where the selected machine's contributions come from; undefined when it is not loaded for that machine. */
@@ -391,15 +439,57 @@ export class PluginRegistry {
   getMessageActions(selectedMachineId: string | undefined): QualifiedMessageActionContribution[] {
     return this.messageActions
       .filter((action) => selectedMachineId !== undefined && this.isContributionActive(action.pluginId, action.machineId, selectedMachineId, action.sourcePluginId))
-      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title));
+      .sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
+  }
+
+  /**
+   * The places of a machine that more than one loaded plugin claims, or that carry a choice the
+   * reader made, with who claims each. A page address a page's own id answers is never shared.
+   */
+  providerChoices(machineId: string): ProviderChoice[] {
+    const active = (entry: { pluginId: string; machineId?: string; sourcePluginId?: string }): boolean => this.isContributionActive(entry.pluginId, entry.machineId, machineId, entry.sourcePluginId);
+    const places = <T extends ProviderSource & { readonly id: QualifiedContributionId }>(position: ProviderPosition, entries: readonly T[], names: (entry: T) => readonly string[]): ProviderChoice[] => {
+      const claims = new Map<string, T[]>();
+      for (const entry of entries) {
+        for (const name of names(entry)) claims.set(name, [...(claims.get(name) ?? []), entry]);
+      }
+      return [...claims]
+        .filter(([name]) => !entries.some((entry) => entry.id === name))
+        .map(([name, group]) => this.choices.describe(machineId, position, name, group.map(entry => this.providerOption(entry))))
+        .filter((choice) => choice.providers.length > 1 || choice.preferred !== "");
+    };
+    const workspace = this.workspacePanels.filter(active);
+    const global = this.getActiveGlobalPanels(machineId);
+    const names = new Set([...workspace, ...global].flatMap(panel => panel.routeAliases ?? []));
+    const routes = [...names].flatMap(name => {
+      const route = pageRoute(name, machineId, workspace, global, this.choices, panel => this.providerOption(panel));
+      if (route?.kind !== "alias") return [];
+      return route.choice.providers.length > 1 || route.choice.preferred !== "" ? [route.choice] : [];
+    });
+    return [
+      ...places("Message", this.messageRenderers.filter(active), (entry) => [entry.tag]),
+      ...places("Tool", this.toolRenderers.filter(active), (entry) => [entry.toolName]),
+      ...places("Code", this.codeFenceRenderers.filter(active), (entry) => [entry.language]),
+      ...routes,
+    ].sort((left, right) => left.position.localeCompare(right.position) || left.name.localeCompare(right.name));
+  }
+
+  private providerOption(entry: ProviderSource): ProviderOption {
+    const id = providerId(entry);
+    return { id, label: `${this.pluginNames.get(entry.pluginId)?.name ?? entry.pluginId} (${id})` };
+  }
+
+  resolvePageRoute(name: string, machineId: string): PageRoute | undefined {
+    const workspace = this.workspacePanels.filter(panel => this.isContributionActive(panel.pluginId, panel.machineId, machineId, panel.sourcePluginId));
+    return pageRoute(name, machineId, workspace, this.getActiveGlobalPanels(machineId), this.choices, panel => this.providerOption(panel));
   }
 
   /** The renderer that claims a fence language, or undefined - the plain code block stays. */
   findCodeFenceRenderer(language: string, selectedMachineId: string | undefined): QualifiedCodeFenceRendererContribution | undefined {
     const wanted = language.toLowerCase();
-    return this.codeFenceRenderers.find((renderer) => renderer.language === wanted
-      && selectedMachineId !== undefined
-      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId));
+    if (selectedMachineId === undefined) return undefined;
+    return this.choices.pick(selectedMachineId, "Code", wanted, this.codeFenceRenderers.filter((renderer) => renderer.language === wanted
+      && this.isContributionActive(renderer.pluginId, renderer.machineId, selectedMachineId, renderer.sourcePluginId)), providerId);
   }
 
   /**
@@ -441,7 +531,7 @@ export class PluginRegistry {
    */
   showPage(page: ShownPage | undefined): boolean {
     const previous = this.shownPage;
-    if (previous?.pageId === page?.pageId && previous?.machineId === page?.machineId && previous?.workspaceId === page?.workspaceId) return false;
+    if (previous?.pageId === page?.pageId && previous?.machineId === page?.machineId && previous?.workspaceId === page?.workspaceId && previous?.visit === page?.visit) return false;
     this.shownPage = page;
     if (previous !== undefined) this.emitTo(previous.pluginId, { kind: "page-hidden", ...shownPageScope(previous) });
     if (page !== undefined) this.emitTo(page.pluginId, { kind: "page-shown", ...shownPageScope(page) });
@@ -475,7 +565,13 @@ export class PluginRegistry {
    * listeners and state are gone is the worst of both: the surface still
    * offers actions the plugin can no longer answer for.
    */
+  dispose(): void {
+    this.disposed = true;
+    for (const id of [...this.pluginIds]) this.disposePlugin(id);
+  }
+
   disposePlugin(runtimePluginId: string): void {
+    if (this.shownPage?.pluginId === runtimePluginId) this.shownPage = undefined;
     this.releasePluginResources(runtimePluginId);
     this.actions = this.actions.filter((entry) => entry.pluginId !== runtimePluginId);
     this.workspacePanels = this.workspacePanels.filter((entry) => entry.pluginId !== runtimePluginId);
@@ -496,6 +592,12 @@ export class PluginRegistry {
     this.listSections = this.listSections.filter((entry) => entry.pluginId !== runtimePluginId);
     for (const contributionId of [...this.contributionIds]) {
       if (contributionId.startsWith(`${runtimePluginId}:`)) this.contributionIds.delete(contributionId);
+    }
+    const entry = this.pluginNames.get(runtimePluginId);
+    if (entry?.machineId !== undefined && entry.sourcePluginId !== undefined && !isWorkspaceRegistration(runtimePluginId)) {
+      const overrides = this.remoteMachineSpecificPluginIds.get(entry.sourcePluginId);
+      overrides?.delete(entry.machineId);
+      if (overrides?.size === 0) this.remoteMachineSpecificPluginIds.delete(entry.sourcePluginId);
     }
     this.pluginIds.delete(runtimePluginId);
     this.pluginNames.delete(runtimePluginId);
@@ -524,10 +626,15 @@ export class PluginRegistry {
     return await this.fetchJson(path, { method: "POST", body: input ?? {} });
   }
 
-  private subscribe<K extends PluginLifecycleEventKind>(runtimePluginId: string, kind: K, listener: PluginLifecycleListener<K>): () => void {
+  private subscribe<K extends PluginLifecycleEventKind>(runtimePluginId: string, kind: K, listener: PluginLifecycleListener<K>, binding?: PiWebPluginRegistration["workspaceBinding"]): () => void {
     const entry = {
       pluginId: runtimePluginId,
-      listener: (event: PluginLifecycleEvent) => { if (eventHasKind(event, kind)) listener(event); },
+      listener: (event: PluginLifecycleEvent) => {
+        if (binding && ("machineId" in event && event.machineId !== binding.machineId
+          || "sessionId" in event && event.sessionId !== binding.sessionId
+          || "workspaceId" in event && event.workspaceId !== binding.workspaceId)) return;
+        if (eventHasKind(event, kind)) listener(event);
+      },
     };
     this.listeners.set(kind, [...(this.listeners.get(kind) ?? []), entry]);
     return () => {
@@ -549,8 +656,6 @@ export class PluginRegistry {
   ): QualifiedCodeFenceRendererContribution {
     const language = renderer.language.trim().toLowerCase();
     if (language === "") throw new Error(`Code fence renderer ${renderer.id} of ${pluginId} names no language`);
-    const claimed = this.codeFenceRenderers.find((candidate) => candidate.language === language && candidate.machineId === machineId);
-    if (claimed !== undefined) throw new Error(`Code fence language ${language} is already rendered by ${claimed.id}`);
     if (claimedLanguages.has(language)) throw new Error(`Code fence language ${language} is claimed twice by ${pluginId}`);
     claimedLanguages.add(language);
     return {
@@ -572,8 +677,6 @@ export class PluginRegistry {
     contributionIds: Set<QualifiedContributionId>,
     claimedToolNames: Set<string>,
   ): QualifiedToolRendererContribution {
-    const claimed = this.toolRenderers.find((candidate) => candidate.toolName === renderer.toolName && candidate.machineId === machineId);
-    if (claimed !== undefined) throw new Error(`Tool ${renderer.toolName} is already rendered by ${claimed.id}`);
     if (claimedToolNames.has(renderer.toolName)) throw new Error(`Tool ${renderer.toolName} is claimed twice by ${pluginId}`);
     claimedToolNames.add(renderer.toolName);
     return {
@@ -619,8 +722,6 @@ export class PluginRegistry {
     contributionIds: Set<QualifiedContributionId>,
     claimedTags: Set<string>,
   ): QualifiedMessageRendererContribution {
-    const claimed = this.messageRenderers.find((candidate) => candidate.tag === renderer.tag && candidate.machineId === machineId);
-    if (claimed !== undefined) throw new Error(`Message tag ${renderer.tag} is already rendered by ${claimed.id}`);
     if (claimedTags.has(renderer.tag)) throw new Error(`Message tag ${renderer.tag} is claimed twice by ${pluginId}`);
     claimedTags.add(renderer.tag);
     return {
@@ -691,12 +792,12 @@ export class PluginRegistry {
   }
 
   getWorkspacePanels(): QualifiedWorkspacePanelContribution[] {
-    return [...this.workspacePanels].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title));
+    return [...this.workspacePanels].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 
   /** Global pages, in the order Go to lists them (docs/design/go-to-scopes.md). */
   getGlobalPanels(): QualifiedGlobalPanelContribution[] {
-    return [...this.globalPanels].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title));
+    return [...this.globalPanels].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 
   /** The global pages active on the selected machine, visible or not; `visible` decides only what Go to offers. A fleet page is active on every machine. */
@@ -704,14 +805,15 @@ export class PluginRegistry {
     return this.getGlobalPanels().filter((panel) => this.isGlobalPanelActive(panel.scope, panel.pluginId, panel.machineId, selectedMachineId, panel.sourcePluginId));
   }
 
-  /** A route's page id when it names an active global page on the selected machine, by id or by one unambiguous alias. */
+  /** A route's page id when it names an active global page on the selected machine: by id, by an alias one page answers, or by an alias several answer once the reader chose among them. */
   resolveGlobalPanelRouteId(value: string, selectedMachineId: string): QualifiedContributionId | undefined {
     const active = this.getActiveGlobalPanels(selectedMachineId);
     const exact = active.find((panel) => panel.id === value);
     if (exact !== undefined) return exact.id;
     const aliases = active.filter((panel) => panel.routeAliases?.includes(value) === true);
-    if (aliases.length > 1) console.warn(`Ambiguous PI WEB global page route: ${value}`);
-    return aliases.length === 1 ? aliases[0]?.id : undefined;
+    const choice = this.choices.pick(selectedMachineId, "Global route", value, aliases, providerId);
+    if (choice === undefined && aliases.length > 1) console.warn(`Ambiguous PI WEB global page route: ${value}`);
+    return choice?.id;
   }
 
   resolveWorkspacePanelRouteId(value: string, selectedMachineId: string): QualifiedContributionId | undefined {
@@ -719,9 +821,9 @@ export class PluginRegistry {
     const exact = activePanels.find((panel) => panel.id === value);
     if (exact !== undefined) return exact.id;
     const aliases = activePanels.filter((panel) => panel.routeAliases?.includes(value) === true);
-    if (aliases.length === 1) return aliases[0]?.id;
-    if (aliases.length > 1) console.warn(`Ambiguous PI WEB workspace panel route: ${value}`);
-    return undefined;
+    const choice = this.choices.pick(selectedMachineId, "Workspace route", value, aliases, providerId);
+    if (choice === undefined && aliases.length > 1) console.warn(`Ambiguous PI WEB workspace panel route: ${value}`);
+    return choice?.id;
   }
 
   async invalidateWorkspacePanels(context: WorkspacePanelContext, panelId?: QualifiedContributionId): Promise<void> {
@@ -736,11 +838,11 @@ export class PluginRegistry {
   }
 
   getThemes(): QualifiedThemeContribution[] {
-    return [...this.themes].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.name.localeCompare(right.name));
+    return [...this.themes].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   }
 
   getThemePairs(): QualifiedThemePairContribution[] {
-    return [...this.themePairs].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.name.localeCompare(right.name));
+    return [...this.themePairs].sort((left, right) => (left.order ?? 1000) - (right.order ?? 1000) || left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   }
 
   getWorkspaceLabelItems(context: WorkspaceLabelContext): WorkspaceLabelItem[] {
@@ -779,6 +881,7 @@ export class PluginRegistry {
     registration: Pick<PiWebPluginRegistration, "machineId" | "sourcePluginId" | "sessionCommands">,
     backendRevision: string | undefined,
     contributionIds: Set<QualifiedContributionId>,
+    lifetime: AbortSignal,
   ): QualifiedWorkspacePanelContribution {
     const { machineId, sourcePluginId } = registration;
     const id = this.qualify(pluginId, panel.id, contributionIds);
@@ -786,6 +889,7 @@ export class PluginRegistry {
     const visible = panel.visible;
     const onInvalidate = panel.onInvalidate;
     const binding = workspacePluginBinding(pluginId, sourcePluginId, backendRevision, registration.sessionCommands);
+    this.lifetimes.set(binding, lifetime);
     const sourceId = `${sourcePluginId ?? pluginId}:${panel.id}`;
     const routeAliases = this.parseRouteAliases(id, panel.routeAliases, sourceId);
     const toolbar = panel.toolbar;
@@ -818,12 +922,16 @@ export class PluginRegistry {
     sourcePluginId: string | undefined,
     contributionIds: Set<QualifiedContributionId>,
     fleet: PluginFleet | undefined,
+    lifetime: AbortSignal,
   ): QualifiedGlobalPanelContribution {
     const id = this.qualify(pluginId, panel.id, contributionIds);
     const { visible, badge, toolbar, render } = panel;
     const scope = panel.scope === "fleet" ? "fleet" : "machine";
     const routeAliases = this.parseRouteAliases(id, panel.routeAliases, `${sourcePluginId ?? pluginId}:${panel.id}`);
-    const bound = (context: GlobalPanelContext): GlobalPanelContext => this.withPageShown(fleet === undefined ? context : { ...context, fleet }, id, undefined);
+    const bound = (context: GlobalPanelContext): GlobalPanelContext => {
+      const scoped = globalPanelScopes.get(context)?.(lifetime) ?? context;
+      return this.withPageShown(fleet === undefined ? scoped : { ...scoped, fleet }, id, undefined);
+    };
     const active = (context: GlobalPanelContext) => this.isGlobalPanelActive(scope, pluginId, machineId, context.machine.id, sourcePluginId);
     const owner = { id };
     return {
@@ -845,7 +953,7 @@ export class PluginRegistry {
   /** A page's context whose `host.shown()` answers for that page on the context's machine and, for a workspace page, its workspace. */
   private withPageShown<C extends { readonly machine: { readonly id: string }; readonly host: WorkspaceHost }>(context: C, pageId: QualifiedContributionId, workspaceId: string | undefined): C {
     const machineId = context.machine.id;
-    return { ...context, host: { ...context.host, shown: () => this.isPageShown(pageId, machineId, workspaceId) } };
+    return { ...context, host: { ...context.host, shown: () => context.host.visit?.aborted !== true && this.isPageShown(pageId, machineId, workspaceId) } };
   }
 
   /**
@@ -872,11 +980,13 @@ export class PluginRegistry {
     sourcePluginId: string | undefined,
     backendRevision: string | undefined,
     contributionIds: Set<QualifiedContributionId>,
+    lifetime: AbortSignal,
   ): QualifiedWorkspaceLabelContribution {
     const id = this.qualify(pluginId, contribution.id, contributionIds);
     const visible = contribution.visible;
     const items = contribution.items;
     const binding = workspacePluginBinding(pluginId, sourcePluginId, backendRevision);
+    this.lifetimes.set(binding, lifetime);
     return {
       ...contribution,
       id,
@@ -939,7 +1049,7 @@ export class PluginRegistry {
 
   private isContributionActive(pluginId: string, machineId: string | undefined, selectedMachineId: string, sourcePluginId: string | undefined): boolean {
     if (machineId === undefined) return !this.isGatewayPluginHiddenForMachine(pluginId, selectedMachineId);
-    return machineId === selectedMachineId && !this.isRemotePluginHiddenByGateway(sourcePluginId, machineId);
+    return machineId === selectedMachineId && (isWorkspaceRegistration(pluginId) || !this.isRemotePluginHiddenByGateway(sourcePluginId, machineId));
   }
 
   private isRemoteDuplicateHiddenByGateway(sourcePluginId: string | undefined, machineId: string | undefined, machineSpecific: boolean): boolean {
@@ -1005,6 +1115,7 @@ export class PluginRegistry {
 
 /** The page `WorkspacePanel` has on screen, with the plugin it belongs to, the machine it is drawn for and, for a workspace page, the workspace (absent for a global page). */
 export interface ShownPage {
+  readonly visit?: AbortSignal;
   readonly pageId: QualifiedContributionId;
   readonly pluginId: string;
   readonly machineId: string;
@@ -1027,8 +1138,9 @@ export interface PluginFleetSource {
   watchReachability(wanted: boolean): void;
 }
 
-function pluginRuntimeContextFor(context: PluginRuntimeContext, pluginId: string): PluginRuntimeContext {
-  return pluginRuntimeScopes.get(context)?.(pluginId) ?? context;
+export function installGlobalPanelScope(context: GlobalPanelContext, scope: (owner: AbortSignal) => GlobalPanelContext): GlobalPanelContext {
+  globalPanelScopes.set(context, scope);
+  return context;
 }
 
 function workspacePanelContextFor(context: WorkspacePanelContext, binding: WorkspacePluginBinding): WorkspacePanelContext {
@@ -1039,7 +1151,7 @@ function workspaceLabelContextFor(context: WorkspaceLabelContext, binding: Works
   return workspaceLabelScopes.get(context)?.(binding) ?? context;
 }
 
-export function installPluginRuntimeScope(context: PluginRuntimeContext, scope: (pluginId: string) => PluginRuntimeContext): PluginRuntimeContext {
+export function installPluginRuntimeScope(context: PluginRuntimeContext, scope: (pluginId: string, owner?: AbortSignal) => PluginRuntimeContext): PluginRuntimeContext {
   pluginRuntimeScopes.set(context, scope);
   return context;
 }
@@ -1069,6 +1181,18 @@ export function installWorkspaceLabelScope(
 ): WorkspaceLabelContext {
   workspaceLabelScopes.set(context, scope);
   return context;
+}
+
+interface ProviderSource {
+  readonly pluginId: string;
+  readonly sourcePluginId?: string | undefined;
+  readonly localId: string;
+}
+
+/** A provider as a display choice names it: the package's plugin id, which a machine's copy and the gateway's share, and the contribution's own id. */
+function providerId(entry: ProviderSource): string {
+  const owner = isWorkspaceRegistration(entry.pluginId) ? entry.pluginId : entry.sourcePluginId ?? entry.pluginId;
+  return `${owner}:${entry.localId}`;
 }
 
 function workspacePluginBinding(

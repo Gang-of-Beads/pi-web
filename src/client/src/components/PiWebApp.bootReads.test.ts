@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Machine, Project, TerminalCommandRun, Workspace } from "../api";
 import { initialAppState, type AppState } from "../appState";
 import { PiWebApp } from "./PiWebApp";
+import { piWebAppMemberOwner } from "./piWebAppClient.testSupport";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -363,14 +364,15 @@ function objectField(app: PiWebApp, name: string): object {
 }
 
 function call(app: PiWebApp, name: string, ...args: unknown[]): unknown {
-  const method: unknown = Reflect.get(app, name);
+  const target = piWebAppMemberOwner(app, name);
+  const method: unknown = Reflect.get(target, name);
   if (typeof method !== "function") throw new Error(`PiWebApp.${name} is not callable`);
-  const result: unknown = method.apply(app, args);
+  const result: unknown = method.apply(target, args);
   return result;
 }
 
 function objectMap(app: PiWebApp, name: string): { set(key: string, value: unknown): unknown } {
-  const value: unknown = Reflect.get(app, name);
+  const value: unknown = Reflect.get(piWebAppMemberOwner(app, name), name);
   if (!(value instanceof Map)) throw new Error(`PiWebApp.${name} is not a map`);
   return { set: (key, entry) => value.set(key, entry) };
 }

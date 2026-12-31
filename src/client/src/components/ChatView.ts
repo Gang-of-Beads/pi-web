@@ -3,14 +3,14 @@ import { disclosureIconStyle, renderDisclosureIcon } from "./disclosureIcon";
 import { renderCheckIcon, renderCopyIcon, renderCrossIcon, renderDoubleCheckIcon, renderPendingRingIcon, renderRecallIcon, renderResendIcon, renderRunIcon, uiIconStyle } from "./uiIcons.js";
 import { deferredImagePath } from "../api/urls";
 import { resolveAppUrl } from "../appUrl";
-import type { FoldedMarkdown, SessionRef } from "../../../shared/apiTypes";
+import type { DeferredImageRef, FoldedMarkdown, SessionRef } from "../../../shared/apiTypes";
 import { showsJumpToBottom } from "../chatScrollPosition";
 import { ScrollFollowGate, TOUCH_SETTLE_MS } from "../scrollFollowGate";
-import { drawnWaitingCards, shownWaitingCards, type ShownWaiting, type WaitingCards } from "../waitingSlotHold";
+import { drawnWaitingCards, shownWaitingCards, type ShownWaiting } from "../waitingSlotHold";
 import { customElement, property, query, state } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
 import { ChatDisclosureController } from "../chatDisclosure";
-import { groupChatMessages, replyBeingWrittenRow, summarizeChatGroup, tryAppendGroupChatMessage, type ChatGroup } from "../chatGroups";
+import { groupChatMessages, replyBeingWrittenRow, summarizeChatGroup, tryAppendGroupChatMessage, unpagedTailIndex, type ChatGroup } from "../chatGroups";
 import { groupEventKey, groupMarkerKey, groupRowKey, positionalRowKey, rowKeys } from "../rowIdentity";
 import { extensionNoticeOf, NOTICE_PREFIX, noticeSegments, type ExtensionNoticePart } from "../extensionNotices";
 import { writeClipboardText } from "../clipboard";
@@ -18,10 +18,12 @@ import { messageCopyText } from "../chatMessages";
 import { followScrollVerdict } from "../followScrollAdoption.js";
 import { pushPastEnd, readerScrollDirection, viewportDecision, followsAfterRowsChange, followsAfterScroll, isRestoring, readerCanTakeOver } from "../chatViewport/viewportDecision.js";
 import type { PageWant, ViewportAction, ViewportEvent, ViewportMetrics, ViewportState } from "../chatViewport/viewportDecision.js";
-import { holdAfterFailure, isHeld, owedAfter, PAGE_RETRY_OPEN, readerMoved, releaseHold, type PageRetry } from "../chatViewport/pageRetry.js";
+import { holdAfterFailure, isHeld, owedAfter, PAGE_RETRY_OPEN, readerMoved, releaseHold, releasePush, type PageRetry } from "../chatViewport/pageRetry.js";
 import { machineSessionKey } from "../machineKeys.js";
-import { anchorAfterReaderScroll, capturePrependScrollAnchor, PREPEND_RESTORE_SETTLE_FRAMES, restorePrependScrollAnchor, type PrependScrollAnchor } from "../chatScrollAnchoring";
-import { doesNotFillViewport, shouldRequestNewerMessages } from "../chatHistoryLoading";
+import { anchorAfterReaderScroll, capturePrependScrollAnchor, captureWaitingAnchor, PREPEND_RESTORE_SETTLE_FRAMES, restorePrependScrollAnchor, type PrependScrollAnchor } from "../chatScrollAnchoring";
+import { doesNotFillViewport } from "../chatHistoryLoading";
+import { bufferedEntry } from "../chatViewport/bufferedEntry";
+import { TRANSCRIPT_SPAN_CAP, type ReadingFence, type TrimSide } from "../chatTranscriptStore";
 import { ChatScrollController, distanceFromScrollBottom, findFirstVisibleArticle, isNearScrollBottom, type ChatAnchorScrollPosition, type ChatScrollRestoreResult } from "../chatScrollPosition";
 import type { PendingExtensionDialog, QueuedSessionMessage, SessionActivity, SessionStatus } from "../api";
 import { deliveryGraceEndsAt, deliveryMark, deliveryWords, type DeliveryMarkFacts } from "../deliveryWords";
@@ -29,7 +31,7 @@ import { commandDeliveryPresentation, commandResultLine, type CommandLedgerEntry
 import type { MessageNote } from "../messageNotes";
 import { placeCommands, type CommandPlacement } from "../commandPlacement";
 import { IDENTITY_ZOOM, pinchZoom, panZoom, wheelZoom, type PinchPoint, type PinchStart, type ZoomTransform } from "../imageZoomGesture";
-import { isScrollKey, wheelReachesScroller } from "../readerScrollInput";
+import { isScrollKey, keyReachesScroller, wheelReachesScroller } from "../readerScrollInput";
 
 /** How long after a scroll key, a release, a touch move or focus that moved the transcript up a movement still counts as the reader's. */
 const READER_INPUT_WINDOW_MS = 500;
@@ -39,14 +41,15 @@ import { isResendableLine, sentPromptOf, type SentPrompt } from "../resendMessag
 import { sessionActivityCategory, type SessionActivityCategory } from "../../../shared/sessionActivityState";
 import { openingMarkStyles, renderOpeningSpinner } from "./openingMark";
 import { isSessionActive } from "../../../shared/activity";
-import type { ChatLine, ChatPart, MessageDelivery, ToolExecutionPart } from "./shared";
-import { attachmentZoomStyles, pageScrollerStyles, toolExecutionDisplayStatus, visibleViewportDialogBox } from "./shared";
+import type { ChatLine, ChatPart, MessageDelivery, SkillReadResult, ToolExecutionPart } from "./shared";
+import { attachmentZoomStyles, pageScrollerStyles, visibleViewportDialogBox } from "./shared";
 import { fixedContainingBox } from "../fixedContainingBox";
 import type { PluginPanelSession } from "../../../shared/pluginApiTypes";
-import type { FollowingCustomRow, QualifiedActivityNoteContribution, QualifiedMessageActionContribution, QualifiedMessageRendererContribution, QualifiedCodeFenceRendererContribution, QualifiedToolRendererContribution } from "../plugins/types";
+import type { QualifiedActivityNoteContribution, QualifiedMessageActionContribution, QualifiedMessageRendererContribution, QualifiedCodeFenceRendererContribution, QualifiedToolRendererContribution } from "../plugins/types";
 import { messageActionRole, renderPluginMessageActions } from "./pluginMessageActions";
 import { askPlugin, askPluginOr } from "../plugins/pluginContainment";
-import "./ExtensionDialogCard";
+import { followingIndex, messageRendererView, toolRendererView, type FollowingIndex } from "../plugins/rendererViews";
+import { ExtensionDialogCard } from "./ExtensionDialogCard";
 import type { ExtensionDialogAnswerCallback, ExtensionDialogCancelCallback, ExtensionDialogKeyCallback, ExtensionDialogLineCallback, ExtensionDialogWidthCallback } from "./ExtensionDialogCard";
 import { deliveryTaken, sessionWorking, takeBackTarget } from "../messageDelivery";
 import { queuedUserLine, registerUserMessages } from "../userMessageRegister";
@@ -244,7 +247,7 @@ export const chatStyles = css`${unsafeCSS(uiIconStyle)}
   .msg.assistant, .msg.tool-image-output { border-color: var(--pi-msg-assistant-border); background: var(--pi-msg-assistant-bg); }
   .custom-card { border: 1px solid var(--pi-border); border-radius: var(--pi-radius-lg); padding: var(--pi-space-5); background: var(--pi-surface); overflow: hidden; overflow: clip; display: grid; gap: var(--pi-space-3); }
   .custom-type { color: var(--pi-muted); font-family: var(--pi-font-mono); font-size: var(--pi-text-xs); }
-  .custom-waiting, .part > small { color: var(--pi-muted); font-size: var(--pi-text-2xs); }
+  .custom-waiting, .part > small, .skill-read small { color: var(--pi-muted); font-size: var(--pi-text-2xs); }
   .custom-drawn pre { margin: 0; overflow-x: auto; color: var(--pi-text); font: var(--pi-text-xs) var(--pi-font-mono); line-height: 1.45; white-space: pre; }
   .msg.user { border-color: var(--pi-msg-user-border); background: var(--pi-msg-user-bg); }
   .msg.tool { border-color: var(--pi-warning-border); background: var(--pi-warning-surface); color: var(--pi-warning); }
@@ -324,7 +327,7 @@ export const chatStyles = css`${unsafeCSS(uiIconStyle)}
   .msg.command .command-result.markdown { display: block; white-space: normal; }
   .msg.command .command-result.folded { display: grid; gap: var(--pi-space-2); white-space: normal; }
   .command-fold > summary { display: flex; align-items: center; gap: var(--pi-space-4); min-height: var(--pi-control-height-compact, 24px); color: var(--pi-text); font-weight: var(--pi-weight-semibold); }
-  .command-fold > summary .disclosure-icon { margin-inline-start: auto; color: var(--pi-muted); }
+  .command-fold > summary .disclosure-icon, .skill-read > summary .disclosure-icon { margin-inline-start: auto; color: var(--pi-muted); }
   @media (pointer: coarse) { .command-fold > summary { min-height: var(--pi-control-height-touch); } }
   .command-fold > formatted-text { display: block; }
   .command-fold-footer { margin: 0; }
@@ -463,8 +466,12 @@ export const chatStyles = css`${unsafeCSS(uiIconStyle)}
   .part:is(details) { border-top: 1px solid var(--pi-border); padding-top: var(--pi-space-4); }
   .part > formatted-text { display: block; max-width: 100%; min-width: 0; overflow: visible; }
   .skill-invocation, .skill-read { border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); background: var(--pi-surface); padding: var(--pi-space-4) var(--pi-space-5); overflow-wrap: anywhere; }
-  .skill-invocation > summary, .skill-read > strong { color: var(--pi-purple); }
-  .skill-invocation > small, .skill-read > small { display: block; margin: var(--pi-space-3) 0 0; color: var(--pi-muted); }
+  .skill-invocation > summary, .skill-read strong { color: var(--pi-purple); }
+  .skill-read > summary { display: flex; align-items: center; gap: var(--pi-space-4); min-height: var(--pi-control-height-compact, 24px); }
+  .skill-read-call { flex: 1 1 auto; min-width: 0; }
+  .skill-read.failed strong { color: var(--pi-danger); }
+  @media (pointer: coarse) { .skill-read > summary { min-height: var(--pi-control-height-touch); } }
+  .skill-invocation > small, .skill-read small { display: block; margin: var(--pi-space-3) 0 0; color: var(--pi-muted); }
   summary { cursor: pointer; color: var(--pi-muted); }
   /* Thinking is the quietest thing in a turn: it is the model talking to
      itself, and it sat in the same ink as the answer right before a tool card,
@@ -476,7 +483,7 @@ export const chatStyles = css`${unsafeCSS(uiIconStyle)}
   @media (pointer: coarse) { .part.failure-detail > summary { min-height: var(--pi-control-height-touch); } }
   .part.failure-detail > pre { color: var(--pi-muted); }
   pre { margin: var(--pi-space-3) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; direction: ltr; text-align: left; unicode-bidi: isolate; }
-  .shell-output { color: var(--pi-text); font: var(--pi-text-sm) var(--pi-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); line-height: 1.45; direction: ltr; text-align: left; unicode-bidi: isolate; }
+  .shell-output, .tool-text { color: var(--pi-text); font: var(--pi-text-sm) var(--pi-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); line-height: 1.45; direction: ltr; text-align: left; unicode-bidi: isolate; }
   @keyframes pulse { 0%, 100% { transform: scale(.75); opacity: .55; } 50% { transform: scale(1.2); opacity: 1; } }
 `;
 
@@ -579,6 +586,21 @@ export function chatToolOutputLabel(toolName?: string): string {
   return toolName === undefined || toolName === "" ? "tool output" : `${toolName} output`;
 }
 
+/** How a skill file's read stands: `called` until it returns, then what it returned. */
+export type SkillReadOutcome = "called" | "loaded" | "failed";
+
+export function skillReadOutcome(result: SkillReadResult | undefined): SkillReadOutcome {
+  if (result === undefined) return "called";
+  return result.isError ? "failed" : "loaded";
+}
+
+/** The row's title. A call that has not returned reads as it always did: the row appears with the call. */
+export const SKILL_READ_TITLE: Readonly<Record<SkillReadOutcome, (name: string) => string>> = {
+  called: (name) => `Loaded ${name}`,
+  loaded: (name) => `Loaded ${name}`,
+  failed: (name) => `Could not load ${name}`,
+};
+
 /** The CSS class list for an event-group `<details>`, distinguishing the live tail. */
 export function chatMessageGroupClassName(defaultOpen: boolean): string {
   return defaultOpen ? "msg event-group live" : "msg event-group";
@@ -672,7 +694,7 @@ export class ChatView extends LitElement {
   /** The plugin that draws a tool's rows, by tool name; the host's tool card otherwise. */
   @property({ attribute: false }) findToolRenderer?: (toolName: string) => QualifiedToolRendererContribution | undefined;
   /** The session on screen as a renderer of the plugin named sees it; absent on a host that offers none. */
-  @property({ attribute: false }) rendererSession?: (pluginId: string) => PluginPanelSession | undefined;
+  @property({ attribute: false }) rendererSession?: (pluginId: string, renderer: object) => PluginPanelSession | undefined;
   /** Plugin buttons drawn beside Copy; see `MessageActionContribution`. */
   @property({ attribute: false }) messageActions: readonly QualifiedMessageActionContribution[] = [];
   /** A plugin button's run threw or rejected: the reader is told. */
@@ -702,7 +724,7 @@ export class ChatView extends LitElement {
    * the only remaining copy of what was sent.
    */
   @property({ attribute: false }) onResendMessage?: (prompt: SentPrompt) => void | Promise<void>;
-  @property({ attribute: false }) onClearServerQueue?: (queued: QueuedSessionMessage[]) => void;
+  @property({ attribute: false }) onClearServerQueue?: (queued: QueuedSessionMessage[]) => void | Promise<void>;
   /** Whether a queued command is one this page sent for a plugin, which is not the reader's message. */
   @property({ attribute: false }) isPluginCommand: (commandClientMessageId: string | undefined) => boolean = () => false;
   /**
@@ -738,6 +760,7 @@ export class ChatView extends LitElement {
   @state() private copiedMessageKey: string | undefined;
   @property() machineId = "local";
   @property() sessionCwd?: string;
+  @property({ attribute: false }) deferredImageUrl?: (ref: DeferredImageRef) => string | undefined;
   /** When this browser first saw the current turn working, and a clock to age it. */
   @state() private turnStartedAtMs: number | undefined;
   @state() private turnNowMs = 0;
@@ -757,11 +780,12 @@ export class ChatView extends LitElement {
    * standing finger keeps its place (`waitingSlotHold`). Cleared when the slot
    * empties or the session changes: it belongs to this session only.
    */
-  private drawnWaiting: WaitingCards | undefined;
+  private drawnWaiting: ShownWaiting | undefined;
   private drawnWaitingClearTimer: ReturnType<typeof setTimeout> | undefined;
   private groupedMessagesInput?: ChatLine[];
   private groupedMessagesStart = 0;
   private groupedMessagesCache: ChatGroup[] = [];
+  private unpagedStart: number | undefined;
   /** The row of the reply still being written, found by the render under way before any row is drawn. */
   private replyBeingWritten: ChatLine | undefined;
   private readonly messageMetaCache = new WeakMap<ChatLine, string>();
@@ -853,7 +877,7 @@ export class ChatView extends LitElement {
       this.syncScrollMetrics();
     }
     this.continuePendingScrollRestore();
-    if (!this.suppressLoadMoreRequests) this.requestPages(false);
+    if (!this.suppressLoadMoreRequests) this.requestPages("layout");
   }
 
   /**
@@ -908,7 +932,14 @@ export class ChatView extends LitElement {
   private windowRefocusing = false;
 
   private readonly onDocumentKeydown = (event: KeyboardEvent): void => {
-    if (isScrollKey(event)) this.readerInputUntil = Math.max(this.readerInputUntil, Date.now() + READER_INPUT_WINDOW_MS);
+    if (!isScrollKey(event)) return;
+    this.readerInputUntil = Math.max(this.readerInputUntil, Date.now() + READER_INPUT_WINDOW_MS);
+    if (event.defaultPrevented || event.shiftKey || !this.hasNewer || this.drawnWaiting === undefined || this.viewportHidden) return;
+    const chat = this.chat;
+    const path = event.composedPath();
+    if (!chat || !this.isAtBottom() || !keyReachesScroller(path, chat)) return;
+    if (event.key === "End") this.jumpToNewest();
+    else if (event.key === "PageDown" || event.key === "ArrowDown") this.askPastEnd(chat, 1);
   };
 
   /**
@@ -1149,7 +1180,7 @@ export class ChatView extends LitElement {
     this.scrollController.flushScheduledSave();
   };
   private readonly handleClearServerQueue = (): void => {
-    this.onClearServerQueue?.(this.status?.queuedMessages ?? []);
+    void this.onClearServerQueue?.(this.status?.queuedMessages ?? []);
   };
   override connectedCallback(): void {
     super.connectedCallback();
@@ -1272,8 +1303,11 @@ export class ChatView extends LitElement {
       });
       this.prepareSessionUiState();
     }
-    if (changed.has("sessionId") || changed.has("machineId")) this.forgetDeferredImages();
-    else if (changed.get("machineSocketConnecting") === true && !this.machineSocketConnecting) this.retryImagesAfterLinkReturn();
+    if (changed.has("sessionId") || changed.has("machineId")) {
+      this.loadMoreRequested = false;
+      this.newerRequested = false;
+      this.forgetDeferredImages();
+    } else if (changed.get("machineSocketConnecting") === true && !this.machineSocketConnecting) this.retryImagesAfterLinkReturn();
     if ((changed.has("messages") || changed.has("pendingDialogs")) && this.pinnedToBottom) {
       this.pinnedToBottom = followsAfterRowsChange({
         wasFollowing: this.pinnedToBottom,
@@ -1286,11 +1320,13 @@ export class ChatView extends LitElement {
   }
 
   protected override update(changed: Map<string, unknown>): void {
+    this.drawnWaiting = this.waitingForThisFrame();
+    const waiting = this.waitingAnchorForPage(changed);
     const decision = readingAnchorDecision({
-      prepending: this.isPrependingMessages(changed),
+      prepending: waiting !== undefined || this.isPrependingMessages(changed),
       pinnedToBottom: this.pinnedToBottom,
     });
-    const prependAnchor = decision === "prepend" ? this.capturePrependScrollAnchor() : undefined;
+    const prependAnchor = decision === "prepend" ? waiting ?? this.capturePrependScrollAnchor() : undefined;
     const readingAnchor = decision === "hold-reading-position" && shouldHoldReadingPosition({
       pinnedToBottom: this.pinnedToBottom,
       contentAboveChanged: this.didContentAboveChange(changed),
@@ -1302,6 +1338,14 @@ export class ChatView extends LitElement {
     super.update(changed);
     if (prependAnchor !== undefined) this.restorePrependScrollAnchor(prependAnchor);
     if (readingAnchor !== undefined) this.restoreReadingAnchor(readingAnchor);
+  }
+
+  private waitingAnchorForPage(changed: Map<string, unknown>): PrependScrollAnchor | undefined {
+    if (this.drawnWaiting === undefined || this.pinnedToBottom || !this.chat || changed.has("sessionId") || changed.has("machineId")) return undefined;
+    if (this.viewportState.kind !== "awaitingPage" || this.viewportState.resume.kind !== "holding") return undefined;
+    if (!changed.has("messageStart") && !changed.has("messageEnd")) return undefined;
+    const remaining = new Set(this.drawnWaiting.dialogs.map(({ card }) => card.dialogId));
+    return captureWaitingAnchor(this.chat, card => card instanceof ExtensionDialogCard && card.dialog !== undefined && remaining.has(card.dialog.dialogId));
   }
 
   /** Where the topmost readable row sits, so an update can put it back. */
@@ -1353,7 +1397,7 @@ export class ChatView extends LitElement {
       this.restoreScrollPosition();
     } else if (!changed.has("sessionId") && (changed.has("messages") || this.queueGrew(changed.get("status")) || changed.has("pendingDialogs")) && this.pinnedToBottom) this.scrollToBottom();
     if (changed.has("messages") || changed.has("messageStart") || changed.has("hasMore") || changed.has("loadingMore") || changed.has("transcriptLoading") || changed.has("pendingDialogs")) this.continuePendingScrollRestore();
-    if (changed.has("messages") || changed.has("hasMore") || changed.has("loadingMore") || changed.has("transcriptLoading")) this.requestPages(false);
+    if (changed.has("messages") || changed.has("hasMore") || changed.has("loadingMore") || changed.has("transcriptLoading")) this.requestPages("layout");
     if (changed.has("messages") || changed.has("messageEnd") || changed.has("hasNewer")) this.newerRequested = false;
     this.observeDock();
     this.observeChatSize();
@@ -1552,7 +1596,9 @@ export class ChatView extends LitElement {
 
   override render() {
     const split = this.transcriptSplit();
+    const previousGroups = this.groupedMessagesCache;
     const groups = this.groupedMessages(split.settled);
+    if (previousGroups !== groups) this.unpagedStart = unpagedTailIndex(groups);
     this.replyBeingWritten = this.replyMayGrow() ? replyBeingWrittenRow(groups, split.settled, this.messageStart) : undefined;
     const pendingStart = this.messageStart + this.messages.length;
     const [settledKeys = [], pendingKeys = []] = rowKeys([{ lines: split.settled, firstIndex: this.messageStart }, { lines: split.pending, firstIndex: pendingStart }]);
@@ -1583,8 +1629,8 @@ export class ChatView extends LitElement {
           ${this.renderSessionActivity()}
           ${this.renderPendingMessages(commands, groups.length, pendingRows, pendingStart)}
           ${this.renderRowlessNotes()}
-          ${this.renderQueuedMessages()}
-          ${this.renderWaitingForYou()}
+          ${this.renderQueuedMessages(split.pending)}
+          ${this.drawnWaiting === undefined ? null : this.renderWaitingSlot(this.drawnWaiting)}
         </div>
         ${this.renderJumpToBottom()}
         ${this.renderActivityDock()}
@@ -1723,7 +1769,7 @@ export class ChatView extends LitElement {
   }
 
   private isLiveTailGroup(groups: ChatGroup[], index: number): boolean {
-    return index === groups.length - 1 && this.isSessionLive();
+    return !this.hasNewer && index === groups.length - 1 && this.isSessionLive();
   }
 
   private isSessionLive(): boolean {
@@ -1914,15 +1960,20 @@ export class ChatView extends LitElement {
   }
 
   /**
-   * "Clear queue" only while the session works: an idle session's status lists a message just before
-   * it is handed, and the strip flashed on every idle send (r157 review).
+   * Reserve the row with the first waiting bubble. Adding it only when the
+   * machine lists that bubble pushed the transcript up a second time.
    */
-  private renderQueuedMessages() {
+  private renderQueuedMessages(pending: readonly ChatLine[] = []) {
+    if (!sessionWorking(this.status) || this.onClearServerQueue === undefined) return null;
     const serverQueued = this.status?.queuedMessages ?? [];
-    if (serverQueued.length === 0 || !sessionWorking(this.status) || this.onClearServerQueue === undefined) return null;
+    const waiting = pending.some((line) => {
+      const delivery = line.meta?.delivery;
+      return delivery?.shell !== true && (delivery?.state === "sending" || delivery?.state === "queued" || delivery?.state === "takingBack");
+    });
+    if (serverQueued.length === 0 && !waiting) return null;
     return html`
       <div class="queued-strip">
-        <button type="button" class="queued-clear-button" title="Clear queued messages without stopping active work" @click=${() => { this.onClearServerQueue?.(serverQueued); }}>Clear queue</button>
+        <button type="button" class="queued-clear-button" ?disabled=${serverQueued.length === 0} title="Clear queued messages without stopping active work" @click=${() => { void this.onClearServerQueue?.(serverQueued); }}>Clear queue</button>
       </div>
     `;
   }
@@ -1941,11 +1992,10 @@ export class ChatView extends LitElement {
    * This is a real row of the layout, not an overlay: the transcript gives up
    * the height, so nothing is covered and no tap is intercepted.
    */
-  private renderWaitingForYou() {
-    const open = { dialogs: this.pendingDialogs };
-    const shown = shownWaitingCards(this.drawnWaiting, open, this.followGate.holdsOrSettling(Date.now()));
-    this.drawnWaiting = drawnWaitingCards(shown);
-    return this.drawnWaiting === undefined ? null : this.renderWaitingSlot(shown);
+  private waitingForThisFrame(): ShownWaiting | undefined {
+    const previous = this.drawnWaiting === undefined ? undefined : drawnWaitingCards(this.drawnWaiting);
+    const shown = shownWaitingCards(previous, { dialogs: this.pendingDialogs }, this.followGate.holdsOrSettling(Date.now()));
+    return shown.dialogs.length === 0 ? undefined : shown;
   }
 
   /**
@@ -2205,54 +2255,21 @@ export class ChatView extends LitElement {
     return { session: { id: this.sessionId, cwd: this.sessionCwd }, machineId: this.machineId };
   }
 
-  private followingIndex: {
-    messages: ChatLine[];
-    queued: readonly unknown[] | undefined;
-    rowOfPart: Map<ChatPart, number>;
-    userTexts: { row: number; text: string }[];
-    customRows: { row: number; custom: FollowingCustomRow }[];
-  } | undefined;
+  private followingMemo: { messages: ChatLine[]; queued: readonly unknown[] | undefined; index: FollowingIndex } | undefined;
 
   /**
-   * The texts of the user messages after the one carrying this part, in the settled transcript
-   * as loaded, oldest first. The row is found by the part itself: grouping and the one-row
-   * register hand the renderer copies of the line, never the object in `messages`. The index is
-   * built once per transcript: every custom card asks on every render, and rebuilding the
-   * register for each of them cost a sort per card while a reply streamed.
+   * What follows each custom row in the settled transcript as loaded (plugins/rendererViews.ts).
+   * A row is found by the part itself: grouping and the one-row register hand the renderer
+   * copies of the line, never the object in `messages`. The index is built once per transcript:
+   * every custom card asks on every render, and rebuilding the register for each of them cost a
+   * sort per card while a reply streamed.
    */
-  private followingUserTexts(part: ChatPart): readonly string[] {
-    const index = this.followingIndexNow();
-    const at = index.rowOfPart.get(part);
-    if (at === undefined) return [];
-    return index.userTexts.filter((entry) => entry.row > at).map((entry) => entry.text);
-  }
-
-  /** The custom rows after the one carrying this part, from the same index as `followingUserTexts`. */
-  private followingRows(part: ChatPart): readonly FollowingCustomRow[] {
-    const index = this.followingIndexNow();
-    const at = index.rowOfPart.get(part);
-    if (at === undefined) return [];
-    return index.customRows.filter((entry) => entry.row > at).map((entry) => entry.custom);
-  }
-
-  private followingIndexNow(): NonNullable<ChatView["followingIndex"]> {
-    const known = this.followingIndex;
+  private following(): FollowingIndex {
+    const known = this.followingMemo;
     const queued = this.status?.queuedMessages;
-    if (known?.messages === this.messages && sameQueue(known.queued, queued)) return known;
-    const rows = this.transcriptMessages();
-    const rowOfPart = new Map<ChatPart, number>();
-    const userTexts: { row: number; text: string }[] = [];
-    const customRows: { row: number; custom: FollowingCustomRow }[] = [];
-    rows.forEach((line, row) => {
-      for (const part of line.parts) {
-        if (part.type !== "custom") continue;
-        rowOfPart.set(part, row);
-        customRows.push({ row, custom: { tag: part.tag, kind: part.kind, payload: part.payload } });
-      }
-      if (line.role === "user") userTexts.push({ row, text: line.parts.map((part) => (part.type === "text" ? part.text : "")).join("") });
-    });
-    this.followingIndex = { messages: this.messages, queued, rowOfPart, userTexts, customRows };
-    return this.followingIndex;
+    if (known?.messages === this.messages && sameQueue(known.queued, queued)) return known.index;
+    this.followingMemo = { messages: this.messages, queued, index: followingIndex(this.transcriptMessages()) };
+    return this.followingMemo.index;
   }
 
   /**
@@ -2292,44 +2309,27 @@ export class ChatView extends LitElement {
     const renderer = this.findToolRenderer?.(part.toolName);
     if (renderer === undefined) return card;
     const session = this.rendererSessionFor(renderer);
-    const drawn = askPlugin(renderer, "render", "the host's card draws the row", () => renderer.render({
-      toolName: part.toolName,
-      status: toolExecutionDisplayStatus(part.status, streaming),
-      args: part.args,
-      details: part.details,
-      resultText: part.resultText,
-      ...(session === undefined ? {} : { session }),
-    }));
+    const drawn = askPlugin(renderer, "render", "the host's card draws the row", () => renderer.render(toolRendererView(part, { streaming, session })));
     return drawn === undefined ? card : html`<div class="part tool-claimed">${drawn}</div>`;
   }
 
   /** A renderer reads the bus as its package's plugin, the identity its channels are declared for. */
   private rendererSessionFor(renderer: { readonly pluginId: string; readonly sourcePluginId?: string | undefined }): PluginPanelSession | undefined {
-    return this.rendererSession?.(renderer.sourcePluginId ?? renderer.pluginId);
-  }
-
-  private sessionField(renderer: { readonly pluginId: string; readonly sourcePluginId?: string | undefined }): { session?: PluginPanelSession } {
-    const session = this.rendererSessionFor(renderer);
-    return session === undefined ? {} : { session };
+    return this.rendererSession?.(renderer.sourcePluginId ?? renderer.pluginId, renderer);
   }
 
   private renderCustomBody(renderer: QualifiedMessageRendererContribution, part: Extract<ChatPart, { type: "custom" }>) {
-    const failed = () => html`<strong>This message could not be rendered</strong><small>${renderer.pluginId} failed while drawing "${part.tag}".</small>`;
-    return askPluginOr(renderer, "render", "the row says it could not be rendered", () => renderer.render({
+    const readable = part.drawn !== undefined && part.drawn.length > 0 ? html`<pre>${part.drawn.join("\n")}</pre>`
+      : part.text === undefined ? null : html`<formatted-text .text=${part.text}></formatted-text>`;
+    const failed = () => html`<strong>This message could not be rendered</strong><small>${renderer.pluginId} failed while drawing "${part.tag}".</small>${readable}`;
+    return askPluginOr(renderer, "render", "the row says it could not be rendered", () => renderer.render(messageRendererView(part, {
       sessionId: this.sessionId,
-      messageId: "",
-      tag: part.tag,
-      payload: part.payload,
       streaming: this.status?.isStreaming === true,
-      createdAt: undefined,
+      following: this.following(),
+      session: this.rendererSessionFor(renderer),
       insertIntoComposer: this.onInsertIntoComposer,
       sendMessage: this.onSendMessage,
-      followingUserTexts: this.followingUserTexts(part),
-      followingRows: this.followingRows(part),
-      kind: part.kind,
-      ...(part.drawn === undefined ? {} : { drawn: part.drawn }),
-      ...this.sessionField(renderer),
-    }), failed);
+    })), failed);
   }
 
   private renderMessage(message: ChatLine, index: number, key: string) {
@@ -2680,15 +2680,13 @@ export class ChatView extends LitElement {
       </details>
     `;
     }
-    if (part.type === "skillRead") return html`
-      <div class="part skill-read">
-        <strong>Loaded ${part.name}</strong>
-        <small>read ${part.path}</small>
-      </div>
-    `;
+    if (part.type === "skillRead") return this.renderSkillRead(part, key, index);
     if (part.type === "image") {
       const source = chatImagePartSource(part, this.imageScope());
-      if ("ref" in part && source.appPath) return this.renderDeferredImage(deferredImageKey(part.ref), resolveAppUrl(source.src), source.alt);
+      if ("ref" in part && source.appPath) {
+        const url = this.deferredImageUrl === undefined ? resolveAppUrl(source.src) : this.deferredImageUrl(part.ref);
+        return url === undefined ? nothing : this.renderDeferredImage(deferredImageKey(part.ref), url, source.alt);
+      }
       const { src, alt } = source;
       return html`<img class="part chat-image" src=${src} alt=${alt} loading="lazy" decoding="async" role="button" tabindex="0" title="Click to enlarge" @load=${this.onImageLoad} @click=${() => { this.openImageZoom(src, alt); }} @keydown=${(event: KeyboardEvent) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); this.openImageZoom(src, alt); } }} />`;
     }
@@ -2700,11 +2698,33 @@ export class ChatView extends LitElement {
       return html`
       <details class="part" ?open=${open.value} @toggle=${open.onToggle}>
         <summary>${part.isError ? renderCrossIcon() : renderCheckIcon()} ${part.toolName} result</summary>
-        <formatted-text .text=${part.text}></formatted-text>
+        <pre class="tool-text">${part.text}</pre>
       </details>
     `;
     }
     return null;
+  }
+
+  /**
+   * The one row of a skill file's read (owner report, 2026-12-22): its call and, behind the
+   * disclosure, the text the model was given. That text is a file, so it is drawn as written;
+   * a read that failed says so and opens on the tool's error.
+   */
+  private renderSkillRead(part: Extract<ChatPart, { type: "skillRead" }>, key: string, index: number) {
+    const outcome = skillReadOutcome(part.result);
+    const title = SKILL_READ_TITLE[outcome](part.name);
+    const call = html`<strong>${title}</strong><small>read ${part.path}</small>`;
+    if (part.result === undefined) return html`<div class="part skill-read">${call}</div>`;
+    /** The read's own identity, where it has one: the row it is drawn in differs between a reply still arriving and the same reply read from history. */
+    const open = part.toolCallId === undefined
+      ? this.renderPartDisclosure(key, index, "skillRead", outcome === "failed")
+      : this.renderPartDisclosure(`t:${part.toolCallId}`, 0, "skillRead", outcome === "failed");
+    return html`
+      <details class=${outcome === "failed" ? "part skill-read failed" : "part skill-read"} ?open=${open.value} @toggle=${open.onToggle}>
+        <summary><span class="skill-read-call">${call}</span>${renderDisclosureIcon(!open.value)}</summary>
+        <pre class="tool-text">${part.result.text}</pre>
+      </details>
+    `;
   }
 
   private onPartToggle(key: string, open: boolean, defaultOpen: boolean): void {
@@ -2721,7 +2741,7 @@ export class ChatView extends LitElement {
   private onScroll() {
     if (this.quoteChip !== undefined) { this.quoteChip = undefined; this.requestUpdate(); }
     this.updatePinnedToBottomFromScroll();
-    this.requestPages(true);
+    this.requestPages("scroll");
     if (!this.suppressScrollSave) this.scheduleScrollPositionSave();
   }
 
@@ -2746,7 +2766,11 @@ export class ChatView extends LitElement {
     if (direction === undefined) return;
     this.lastScrollDirection = direction;
     this.lastMoveDirection = direction;
-    this.requestPages(true);
+    if (this.drawnWaiting !== undefined && direction === "down" && this.pageRetry.kind === "held") {
+      this.pageRetry = { ...this.pageRetry, owes: "newer-edge" };
+      return;
+    }
+    this.requestPages(this.drawnWaiting === undefined ? "scroll" : "edge");
   }
 
   private onTouchStart(event: TouchEvent) {
@@ -2853,7 +2877,10 @@ export class ChatView extends LitElement {
     const heightChanged = this.didChatHeightChange();
     const wasPinnedToBottom = this.pinnedToBottom;
     const moved = chat.scrollTop !== this.lastScrollTop;
-    if (moved) this.pageRetry = readerMoved(this.pageRetry);
+    if (moved) {
+      this.pageRetry = readerMoved(this.pageRetry);
+      this.viewportState = releasePush(this.viewportState);
+    }
     if (moved && byReader) {
       this.releasePrependHolds();
       this.readerTookTheScroll();
@@ -2906,14 +2933,28 @@ export class ChatView extends LitElement {
     return changed.has("messageStart") || changed.has("hasMore") || changed.has("loadingMore");
   }
 
+  /** A tall form is not a buffer of history. Its position affects prefetch only, never a push past an actual end. */
+  private historyMetrics(chat: HTMLElement): ViewportMetrics {
+    const metrics = scrollMetrics(chat);
+    const live = this.hasMore && !this.hasNewer && this.unpagedStart !== undefined
+      ? chat.querySelector(`:scope > [data-index="${String(this.unpagedStart)}"]`)
+      : undefined;
+    const boundary = live ?? (this.drawnWaiting === undefined ? undefined : chat.querySelector(":scope > .waiting-slot"));
+    const box = boundary?.getBoundingClientRect();
+    if (box !== undefined && box.height > 0) metrics.unpagedTop = box.top - chat.getBoundingClientRect().top;
+    return metrics;
+  }
+
   /** Both ends answer the same event; the frame coalesces a burst of scrolls into one. */
-  private requestPages(nextFrame: boolean): void {
+  private requestPages(trigger: "scroll" | "layout" | "retry" | "edge"): void {
     const ask = (): void => {
       const chat = this.chat ?? undefined;
       if (chat === undefined) return;
-      this.runViewport({ kind: "scrolled", direction: this.lastScrollDirection, lastMove: this.lastMoveDirection, metrics: scrollMetrics(chat) });
+      const direction = trigger === "retry" && this.viewportState.kind === "holding" ? this.lastMoveDirection : this.lastScrollDirection;
+      const pushed = trigger === "edge";
+      this.runViewport({ kind: "scrolled", direction, lastMove: this.lastMoveDirection, pushed, metrics: pushed ? scrollMetrics(chat) : this.historyMetrics(chat) });
     };
-    if (!nextFrame) {
+    if (trigger !== "scroll") {
       ask();
       return;
     }
@@ -2940,7 +2981,8 @@ export class ChatView extends LitElement {
       this.pageRetry = releaseHold(this.pageRetry);
       this.continuePendingScrollRestore();
       if (owes === "newest") this.runViewport({ kind: "jumpNewest" });
-      this.requestPages(false);
+      if (owes === "newer-edge" && this.isAtBottom() && this.lastMoveDirection === "down") this.requestPages("edge");
+      else this.requestPages(owes === "newest" ? "layout" : "retry");
     }, held.waitMs);
   }
 
@@ -2981,7 +3023,8 @@ export class ChatView extends LitElement {
   /** The awaited page landed: the policy reads where the reader is now, with the page under them. */
   private pageArrived(want: PageWant): void {
     const chat = this.chat ?? undefined;
-    this.runViewport({ kind: "pageArrived", want, metrics: chat === undefined || chat.clientHeight === 0 ? undefined : scrollMetrics(chat) });
+    if (want === "older" && this.lastScrollDirection === "up") this.lastScrollDirection = "none";
+    this.runViewport({ kind: "pageArrived", want, lastMove: this.lastMoveDirection, metrics: chat === undefined || chat.clientHeight === 0 ? undefined : this.historyMetrics(chat) });
   }
 
   private openPages(): void {
@@ -3008,18 +3051,9 @@ export class ChatView extends LitElement {
   }
 
   private startNewerPage(): boolean {
-    const chat = this.chat;
-    if (chat === undefined) return false;
-    if (!shouldRequestNewerMessages({
-      hasNewer: this.hasNewer,
-      loadingNewer: this.newerRequested,
-      canRequest: this.onLoadNewer !== undefined,
-      scrollTop: chat.scrollTop,
-      scrollHeight: chat.scrollHeight,
-      clientHeight: chat.clientHeight,
-    })) return false;
+    if (!this.hasNewer || this.newerRequested || this.onLoadNewer === undefined) return false;
     this.newerRequested = true;
-    this.onLoadNewer?.();
+    this.onLoadNewer();
     return true;
   }
 
@@ -3174,6 +3208,7 @@ export class ChatView extends LitElement {
         hasNewer: this.hasNewer,
         loading: this.loadingMore || this.loadMoreRequested || this.newerRequested,
         held: isHeld(this.pageRetry),
+        extended: this.messageEnd - this.messageStart > TRANSCRIPT_SPAN_CAP,
       },
       measured: chat !== undefined && chat.clientHeight > 0,
       fillsViewport: chat !== undefined && !doesNotFillViewport(chat),
@@ -3211,6 +3246,15 @@ export class ChatView extends LitElement {
     const action = this.dispatchViewport(event);
     if (this.viewportExecutors[action]()) return;
     this.dispatchViewport({ kind: "pageFailed" });
+  }
+
+  /** Read on page arrival, not request: the reader can reverse direction while the page travels. */
+  readingFence(key: string, side: TrimSide): ReadingFence | undefined {
+    const chat = this.chat;
+    if (!chat || key !== this.scrollScopeKey || this.messageEnd <= this.messageStart || isRestoring(this.viewportState)) return undefined;
+    if (side === "top" && this.pinnedToBottom) return undefined;
+    const entryId = bufferedEntry(chat, side, index => this.groupedMessagesInput?.[index - this.groupedMessagesStart]?.meta?.entryId);
+    return { entryId, edge: side === "top" ? this.messageStart : this.messageEnd - 1 };
   }
 
   private get scrollScopeKey(): string {
@@ -3364,16 +3408,18 @@ export class ChatView extends LitElement {
     const settle = () => {
       const chat = this.chat;
       if (!chat || token !== this.prependRestoreToken) return;
-      if (this.messageStart > windowStart) {
+      const card = target.waitingCard;
+      if (this.messageStart > windowStart || (card !== undefined && (!chat.contains(card) || this.pinnedToBottom))) {
         this.cancelPrependRestore();
         return;
       }
       const moved = this.prependSettleWritten === undefined ? 0 : chat.scrollTop - this.prependSettleWritten;
       if (moved !== 0) target = anchorAfterReaderScroll(target, moved);
       const before = chat.scrollTop;
-      restorePrependScrollAnchor(chat, target, target.markerId === undefined ? undefined : this.scrollMarkerAt(target.markerId));
+      const marker = target.markerId === undefined ? card : this.scrollMarkerAt(target.markerId);
+      restorePrependScrollAnchor(chat, target, marker);
       if (chat.scrollTop !== before) this.lastScrollTop = chat.scrollTop;
-      if (moved !== 0) target = this.capturePrependScrollAnchor() ?? target;
+      if (moved !== 0) target = (card === undefined ? undefined : captureWaitingAnchor(chat)) ?? this.capturePrependScrollAnchor() ?? target;
       this.prependSettleWritten = chat.scrollTop;
       frames += 1;
       if (frames < PREPEND_RESTORE_SETTLE_FRAMES) {

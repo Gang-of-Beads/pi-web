@@ -1,5 +1,5 @@
 import type { PromptAttachment } from "../../shared/apiTypes";
-import { addToHeldComposerAttachments } from "./composerAttachmentHold";
+import { addToHeldComposerAttachments, nextReturnOrder } from "./composerAttachmentHold";
 import { joinTakenBack } from "./composerTakeBack";
 import { loadDraft, saveDraft } from "./promptDraftStorage";
 import { capturedAttachmentOf } from "./returnedAttachments";
@@ -19,8 +19,8 @@ export function returnedWordsNotice(stored: boolean, note: string | undefined): 
  * False when the draft could not be stored: the words are then gone, and the caller says so
  * (`returnedWordsNotice`).
  */
-export function returnWordsToSavedDraft(sessionKey: string, words: { text: string; attachments: readonly PromptAttachment[] }): boolean {
+export function returnWordsToSavedDraft(sessionKey: string, words: { text: string; attachments: readonly PromptAttachment[] }, order = nextReturnOrder()): boolean {
   const stored = saveDraft(sessionKey, joinTakenBack(loadDraft(sessionKey), words.text));
-  addToHeldComposerAttachments(sessionKey, words.attachments.map(capturedAttachmentOf));
+  addToHeldComposerAttachments(sessionKey, words.attachments.map(capturedAttachmentOf), order);
   return stored;
 }

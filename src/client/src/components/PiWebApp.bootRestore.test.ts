@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PiWebApp } from "./PiWebApp";
+import { piWebAppMemberOwner } from "./piWebAppClient.testSupport";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -35,7 +36,7 @@ describe("PiWebApp boot route restore with a failed projects listing", () => {
       throw new Error("Could not replace projects.loadProjects");
     }
     stubBackgroundRefreshes(app);
-    if (!Reflect.set(app, "loadPluginsForSelectedMachine", () => Promise.resolve())) {
+    if (!Reflect.set(piWebAppMemberOwner(app, "loadPluginsForSelectedMachine"), "loadPluginsForSelectedMachine", () => Promise.resolve())) {
       throw new Error("Could not replace plugin loading");
     }
     if (!Reflect.set(app, "withChatScrollTransition", (task: () => Promise<void>) => task())) {
@@ -135,7 +136,7 @@ function bootWithUnansweredRoster(search: string) {
     setState({ projectsLoad: "loaded" });
     return Promise.resolve(undefined);
   })) throw new Error("Could not replace projects.loadProjects");
-  if (!Reflect.set(app, "loadPluginsForSelectedMachine", () => Promise.resolve())) throw new Error("Could not replace plugin loading");
+  if (!Reflect.set(piWebAppMemberOwner(app, "loadPluginsForSelectedMachine"), "loadPluginsForSelectedMachine", () => Promise.resolve())) throw new Error("Could not replace plugin loading");
   if (!Reflect.set(app, "withChatScrollTransition", (task: () => Promise<void>) => task())) throw new Error("Could not replace the chat scroll transition");
   if (!Reflect.set(app, "restoreRouteFor", () => {
     restores += 1;
@@ -297,8 +298,8 @@ function createApp(): PiWebApp {
   vi.stubGlobal("requestAnimationFrame", () => 1);
   vi.stubGlobal("fetch", () => new Promise<Response>(() => undefined));
   const app = new PiWebApp();
-  if (!Reflect.set(app, "ensureGatewayPluginsLoaded", () => Promise.resolve())) throw new Error("Could not replace the gateway plugin load");
-  if (!Reflect.set(app, "loadPluginsForMachine", () => Promise.resolve())) throw new Error("Could not replace a machine's plugin load");
+  if (!Reflect.set(piWebAppMemberOwner(app, "ensureGatewayPluginsLoaded"), "ensureGatewayPluginsLoaded", () => Promise.resolve())) throw new Error("Could not replace the gateway plugin load");
+  if (!Reflect.set(piWebAppMemberOwner(app, "loadPluginsForMachine"), "loadPluginsForMachine", () => Promise.resolve())) throw new Error("Could not replace a machine's plugin load");
   return app;
 }
 

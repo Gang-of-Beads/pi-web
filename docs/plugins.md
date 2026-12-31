@@ -24,13 +24,17 @@ Install the Pi package that carries it, on the machine that should run it:
 - in **Settings → Pi Packages**, enter the package source, such as `npm:@scope/package`, a `git:` source or a local path; or
 - in a terminal, run `pi install <source>`.
 
-PI WEB installs into Pi's default package location, as `pi install <source>` does. When several machines are registered, **Settings → Pi Packages** acts on the machine selected in PI WEB and says which one that is.
+**Settings → Pi Packages** acts on the selected machine. The user section is the equivalent of `pi install <source>` in the active agent profile. In a trusted workspace, **Install in workspace** instead uses Pi's project installation (`pi install -l <source>`), recorded in that workspace's `.pi/settings.json`. A local path is relative to the workspace when you enter it. A project can also filter a user package without owning another installation. Update that package in the user section.
 
-After installing, removing or updating a package:
+### Choose which sessions reload
 
-- a plugin with only a browser half appears after you reload the PI WEB tab;
-- a plugin with a server half needs a restart of that machine's session daemon, then a reload of the tab;
-- the package's other Pi resources (extensions, skills, prompt templates) reach a running session after you type `/reload` in it. A Pi extension that registers a model provider follows its own rule; see [Pi extension provider baseline](config.md#pi-extension-provider-baseline).
+After a package change in PI WEB, **Reload affected sessions when idle** is on by default. Clear it before the change to leave loaded sessions alone. This is a choice for the operation, not a persistent pin. Newly opened sessions use the installed files. A later reload, including one for another package, refreshes the whole session.
+
+Expand **Loaded sessions** in Settings or Updates to compare loaded package versions with what is installed. Reload the current session, check specific rows and choose **Reload selected**, or use **Reload workspace**. The user list covers the machine; the workspace list covers only that workspace. No sleeping or archived session is opened to apply a change.
+
+- A busy session waits. **Cancel reload** withdraws a waiting request, not the installation. Check failures here, especially if the installed files changed again while a session was waiting.
+- `/reload` refreshes that session's Pi resources (extensions, skills, prompts, themes and context) and rechecks project trust. It does not reopen the conversation from disk or restart a process. Use it after a change made outside PI WEB.
+- Machine-wide PI WEB plugins reconcile separately. A browser module or ordinary server operation can change without interrupting conversations. **Settings → PI WEB Plugins** reports incompatible code or a restart requirement. A model provider follows the [Pi extension provider baseline](config.md#pi-extension-provider-baseline).
 
 To try a plugin from a folder without packaging it, link it into PI WEB's local plugin directory (`$PI_WEB_DATA_DIR/plugins`, `~/.pi-web/plugins` by default). The link name is the plugin package's directory name and must match `^[a-z][a-z0-9.-]*$`:
 
@@ -43,7 +47,7 @@ ln -s /path/to/plugin-folder ~/.pi-web/plugins/my-plugin
 
 **Settings → PI WEB Plugins** lists every plugin the selected machine discovered: bundled, local, project and Pi-package plugins, including those turned off and those only the running session daemon still knows. Each card shows the plugin's state (browser-only, active, failed, incompatible, disabled, not active, conflict, stale revision, restart required and others) and its diagnostics. Plugin settings values are never shown, only a fingerprint. A plugin whose pages run commands in the session on screen lists them on its card ("Runs session commands: /deploy-stop"): only those extension commands, and only in the session the page shows (see [Plugin API reference: running a session command](plugin-api.md#running-a-session-command)). A plugin you granted models ([`plugins.<id>.models`](config.md#models-a-plugin-may-call)) shows one line per model: its calls and tokens since the session daemon started, and the cost the provider reported.
 
-Plugins are on by default. The toggle writes the selected machine's `plugins` key in the global PI WEB config ([config reference](config.md#pi-web-plugin-config-and-recovery)):
+Plugins are on by default. The machine toggle writes the selected machine's `plugins` key in the global PI WEB config ([config reference](config.md#pi-web-plugin-config-and-recovery)):
 
 ```json
 {
@@ -57,7 +61,7 @@ Plugins are on by default. The toggle writes the selected machine's `plugins` ke
 A toggle saved in Settings applies at once, without a restart or reload, with these exceptions:
 
 - a plugin that supplies a workspace provider (such as Git) or the machine registry (Machines) takes effect at the next session-daemon start; its card says **Restart required** until then;
-- a changed `settings` object, private `serverSettings` block or `models` list of a plugin with a server half, and a new package revision of a running plugin, take effect at the next session-daemon start;
+- a change to private settings, model grants or another startup-bound capability can require a restart of the process that owns it;
 - a web route a plugin adds is mounted only when the web server starts, so a plugin that was off then answers its routes with `404` until the web server restarts;
 - a machine running an older PI WEB applies a browser-half toggle when Settings closes, by reloading the page;
 - a hand edit of the config file applies to a browser half at the next page load and to a server half at the next session-daemon start.
@@ -82,7 +86,7 @@ A page that missed the announcement (offline, or its connection dropped) reads t
 
 ### Desired and active state
 
-The session daemon decides which server halves run when it starts, and is the authority on workspaces for its whole lifetime. Anything a live toggle does not cover (the exceptions above, replaced package files) changes the **desired** state only. Until the daemon restarts, the old server half may keep running, and its browser half is withheld from the page while its revision no longer matches the desired one. Restarting the web server or reloading the page does not change what the daemon runs.
+PI WEB compares what is installed (**desired**) with what each process runs (**active**). For a compatible server update it stages the new module and its dependencies before stopping the old one. If replacement fails, check the card: a plugin can still be running the previous revision or it can have failed. PI WEB withholds a paired page while its server revision does not match. Reloading the page does not change what the daemon runs.
 
 To apply such a change:
 
@@ -92,6 +96,16 @@ To apply such a change:
 4. Reload the PI WEB tab.
 
 Restarting the session daemon may interrupt running sessions. Look at active work first.
+
+### When two plugins draw the same thing
+
+If several plugins answer the same page link, PI WEB asks which page to open in the panel itself. Each button shows the plugin name and the full page ID. Choose one to open it without leaving the current session. PI WEB remembers the choice for this machine in this browser. A page's own ID always opens that page.
+
+To change the choice later, go to **Settings → PI WEB Plugins → Display choices**. **Automatic** clears it. The same settings cover plugins that offer to draw the same message type, tool or code language. PI WEB uses its own display for those until you choose. If a chosen plugin goes away, PI WEB keeps the preference rather than silently switching to a different plugin.
+
+### Building a separate application
+
+A browser plugin extends the PI WEB application. For your own page, routes and controls, use [PI WEB Core](core.md) directly. Your application does not register as a plugin and does not load the default application's browser plugins.
 
 ## Built-in plugins
 
@@ -181,13 +195,9 @@ The page has up to four groups. Each opens with the row that says where things s
 
 The choice is the machine's (`updates` in its config, see [Configuration](config.md#updates)), so it holds on every device.
 
-The Extensions group lists the pi packages installed for the machine's user (the active agent profile's user scope) by their short names and where each comes from (`npm`, or the git host and owner). A package can have a newer version, be up to date, be being checked (added since the last check), be pinned by its source (an exact npm version or a git ref; not checked), be a local path (cannot be checked), not be installed yet, or have a failed check with the tool's own error. Packages a project declares in `.pi/settings.json` are not checked here. Each machine checks its own packages with its own network and credentials (`npm view` through the profile's `npmCommand`, `git ls-remote` against the checkout's upstream), at most every six hours, and a package added since the last check at once. When the machine cannot list its packages, the group says so with the reason. A package whose state this page cannot read, such as one from a newer PI WEB on the machine, keeps its row and says so.
+The Extensions group lists the pi packages installed for the machine's user (the active agent profile's user scope) by their short names and where each comes from (`npm`, or the git host and owner). A package can have a newer version, be up to date, be being checked (added since the last check), be pinned by its source (an exact npm version or a git ref; not checked), be a local path (cannot be checked), not be installed yet, or have a failed check with the tool's own error. The separate **Current workspace** section checks the selected trusted workspace’s `.pi/settings.json`. **Check workspace** requests a fresh check for that list. User **Update all** does not install project updates. Each machine checks its own packages with its own network and credentials (`npm view` through the profile's `npmCommand`, `git ls-remote` against the checkout's upstream), at most every six hours, and a package added since the last check at once. When the machine cannot list its packages, the group says so with the reason. A package whose state this page cannot read, such as one from a newer PI WEB on the machine, keeps its row and says so.
 
-After an extension update:
-
-- Running sessions keep the old version until you type `/reload` in them; new sessions use the new one.
-- A package that brings a PI WEB server plugin needs a restart of the process that loads that plugin, then a tab reload: the session daemon, or the web server for a plugin declared `runs: "web"` or `"both"`. The page names the process for that package.
-- A package that adds a model provider needs a session daemon restart. PI WEB cannot detect this, so the page always reminds you.
+For the effect of an extension update, see [Choose which sessions reload](#choose-which-sessions-reload). The machine's background updater handles user packages only.
 
 On a phone that is on mobile data, an update asks first, since the download uses the phone's data allowance. What counts is the machine's own network, not the browser's.
 
@@ -203,19 +213,22 @@ The strip above the session view says when an update you started is under way (a
 
 ## Project-local plugins
 
-A trusted project can carry its own plugins in `<project>/.pi-web/plugins/<plugin-package>/`, laid out like the local plugin directory. PI WEB reads that directory only for projects you have trusted (the same project trust Pi uses for project-local extensions; see [Project trust](config.md#project-trust-for-project-local-resources)). In a project that is not trusted, the plugins are not loaded and **Settings → PI WEB Plugins** reports `withheld-untrusted`: "Plugins in … are not loaded because this project is not trusted."
+A trusted workspace can carry packages in `.pi-web/plugins/<plugin-package>/` or declare Pi packages in `.pi/settings.json`. No new plugin field is needed. Go to, Settings and Updates follow the selected workspace; two sessions can run different versions of the same plugin. **Workspace plugins** saves its toggles under `plugins.<id>.enabled` in that workspace's `.pi-web/config.json`. A toggle applies to the workspace, not just the current session.
 
-Today only the server half of a project-local plugin runs, in the session daemon. Its browser half is not offered to the page.
+Only trust code you would run yourself. [Pi project trust](config.md#project-trust-for-project-local-resources) also allows the project's browser code to run in this page, with the same origin as PI WEB. Separate registration, storage and operation addresses are not a sandbox. Revoking trust blocks new workspace plugin calls. It cannot undo code already executed: close affected tabs and stop or reload running Pi sessions to remove old extensions.
+
+Project plugins can offer browser pages and daemon operations. A plugin that needs a workspace provider, machine registry, web process or HTTP route must be installed globally. A project does not inherit a same-named global plugin's private settings or model grants.
 
 ## Where PI WEB finds plugins
 
-PI WEB looks in these places, in this order. The first package that declares a plugin id wins; a later package with the same id is skipped and reported as `duplicate-id`.
+For machine-wide plugins PI WEB looks in these places, in this order. The first package that declares a plugin id wins; a later package with the same id is skipped and reported as `duplicate-id`.
 
 1. Bundled plugins, in the installed PI WEB package (`dist/pi-web-plugins/`).
 2. In a source checkout of PI WEB only, the checkout's `plugins/` directory.
 3. The local plugin directory, `$PI_WEB_DATA_DIR/plugins` (`~/.pi-web/plugins` by default). Entries may be directories or symlinks.
-4. The `.pi-web/plugins/` directory of each trusted project.
-5. Installed Pi packages, user and project scope.
+4. The active profile's user Pi packages.
+
+Each trusted workspace has a separate lookup: its own `.pi-web/plugins/` first, then its project Pi packages. Other workspaces' plugins do not participate in that choice.
 
 The bundled-first order is why a release of PI WEB that still bundles a plugin keeps using its own copy when you also install that plugin from npm.
 

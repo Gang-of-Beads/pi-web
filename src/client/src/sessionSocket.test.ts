@@ -536,7 +536,6 @@ describe("dark-launch seq gap counting", () => {
 
   async function deliver(socket: FakeWebSocket, frame: unknown): Promise<void> {
     socket.onmessage?.({ data: JSON.stringify(frame) });
-    // handleMessage is async: let the parse microtasks settle before asserting.
     await new Promise((resolve) => nativeSetTimeout(resolve, 0));
   }
 

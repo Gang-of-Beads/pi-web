@@ -6,6 +6,20 @@ export type ChatGroup =
   | { kind: "tool-image"; message: ChatLine; index: number; toolName?: string }
   | { kind: "group"; messages: ChatLine[]; startIndex: number; endIndex: number };
 
+/** The first group a historical page cannot reproduce. An all-anonymous page may be an older server, not a live suffix. */
+export function unpagedTailIndex(groups: readonly ChatGroup[]): number | undefined {
+  let start: number | undefined;
+  for (let i = groups.length - 1; i >= 0; i--) {
+    const group = groups[i];
+    if (group === undefined) continue;
+    const last = group.kind === "group" ? group.messages.at(-1) : group.message;
+    if (last?.meta?.entryId !== undefined) return start;
+    start = group.kind === "group" ? group.startIndex : group.index;
+    if (group.kind === "group" && group.messages.some(row => row.meta?.entryId !== undefined)) return start;
+  }
+  return undefined;
+}
+
 export function groupChatMessages(messages: ChatLine[], indexOffset = 0): ChatGroup[] {
   const groups: ChatGroup[] = [];
   let eventMessages: ChatLine[] = [];

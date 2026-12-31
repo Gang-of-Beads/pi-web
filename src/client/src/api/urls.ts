@@ -1,4 +1,5 @@
 import type { DeferredImageRef, SessionRef } from "../../../shared/apiTypes";
+import { APPLICATION_BUS_READER } from "../../../shared/extensionBusFrames";
 import { resolveAppUrl } from "../appUrl";
 
 type SessionLookup = SessionRef | string;
@@ -60,7 +61,9 @@ export function workspaceFileStageUrl(projectId: string, workspaceId: string, pa
 
 /** Where the file a session's extension names on a `resource` channel is loaded from. */
 export function busResourcePath(session: SessionRef, channel: string, input: unknown, pluginId: string, machineId: string, options?: { download?: boolean }): string {
-  const params = new URLSearchParams({ cwd: session.cwd, channel, pluginId });
+  const params = new URLSearchParams({ cwd: session.cwd, channel });
+  if (pluginId === APPLICATION_BUS_READER) params.set("public", "1");
+  else params.set("pluginId", pluginId);
   if (input !== undefined) params.set("input", JSON.stringify(input));
   if (options?.download === true) params.set("download", "1");
   return `api/machines/${encodeURIComponent(machineId)}/sessions/${encodeURIComponent(session.id)}/bus/resource?${params.toString()}`;

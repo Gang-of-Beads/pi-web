@@ -1,4 +1,5 @@
 export interface PrependScrollAnchor {
+  waitingCard?: HTMLElement;
   distanceFromBottom: number;
   markerId?: string;
   markerOffset?: number;
@@ -10,6 +11,19 @@ export interface MarkerMeasurement {
 }
 
 export const PREPEND_RESTORE_SETTLE_FRAMES = 30;
+
+/** Both directions insert above a waiting card. Hold its actual element, not a nearby history article or an answer that replaces it. */
+export function captureWaitingAnchor(scroller: HTMLElement, remains?: (card: HTMLElement) => boolean): PrependScrollAnchor | undefined {
+  const box = scroller.getBoundingClientRect();
+  for (const card of scroller.querySelectorAll<HTMLElement>(":scope > .waiting-slot > .open-dialog-card")) {
+    if (remains?.(card) === false) continue;
+    const row = card.getBoundingClientRect();
+    if (row.height > 0 && row.bottom > box.top && row.top < box.bottom) {
+      return { waitingCard: card, markerOffset: row.top - box.top, distanceFromBottom: scroller.scrollHeight - scroller.scrollTop };
+    }
+  }
+  return undefined;
+}
 
 export function capturePrependScrollAnchor(scroller: HTMLElement, markers: HTMLElement[]): PrependScrollAnchor {
   const marker = selectPrependMarker(measureMarkers(scroller, markers));

@@ -2,7 +2,7 @@ import { withLaterActivity } from "../sync/sessionBoard";
 import { api as defaultApi, type CommandResult, type ExtensionDialogAnswer, type ExtensionDialogCloseResponse, type ExtensionDialogOutcome, type PendingExtensionDialog, type PromptAttachment, type QueuedSessionMessage, type SessionActivity, type SessionBulkFailure, type SessionCleanupExecuteResponse, type SessionInfo, type SessionModelCatalogEntry, type SessionRef, type SessionStatus, type SessionTreeForkResult, type SessionTreeNavigateResult, type SessionTreeSummaryChoice, type Project, type Workspace } from "../api";
 import { HttpError, projectsApi, workspacesApi } from "../api";
 import { clearErrorPatch, errorNoticePatch, noticePatch } from "../errorNotice";
-import { commandOutcomeFor, issueCommand, moveCommandRows, settleIdleAwaitingCommands, settleCommand, withdrawCommand, type CommandOutcome } from "../commandLedger";
+import { commandOutcomeFor, firstCommandChoice, withCommandChoice, issueCommand, moveCommandRows, settleIdleAwaitingCommands, settleCommand, withdrawCommand, type CommandOutcome } from "../commandLedger";
 import { lastLastingRowKey } from "../rowIdentity";
 import { RevisionScope, type ProjectionSource, type ProjectionVerdict } from "../revisionScope";
 import { SessionGapRepair, type GapReplayResult, type StreamFrontier } from "../sessionGapRepair";
@@ -10,9 +10,9 @@ import { nextTranscriptSync, transcriptRetryAction, type TranscriptSyncEvent } f
 import { describeError, noticeForReader } from "../notice";
 import { ancestorsForSession } from "../sessionAncestors";
 import { locateSessionWorkspace, type SessionPlace } from "../sessionAncestorLookup";
-import { MACHINE_WIDE_LOCATE_START, targetInListing, type SessionTarget, type SessionTargetScope } from "../sessionTarget";
+import { MACHINE_WIDE_LOCATE_START, PENDING_SESSION_PREFIX, targetInListing, type SessionTarget, type SessionTargetScope } from "../sessionTarget";
 import { SessionTargetResolver, type SessionTargetOpenOptions } from "./sessionTargetResolver";
-import { CREATION_UNKNOWN_CODE, type OperationAppliedOutcome, type SessionTranscriptTail } from "../../../shared/apiTypes";
+import { CREATION_UNKNOWN_CODE, ROUTE_MISSING_CODE, type OperationAppliedOutcome, type SessionTranscriptTail } from "../../../shared/apiTypes";
 import { isSessionNotFoundError, sendRefusalNotice, sendRefusalWords, sessionFailureRoute } from "../sessionNotFound";
 import { sessionLocationVerdict } from "../sessionLocationVerdict";
 import { refreshMayReplaceSelection } from "./sessionRefreshScope";
@@ -20,11 +20,11 @@ import { composerCwd, resetWorkspaceScopedState, type AppState } from "../appSta
 import { forgetCachedNewSession, isCachedNewSessionInfo, markCachedNewSessionInfo, mergeCachedNewSessions, rememberCachedNewSession, stripCachedNewSessionMarker } from "../cachedNewSessions";
 import { textMessage } from "../chatMessages";
 import { readSavedScrollPosition } from "../chatScrollPosition";
-import { carryUnsettledForward, withOutboxRows } from "../transcriptReconcile";
+import { carryUnsettledForward, withoutSettledShellRows, withOutboxRows } from "../transcriptReconcile";
 import { machineSessionKey } from "../machineKeys";
 import { admissionRefusal, NOT_STORED_REFUSAL, PluginCommandWaiters, pluginCommandAdmission, pluginCommandText, type SessionOnMachine } from "../plugins/pluginSessionCommands";
 import type { PluginSessionCommandOutcome, PluginSessionCommandRequest } from "../../../shared/pluginApiTypes";
-import type { SlashCommand } from "../../../shared/apiTypes";
+import type { ModelChoiceScope, SlashCommand } from "../../../shared/apiTypes";
 import { rememberWorkspaceSessions, cachedSessionsFor } from "../workspaceSessionsCache";
 import { clearDraft, loadDraft, moveDraft, saveDraft } from "../promptDraftStorage";
 import { heldPendingStartsOn, holdPendingStart, holdsPendingStart, releasePendingStart, releaseUnjoinedPendingStart } from "../heldPendingStarts";
@@ -35,18 +35,20 @@ import { clearCardDraft } from "../cardDrafts";
 import { clearDialogAnswerDraft } from "../dialogAnswerDrafts";
 import { ChatTranscriptStore, type ChatTranscriptView } from "../chatTranscriptStore";
 import type { RawMessagePage } from "../chatHistoryCache";
-import { acceptedDeliveryState, findDeliveryLineIndex, applyQueueToDelivery, endTakingBack, markDelivery, newClientMessageId, optimisticUserLine, restartDelivery, sessionWorking, withdrawDeliveryLine } from "../messageDelivery";
+import { acceptedDeliveryState, deliveryWaiting, findDeliveryLineIndex, applyQueueToDelivery, endTakingBack, markDelivery, newClientMessageId, optimisticUserLine, restartDelivery, sessionWorking, withdrawDeliveryLine } from "../messageDelivery";
 import type { AttachmentShortfall } from "../returnedAttachments";
 import { lostAttachmentsFate, lostAttachmentsNotice, refusalNotice, type LostAttachmentsFate } from "../lostAttachments";
-import { appendOperation, discardOutbox, findOperation, firstLoadedAttachments, forgetPendingPrompt, type AttachmentsMiss, heldWords, loadPayload, loadPendingPrompts, payloadInHand, moveOutbox, requeueLostMessage, reserveAcceptedPrompt, retireConsumedMessage, retireMessage, savesFilesFirst, type OperationKind, type OperationScope, type PayloadLoad, type PendingPrompt } from "../pendingOutbox";
-import { OutboxEngine } from "../outboxEngine";
+import { appendOperation, discardOutbox, findOperation, firstLoadedAttachments, forgetPendingPrompt, type AttachmentsMiss, heldWords, loadPayload, loadPendingPrompts, payloadInHand, moveOutbox, requeueLostMessage, reserveAcceptedPrompt, reservedPromptIds, retireConsumedMessage, retireMessage, savesFilesFirst, takenBackMessageId, type OperationKind, type OperationScope, type PayloadLoad, type PendingPrompt } from "../pendingOutbox";
+import { OutboxEngine, type OperationWord } from "../outboxEngine";
+import { recordStanding, TAKEOVER_MS } from "../outboxPage";
+import { recoverPromptFromLine } from "../resendMessage";
 import { NOTE_SHOWN_MS, notesSeen, notesStillShowing } from "../messageNotes";
 import { NetworkError } from "../api/requestDeadline";
 import { claimAfterMiss, isClaimOf, provenRowStep, VERIFY_RETRY_MS, type VerificationStep } from "../sendVerification";
 import { classifyReadError, QUIET_WINDOW_MS, retryDelayMs, type ReadMiss, type ReadOutcome } from "../sync/readPhase";
 import { statusReadVerdict, type StatusPosition } from "../statusOrder";
 import { activitiesAfterStatuses, activityOutlivesStatus, statusActivityToAdopt } from "../activityAfterStatus";
-import type { ChatLine, MessageDeliveryState } from "../components/shared";
+import type { ChatLine, MessageDelivery, MessageDeliveryState } from "../../../transcript.js";
 import { fileCompletionInsertText } from "../promptCompletions";
 import { effectiveWorkspaceUploadFolder, uploadWorkspaceFile } from "../api/workspaceUploads";
 import { SessionSocket, parseSessionSocketEvent, revisionedFrameType, type GlobalSessionEvent, type SessionUiEvent } from "../sessionSocket";
@@ -56,7 +58,7 @@ import { sendRefusedForGood } from "../messageLifecycle";
 import { isRequestTimeout } from "../api/requestDeadline";
 import { isSessionActive } from "../../../shared/activity";
 import type { ExtensionEditorTextMode, SessionStartupProgressEvent } from "../../../shared/apiTypes";
-import { failedAnswer, mergedAnswers, withoutArchive, type InstantAnswer } from "../instantActions";
+import { failedAnswer, InstantRefusal, mergedAnswers, withoutArchive, type InstantAnswer } from "../instantActions";
 import { InMemorySessionSelectionMemory, markSessionsArchived, selectPreferredSession, type SessionSelectionMemory, isOpenableSession } from "./sessionSelection"
 import { selectedMachineId, type GetState, type SetState, type UpdateUrl } from "./types";
 import { TrailingRefreshCoordinator } from "./trailingRefreshCoordinator";
@@ -64,7 +66,7 @@ import { ParkedNotices } from "../parkedNotices";
 
 /** What a start in a project whose folder is gone says, wherever it is refused. */
 const MISSING_PROJECT_FOLDER = "This project's folder no longer exists, so a new session cannot start here.";
-const FOLDER_GONE_CANNOT_OPEN = "This session's folder no longer exists, so it cannot be opened.";
+export const FOLDER_GONE_CANNOT_OPEN = "This session's folder no longer exists, so it cannot be opened.";
 
 const MESSAGE_PAGE_SIZE = 100;
 const TRANSCRIPT_RETRY_FIRST_MS = 5_000;
@@ -110,6 +112,7 @@ export interface SessionEventSocket {
   /** Optional: implementations that own a real connection verify it here. */
   checkLiveness?(): void;
   reconnectNow?(): void;
+  heardAt?(machineId: string): number;
   /** Optional: the position the page reached without the socket, which its heartbeat compares against. */
   noteApplied?(seq: number): void;
   connect(session: SessionRef, machineId: string, handlers: SessionSocketHandlers): void;
@@ -317,14 +320,16 @@ function takenMessageId(line: ChatLine): string | undefined {
 /**
  * A session got another id while staying the same session (a pending start answered, a cached new
  * session started again): its draft, held attachments and outbox move to the new id, and the rename
- * is recorded so composer writes bound to the old id follow it. The controller moves its command
- * rows with them (`SessionController.moveComposerState`).
+ * is recorded so composer writes bound to the old id follow it. The rename is recorded first: who
+ * follows the session's draft (`watchDrafts`) hears of the move while it happens, and must find the
+ * draft under the id it has now. The controller moves its command rows with them
+ * (`SessionController.moveComposerState`).
  */
 function moveSessionComposerState(machineId: string, fromSessionId: string, toSessionId: string): void {
   const fromKey = machineSessionKey(machineId, fromSessionId);
   const toKey = machineSessionKey(machineId, toSessionId);
-  moveDraft(fromKey, toKey);
   renameComposerScope(machineId, fromSessionId, toSessionId);
+  moveDraft(fromKey, toKey);
   moveHeldComposerAttachments(fromKey, toKey);
   moveOutbox(fromKey, toKey, toSessionId);
 }
@@ -369,9 +374,6 @@ function waitingToStart(pending: Pick<PendingSessionStart, "machineId" | "tempId
 /** How long the frames an answer names may take to arrive on the stream before the page fetches them. */
 const STREAM_HEAD_GRACE_MS = 1500;
 
-/** A new session's id in this browser until the machine has created it. */
-const PENDING_SESSION_PREFIX = "pending-session-";
-
 /** The note's account of `count` attachments no copy could give: gone from this browser, or unreadable just now. */
 const MISSED_SHORTFALL: Readonly<Record<AttachmentsMiss, (count: number) => AttachmentShortfall>> = {
   absent: (count) => ({ missing: count, unknown: false }),
@@ -392,6 +394,8 @@ function ledgerMiss(error: unknown): ReadMiss {
 export class SessionController {
   private readonly socket: SessionEventSocket;
   private readonly api: typeof defaultApi;
+  /** The same URL can answer for a previous model or visit. A controller-owned signal keeps these reads out of URL-only sharing. */
+  private readonly modelReads = new AbortController();
   private readonly targets: SessionTargetResolver;
   /** The session the open-session seam asked the machine about, until the resolver opens what it found. */
   private seamLocating: string | undefined;
@@ -494,7 +498,6 @@ export class SessionController {
   private readonly pendingSessionStarts = new Map<string, PendingSessionStart>();
   /** The waits before a pending start asks again; a closing page ends them. */
   private readonly askAgainWakes = new Set<() => void>();
-  private readonly commandDialogRows = new Map<string, string>();
   private readonly suppressedCreatedSessions = new Map<string, SuppressedCreatedSession>();
   private readonly selectedSessionRefreshes = new TrailingRefreshCoordinator<string>();
   /**
@@ -562,6 +565,7 @@ export class SessionController {
 
   dispose() {
     this.disposed = true;
+    this.modelReads.abort();
     for (const wake of [...this.askAgainWakes]) wake();
     this.targets.dispose();
     this.selectionSeq += 1;
@@ -570,6 +574,8 @@ export class SessionController {
     this.clearPendingUpdates();
     for (const timer of this.verificationRetries.values()) clearTimeout(timer);
     this.verificationRetries.clear();
+    for (const timer of this.refusalTakeovers.values()) clearTimeout(timer);
+    this.refusalTakeovers.clear();
     this.cancelTranscriptRetry();
   }
 
@@ -1137,16 +1143,16 @@ export class SessionController {
     const session = state.selectedSession;
     if (!session || state.pageReadEnd !== undefined || state.messagePageStart <= 0) return;
     const machineId = selectedMachineId(state);
-    this.setState({ pageReadEnd: "earlier" });
+    const { current, finish } = this.beginPageRead(session.id, machineId, "earlier");
     try {
       let before = state.messagePageStart;
       let page = await this.readEarlierPage(session, machineId, before);
       const moved = this.getState();
-      if (this.readsFor(session.id, machineId) && moved.messagePageStart !== before && moved.messagePageStart > 0) {
+      if (current() && moved.messagePageStart !== before && moved.messagePageStart > 0) {
         before = moved.messagePageStart;
         page = await this.readEarlierPage(session, machineId, before);
       }
-      if (!this.readsFor(session.id, machineId) || this.getState().messagePageStart !== before) return;
+      if (!current() || this.getState().messagePageStart !== before) return;
       if (this.shrankUnder(page)) {
         void this.refreshSelectedSession();
         return;
@@ -1154,9 +1160,9 @@ export class SessionController {
       const merged = this.transcripts.mergeHistory(this.sessionCacheKey(session.id), page, "neighbour");
       this.setState({ ...merged, newerPendingCount: this.pendingAfter(merged) });
     } catch (error) {
-      this.failedFor(session, error);
+      if (current()) this.failedFor(session, error);
     } finally {
-      if (this.getState().selectedSession?.id === session.id) this.setState({ pageReadEnd: undefined });
+      finish();
     }
   }
 
@@ -1164,10 +1170,16 @@ export class SessionController {
     return this.api.messages(session, { before, limit: MESSAGE_PAGE_SIZE }, machineId);
   }
 
-  /** Whether the reader still has the session a page was read for open on the machine it was read from. */
-  private readsFor(sessionId: string, machineId: string): boolean {
-    const now = this.getState();
-    return now.selectedSession?.id === sessionId && selectedMachineId(now) === machineId;
+  /** A machine switch invalidates the answer immediately. Only a new selection takes ownership of the paging indicator. */
+  private beginPageRead(sessionId: string, machineId: string, end: "earlier" | "newer") {
+    const seq = this.selectionSeq;
+    this.setState({ pageReadEnd: end });
+    return {
+      current: () => this.isCurrentVisit(sessionId, machineId, seq),
+      finish: () => {
+        if (seq === this.selectionSeq) this.setState({ pageReadEnd: undefined });
+      },
+    };
   }
 
   /**
@@ -1239,17 +1251,17 @@ export class SessionController {
     const session = state.selectedSession;
     if (!session || state.pageReadEnd !== undefined || state.messagePageEnd >= state.messagePageTotal) return;
     const machineId = selectedMachineId(state);
-    this.setState({ pageReadEnd: "newer" });
+    const { current, finish } = this.beginPageRead(session.id, machineId, "newer");
     try {
       let after = state.messagePageEnd;
       let page = await this.readNewerPage(session, machineId, after);
       const moved = this.getState();
-      if (this.readsFor(session.id, machineId) && moved.messagePageEnd !== after && moved.messagePageEnd < moved.messagePageTotal) {
+      if (current() && moved.messagePageEnd !== after && moved.messagePageEnd < moved.messagePageTotal) {
         after = moved.messagePageEnd;
         page = await this.readNewerPage(session, machineId, after);
       }
       const now = this.getState();
-      if (!this.readsFor(session.id, machineId) || now.messagePageEnd !== after || after >= now.messagePageTotal) return;
+      if (!current() || now.messagePageEnd !== after || after >= now.messagePageTotal) return;
       if (this.shrankUnder(page)) {
         void this.refreshSelectedSession();
         return;
@@ -1262,9 +1274,9 @@ export class SessionController {
       }
       this.setState({ ...merged, messages: this.withParkedNotices(key, merged.messages), newerPendingCount: 0 });
     } catch (error) {
-      this.failedFor(session, error);
+      if (current()) this.failedFor(session, error);
     } finally {
-      if (this.getState().selectedSession?.id === session.id) this.setState({ pageReadEnd: undefined });
+      finish();
     }
   }
 
@@ -1284,17 +1296,17 @@ export class SessionController {
     const session = state.selectedSession;
     if (!session || state.pageReadEnd !== undefined || state.messagePageEnd >= state.messagePageTotal) return;
     const machineId = selectedMachineId(state);
-    this.setState({ pageReadEnd: "newer" });
+    const { current, finish } = this.beginPageRead(session.id, machineId, "newer");
     try {
       const page = await this.api.messages(session, { limit: MESSAGE_PAGE_SIZE }, machineId);
-      if (!this.readsFor(session.id, machineId)) return;
+      if (!current()) return;
       const key = this.sessionCacheKey(session.id);
       const merged = this.transcripts.mergeHistory(key, page, "newest");
       this.setState({ ...merged, messages: this.withParkedNotices(key, merged.messages), newerPendingCount: 0 });
     } catch (error) {
-      this.failedFor(session, error);
+      if (current()) this.failedFor(session, error);
     } finally {
-      if (this.getState().selectedSession?.id === session.id) this.setState({ pageReadEnd: undefined });
+      finish();
     }
   }
 
@@ -1307,11 +1319,13 @@ export class SessionController {
    * while the machine holds it, no queued message: the page shows the outcome on its own row, and
    * the extension's notices still reach the chat.
    */
-  async runPluginCommand(pageMachineId: string, declared: readonly string[], request: PluginSessionCommandRequest): Promise<PluginSessionCommandOutcome> {
+  async runPluginCommand(pageMachineId: string, declared: readonly string[], request: PluginSessionCommandRequest, current: () => boolean): Promise<PluginSessionCommandOutcome> {
+    if (!current()) return admissionRefusal("session-changed", request.name);
     const before = this.pluginCommandScope();
     const commands = before?.machineId === pageMachineId && before.sessionId === request.sessionId
       ? await this.api.commands({ id: before.sessionId, cwd: before.cwd }, pageMachineId).then((list): readonly SlashCommand[] | "unknown" => list, (): "unknown" => "unknown")
       : "unknown";
+    if (!current()) return admissionRefusal("session-changed", request.name);
     const scope = this.pluginCommandScope();
     const admission = pluginCommandAdmission({ declared, pageMachineId, request, commands, onScreen: scope });
     if (admission !== "admit") return admissionRefusal(admission, request.name);
@@ -1319,6 +1333,7 @@ export class SessionController {
     const sessionKey = machineSessionKey(scope.machineId, scope.sessionId);
     const written = appendOperation(sessionKey, { kind: "command", extensionOnly: true, scope, text: pluginCommandText(request), clientMessageId: newClientMessageId(), at: new Date().toISOString() });
     if (written === undefined) return NOT_STORED_REFUSAL;
+    this.issuedCommands.set(written.clientMessageId, written);
     return this.pluginCommands.wait(written.clientMessageId, () => findOperation(sessionKey, written.clientMessageId) !== undefined);
   }
 
@@ -1386,6 +1401,7 @@ export class SessionController {
     prepare: (record) => this.prepareOperation(record),
     applied: (sessionKey, record, outcome) => { this.operationApplied[record.kind](sessionKey, record, outcome); },
     refused: (sessionKey, record, reason) => { this.operationRefused[record.kind](sessionKey, record, reason); },
+    overheard: (sessionKey, word) => { this.operationOverheard(sessionKey, word); },
     changed: () => { this.outboxChanged(); },
   });
 
@@ -1482,7 +1498,20 @@ export class SessionController {
     }
   }
 
+  private returnedHere: { key: string; ids: Set<string> } | undefined;
+
+  /** A batch may still echo a message this page already put back. Hide only
+   * those pending copies, never the committed transcript or a refusal. */
+  private localReturns(key: string): ReadonlySet<string> {
+    if (this.returnedHere?.key !== key) {
+      const ids = loadPendingPrompts(key).flatMap((record) => record.wordsReturned === true && record.takeBackOf !== undefined ? [record.takeBackOf] : []);
+      this.returnedHere = { key, ids: new Set(ids) };
+    }
+    return this.returnedHere.ids;
+  }
+
   private outboxChanged(): void {
+    this.returnedHere = undefined;
     this.restoreOutboxAttachmentRows();
     const unanswered = this.outbox.unanswered();
     const current = this.getState().outboxUnanswered;
@@ -1510,7 +1539,7 @@ export class SessionController {
   /** A message whose files go to the workspace travels with their paths, saved once before its first batch. */
   private async prepareOperation(record: PendingPrompt): Promise<PendingPrompt> {
     if (!savesFilesFirst(record)) return record;
-    const saved = await this.saveAttachmentsInWorkspace({ id: record.scope.sessionId, cwd: record.scope.cwd }, record.attachments ?? [], record.scope.machineId);
+    const saved = await this.saveAttachmentsInWorkspace({ id: record.scope.sessionId, cwd: record.scope.cwd }, record.attachments ?? [], record.scope.machineId, record.scope.uploadWorkspace);
     const references = saved.map((path) => fileCompletionInsertText(path, false)).join(" ");
     const prepared: PendingPrompt = { ...record, text: record.text === "" ? references : `${record.text}\n\n${references}` };
     Reflect.deleteProperty(prepared, "attachments");
@@ -1523,13 +1552,16 @@ export class SessionController {
    * Write a message's files into the workspace and answer their paths. The bytes go up as raw
    * bodies one file at a time, over the route the Files panel already streams with progress: an
    * attachment carried inline rides a JSON body at 4/3 of its size against one request ceiling,
-   * so a 60 MB APK is 80 MB of JSON and is refused. A page that shows no workspace falls back to
-   * the daemon's own save, which takes the same base64 the composer holds.
+   * so a 60 MB APK is 80 MB of JSON and is refused. When the page no longer describes the
+   * operation's session, use the daemon's session-bound save, never the new workspace.
    */
-  private async saveAttachmentsInWorkspace(session: SessionRef, attachments: readonly PromptAttachment[], machineId: string): Promise<string[]> {
-    const workspace = this.getState().selectedWorkspace;
-    if (workspace === undefined || workspace.cwdMissing === true) {
-      if (inlineAttachmentBytes(attachments) > INLINE_REQUEST_BUDGET_BYTES) {
+  private async saveAttachmentsInWorkspace(session: SessionRef, attachments: readonly PromptAttachment[], machineId: string, target?: OperationScope["uploadWorkspace"]): Promise<string[]> {
+    const state = this.getState();
+    const workspace = state.selectedWorkspace;
+    const onScreen = selectedMachineId(state) === machineId && state.selectedSession?.id === session.id;
+    const sameWorkspace = target === undefined || (target !== null && target.projectId === workspace?.projectId && target.id === workspace.id);
+    if (!onScreen || !sameWorkspace || workspace === undefined || workspace.cwdMissing === true || sessionLocationVerdict(session.cwd, workspace.path) !== "described") {
+      if (onScreen && inlineAttachmentBytes(attachments) > INLINE_REQUEST_BUDGET_BYTES) {
         this.setState(noticePatch(noticeForReader("These attachments are sent inside the request, and this machine refuses a body over about 48 MB. Add them to a workspace, or send them in smaller batches.")));
       }
       const saved = await this.api.saveAttachments(session, [...attachments], machineId);
@@ -1563,13 +1595,109 @@ export class SessionController {
     },
     command: (sessionKey, record) => {
       forgetPendingPrompt(sessionKey, record.clientMessageId);
+      this.issuedCommands.delete(record.clientMessageId);
+      if (recordStanding(record.writer) === "anothers") return;
       this.pluginCommands.taken(record.clientMessageId);
+      if (record.extensionOnly !== true && !this.holdsCommandRow(record.clientMessageId)) {
+        this.issueCommandRow(record.scope.machineId, record.scope.sessionId, record.text, record.clientMessageId);
+      }
       this.readCommandResult(record, 0);
     },
     shell: (sessionKey, record) => {
       forgetPendingPrompt(sessionKey, record.clientMessageId);
       this.dropSendingRow(record);
     },
+  };
+
+  /**
+   * The commands this page wrote into the outbox and has not heard answered. A command's answer is
+   * read by the page that issued it: it draws the receipt, and the answer may open a picker or move
+   * the page. A page that settles the record of a command another open page issued (it took the
+   * batch over) leaves the answer to that page, which reads it when it hears the machine's word.
+   * Each is kept as it was written, so its session is read under the id it has now.
+   */
+  private readonly issuedCommands = new Map<string, PendingPrompt>();
+
+  /**
+   * The machine's word on an operation this page does not settle (outboxEngine, `overheard`).
+   * A page used to react only when it settled the record itself, and every open page of the
+   * browser raced for that: the page the reader had typed in mostly lost, kept a `!` command's row
+   * at "Not confirmed yet" although the command had run, and never showed a typed command's answer
+   * (owner, 2026-12-21). The page that wrote an operation settles it now; when another page did
+   * - it took the operation over - this page still finishes what it shows of it. Heard on the
+   * stream and in this page's own answer, so each reaction leaves nothing for the second hearing
+   * to do.
+   */
+  private operationOverheard(sessionKey: string, word: OperationWord): void {
+    const subject = this.overheardSubject(sessionKey, word.clientMessageId);
+    this.overheardReactions[subject.kind](subject, word);
+  }
+
+  /** What an overheard word is about, from what this page holds under its identity: a command it issued, or a row of the session on screen that still waits for that word. */
+  private overheardSubject(sessionKey: string, clientMessageId: string): OverheardSubject {
+    const issued = this.issuedCommands.get(clientMessageId);
+    if (issued !== undefined) {
+      const { machineId, sessionId } = issued.scope;
+      return { kind: "command", command: { ...issued, scope: { ...issued.scope, sessionId: renamedSessionId(machineId, sessionId) } } };
+    }
+    const state = this.getState();
+    const session = state.selectedSession;
+    const machineId = selectedMachineId(state);
+    if (session === undefined || machineSessionKey(machineId, session.id) !== sessionKey) return NOTHING_OVERHEARD;
+    const takenBack = takenBackMessageId(clientMessageId);
+    const line = state.messages[findDeliveryLineIndex(state.messages, takenBack ?? clientMessageId)];
+    const delivery = line?.meta?.delivery;
+    if (line === undefined || delivery === undefined) return NOTHING_OVERHEARD;
+    const kind = overheardRowKind(delivery, takenBack !== undefined);
+    return kind === "none" ? NOTHING_OVERHEARD : { kind, scope: { machineId, sessionId: session.id }, clientMessageId: delivery.clientMessageId, line };
+  }
+
+  /**
+   * What the word does to each subject, and only to what this page shows. A command is read for
+   * its answer. A `!` row leaves: its run is in the transcript, or the note says why it did not
+   * run. A message on its way is received, or cancelled as a refusal cancels it, its words
+   * coming back from the row. A row being taken back stops waiting unless the message was taken
+   * back, when the frame that withdraws the message takes the row; its words come back in the
+   * page that settled the take-back. A row still on its way whose message another page turned
+   * into a take-back - it was pressed there, or the attachments were lost - goes with a message
+   * taken back, and reads received with one the agent already has.
+   */
+  private readonly overheardReactions: Readonly<Record<OverheardSubject["kind"], (subject: OverheardSubject, word: OperationWord) => void>> = {
+    command: (subject, word) => {
+      if (subject.kind !== "command") return;
+      const id = subject.command.clientMessageId;
+      this.issuedCommands.delete(id);
+      if (word.status === "refused") {
+        this.settleLedgerRow(id, { state: "failed", resultText: word.reason });
+        this.pluginCommands.refused(id, word.reason);
+        return;
+      }
+      this.pluginCommands.taken(id);
+      this.readCommandResult(subject.command, 0);
+    },
+    shell: (subject, word) => {
+      if (subject.kind !== "shell") return;
+      this.withdrawRow(subject.clientMessageId);
+      if (word.status === "refused") this.noteUnder(subject.scope, subject.clientMessageId, notRunNote(recoverPromptFromLine(subject.line)?.text ?? "", word.reason));
+    },
+    message: (subject, word) => {
+      if (subject.kind !== "message") return;
+      if (word.status === "refused") this.finishCancelledMessage(subject.scope, subject.clientMessageId, word.reason, recoverPromptFromLine(subject.line));
+      else this.markDelivery(subject.scope.sessionId, subject.clientMessageId, acceptedDeliveryState(sessionWorking(this.getState().status)));
+    },
+    takeBack: (subject, word) => {
+      if (subject.kind !== "takeBack") return;
+      const end = takeBackOverheard(word);
+      if (!end.ends) return;
+      this.setState({ messages: endTakingBack(this.getState().messages, subject.clientMessageId) });
+      if (end.note !== undefined) this.noteUnder(subject.scope, subject.clientMessageId, end.note);
+    },
+    unsentTakeBack: (subject, word) => {
+      if (subject.kind !== "unsentTakeBack" || word.status === "refused") return;
+      if (word.outcome === "takenBack") this.withdrawRow(subject.clientMessageId);
+      else this.markDelivery(subject.scope.sessionId, subject.clientMessageId, "received");
+    },
+    none: () => undefined,
   };
 
   /** The machine took the message: its row reads received, and its words are kept aside until the agent takes it. */
@@ -1596,7 +1724,7 @@ export class SessionController {
     },
     tooLate: (_sessionKey, record, onScreen) => {
       if (onScreen) this.setState({ messages: endTakingBack(this.getState().messages, record.takeBackOf ?? "") });
-      this.noteUnder(record.scope, record.takeBackOf ?? "", "Already with the agent; it could not be taken back.");
+      this.noteUnder(record.scope, record.takeBackOf ?? "", TOO_LATE_NOTE);
     },
     accepted: (_sessionKey, record, onScreen) => {
       if (onScreen) this.setState({ messages: endTakingBack(this.getState().messages, record.takeBackOf ?? "") });
@@ -1676,17 +1804,18 @@ export class SessionController {
         return;
       }
       if (this.onScreen(record.scope)) this.setState({ messages: endTakingBack(this.getState().messages, record.takeBackOf ?? "") });
-      this.noteUnder(record.scope, record.takeBackOf ?? "", `It could not be taken back: ${reason}`);
+      this.noteUnder(record.scope, record.takeBackOf ?? "", notTakenBackNote(reason));
     },
     command: (sessionKey, record, reason) => {
       forgetPendingPrompt(sessionKey, record.clientMessageId);
+      this.issuedCommands.delete(record.clientMessageId);
       this.settleLedgerRow(record.clientMessageId, { state: "failed", resultText: reason });
       this.pluginCommands.refused(record.clientMessageId, reason);
     },
     shell: (sessionKey, record, reason) => {
       forgetPendingPrompt(sessionKey, record.clientMessageId);
       this.dropSendingRow(record);
-      this.noteUnder(record.scope, record.clientMessageId, `${record.text} was not run: ${reason}`);
+      this.noteUnder(record.scope, record.clientMessageId, notRunNote(record.text, reason));
     },
   };
 
@@ -1724,6 +1853,7 @@ export class SessionController {
   private commandResultArrived(record: PendingPrompt, result: CommandResult): void {
     this.settleCommandRow(record.clientMessageId, result);
     this.pluginCommands.answered(record.clientMessageId, result);
+    if (result.type === "select") return;
     if (this.onScreen(record.scope)) {
       this.applyCommandResult(result);
       return;
@@ -1735,7 +1865,7 @@ export class SessionController {
   private settleCommandRow(ledgerId: string, result: CommandResult): void {
     const outcome = commandOutcomeFor(result);
     if (outcome !== undefined) this.settleLedgerRow(ledgerId, outcome);
-    else if (result.type === "select") this.commandDialogRows.set(result.requestId, ledgerId);
+    else if (result.type === "select") this.setState({ commandLedger: withCommandChoice(this.getState().commandLedger, ledgerId, result) });
     else this.setState({ commandLedger: withdrawCommand(this.getState().commandLedger, ledgerId) });
   }
 
@@ -1826,43 +1956,59 @@ export class SessionController {
         // (owner, 2026-11-23). The row keeps the reason.
         if (result.type === "unsupported") this.returnToComposer?.({ machineId, sessionId: session.id }, { text, attachments: [], notice: result.message });
       }
-      else if (result.type === "select" || result.type === "tree") this.setState(noticePatch(noticeForReader(`Command “${text}” is asking a question; open the session and run it again.`)));
-      this.markCachedNewSessionPersisted(session);
+      else if (result.type === "tree") this.setState(noticePatch(noticeForReader(`Command “${text}” is asking a question; open the session and run it again.`)));
+      if (selectedMachineId(this.getState()) === machineId) this.markCachedNewSessionPersisted(session);
       this.settleCommandRow(ledgerId, result);
     } catch (error) {
-      if (this.getState().selectedSession?.id === session.id) this.setState({ messages: [...this.getState().messages, textMessage("system", sendRefusalWords(error))], ...noticePatch(sendRefusalNotice(error, machineId)) });
+      if (this.isSelectedSessionIdentity(session.id, machineId)) this.setState({ messages: [...this.getState().messages, textMessage("system", sendRefusalWords(error))], ...noticePatch(sendRefusalNotice(error, machineId)) });
       this.settleLedgerRow(ledgerId, { state: "failed", resultText: sendRefusalWords(error) });
     } finally {
-      this.markSendingPrompt(session.id, false);
+      if (selectedMachineId(this.getState()) === machineId) this.markSendingPrompt(session.id, false);
     }
+  }
+
+  private commandQuestion(requestId: string) {
+    const state = this.getState();
+    const session = state.selectedSession;
+    if (this.disposed || !session || session.archived === true || isClientPendingStartSessionInfo(session) || !requestId) return undefined;
+    const machineId = selectedMachineId(state);
+    const row = firstCommandChoice(state.commandLedger, machineSessionKey(machineId, session.id));
+    if (row?.choice?.requestId !== requestId) return undefined;
+    return { session, machineId, ledgerId: row.id, options: row.choice.options, selectionSeq: this.selectionSeq };
   }
 
   async respondToCommand(requestId: string, value: string) {
-    const session = this.getState().selectedSession;
-    if (!session) return;
-    this.setState({ commandDialog: undefined });
-    const ledgerId = this.commandDialogRows.get(requestId);
-    this.commandDialogRows.delete(requestId);
+    const question = this.commandQuestion(requestId);
+    if (question === undefined) return { kind: "gone" } as const;
+    if (!question.options.some(option => option.value === value)) return { kind: "invalidOption" } as const;
+    const { session, machineId, ledgerId } = question;
+    this.setState({ commandLedger: withCommandChoice(this.getState().commandLedger, ledgerId, undefined) });
     try {
-      const result = await this.api.respondToCommand(session, requestId, value, selectedMachineId(this.getState()));
-      this.applyCommandResult(result);
-      const outcome = commandOutcomeFor(result);
-      if (ledgerId !== undefined && outcome !== undefined) this.settleLedgerRow(ledgerId, outcome);
-      else if (ledgerId !== undefined && result.type === "select") this.commandDialogRows.set(result.requestId, ledgerId);
+      const result = await this.api.respondToCommand(session, requestId, value, machineId);
+      if (result.type === "done" && result.session !== undefined && result.session.id !== session.id) {
+        this.transcripts.discard(machineSessionKey(machineId, session.id));
+      }
+      this.settleCommandRow(ledgerId, result);
+      if (this.isCurrentRefreshTarget(question)) this.applyCommandResult(result);
+      else if (result.type === "done" && result.session && result.promptDraft !== undefined) {
+        saveDraft(machineSessionKey(machineId, result.session.id), result.promptDraft);
+      }
+      if (result.type === "unsupported") return { kind: "refused", reason: result.message } as const;
+      return { kind: "answered" } as const;
     } catch (error) {
-      if (ledgerId !== undefined) this.settleLedgerRow(ledgerId, { state: "failed", resultText: describeError(error) });
-      this.failedFor(session, error);
+      const reason = describeError(error);
+      this.settleLedgerRow(ledgerId, { state: "failed", resultText: reason });
+      if (this.isCurrentRefreshTarget(question)) this.failedFor(session, error);
+      return { kind: "unconfirmed", reason } as const;
     }
   }
 
-  /** Closing the dialog unanswered ends the command: its row says so instead of waiting forever. */
-  cancelCommand() {
-    const requestId = this.getState().commandDialog?.requestId;
-    this.setState({ commandDialog: undefined });
-    if (requestId === undefined) return;
-    const ledgerId = this.commandDialogRows.get(requestId);
-    this.commandDialogRows.delete(requestId);
-    if (ledgerId !== undefined) this.settleLedgerRow(ledgerId, { state: "failed", resultText: "Cancelled without an answer." });
+  /** Closing a stale picker cannot close the one that took its place. */
+  cancelCommand(requestId: string) {
+    const question = this.commandQuestion(requestId);
+    if (question === undefined) return "gone";
+    this.settleLedgerRow(question.ledgerId, { state: "failed", resultText: "Cancelled without an answer." });
+    return "cancelled";
   }
 
   async navigateTree(targetId: string, summary: SessionTreeSummaryChoice): Promise<SessionTreeNavigateResult> {
@@ -1959,23 +2105,11 @@ export class SessionController {
   /**
    * Continue a session in a new one (owner, 2026-10-08, ask c74272fa): the daemon forks it at its
    * newest entry, so the new session carries the whole history and the source stays as it is. The
-   * new session joins the listed sessions of its machine; the caller opens it. undefined when the
+   * new session joins the list when it belongs to the displayed folder. The caller opens it. Undefined when the
    * fork did not happen: a failed request sets an error notice, and a fork cancelled by a session hook returns silently.
    */
   async continueInNewSession(session: SessionInfo, machineId: string): Promise<SessionInfo | undefined> {
-    let result: SessionTreeForkResult;
-    try {
-      result = await this.api.continueInNewSession(session, machineId);
-    } catch (error) {
-      this.setState(errorNoticePatch(error));
-      return undefined;
-    }
-    if (result.cancelled) return undefined;
-    const forked = result.session;
-    if (result.promptDraft !== undefined) saveDraft(machineSessionKey(machineId, forked.id), result.promptDraft);
-    this.transcripts.discard(machineSessionKey(machineId, session.id));
-    if (selectedMachineId(this.getState()) === machineId) this.setState({ sessions: [forked, ...this.getState().sessions.filter((candidate) => candidate.id !== forked.id)] });
-    return forked;
+    return this.continueSession(session, machineId);
   }
 
   /**
@@ -1985,15 +2119,33 @@ export class SessionController {
    * open. undefined when the machine refused, which a notice says.
    */
   async continueInFolder(session: SessionInfo, machineId: string, targetCwd: string): Promise<SessionInfo | undefined> {
+    return this.continueSession(session, machineId, targetCwd);
+  }
+
+  private async continueSession(session: SessionInfo, machineId: string, targetCwd?: string): Promise<SessionInfo | undefined> {
     try {
-      const copied = await this.api.continueInFolder(session, targetCwd, machineId);
-      const state = this.getState();
-      if (selectedMachineId(state) === machineId && sessionLocationVerdict(copied.cwd, state.selectedWorkspace?.path) === "described") this.setState({ sessions: [copied, ...state.sessions.filter((candidate) => candidate.id !== copied.id)] });
-      return copied;
+      const result = await this.copySession(session, machineId, targetCwd);
+      return result.cancelled ? undefined : result.session;
     } catch (error) {
-      this.setState(errorNoticePatch(error));
+      if (!this.disposed) this.setState(errorNoticePatch(error));
       return undefined;
     }
+  }
+
+  /** Share the actual result with headless callers: a cancelled fork is not an unanswered request. */
+  async copySession(session: SessionInfo, machineId: string, targetCwd?: string): Promise<SessionTreeForkResult> {
+    const result: SessionTreeForkResult = targetCwd === undefined
+      ? await this.api.continueInNewSession(session, machineId)
+      : { cancelled: false, session: await this.api.continueInFolder(session, targetCwd, machineId) };
+    if (result.cancelled) return result;
+    const copied = result.session;
+    if (result.promptDraft !== undefined) saveDraft(machineSessionKey(machineId, copied.id), result.promptDraft);
+    if (targetCwd === undefined) this.transcripts.discard(machineSessionKey(machineId, session.id));
+    const state = this.getState();
+    if (!this.disposed && selectedMachineId(state) === machineId && sessionLocationVerdict(copied.cwd, state.selectedWorkspace?.path) === "described") {
+      this.setState({ sessions: [copied, ...state.sessions.filter(candidate => candidate.id !== copied.id)] });
+    }
+    return result;
   }
 
   /** Abort a tree navigation; the abort empties the queue too, and what it held is answered for the composer. */
@@ -2360,26 +2512,39 @@ export class SessionController {
     }
   }
 
+  /** Unlike the picker's empty-list fallback, Core callers need to distinguish absence, failure and a visit that ended. */
+  private async selectionRequest<T>(ask: (target: SelectedSessionRefreshTarget) => Promise<T>, boundTo: "session" | "model" = "session") {
+    const state = this.getState();
+    const session = state.selectedSession;
+    if (this.disposed || session === undefined) return { kind: "left" } as const;
+    if (session.archived === true || isClientPendingStartSessionInfo(session)) return { kind: "unavailable" } as const;
+    const model = state.status?.model;
+    const target = { session, machineId: selectedMachineId(state), selectionSeq: this.selectionSeq };
+    const answer = await settled(ask(target));
+    if (!this.isCurrentVisit(session.id, target.machineId, target.selectionSeq)) return { kind: "left" } as const;
+    if (this.getState().selectedSession?.archived === true || (boundTo === "model" && !this.sameModel(model))) return { kind: "unavailable" } as const;
+    if (answer.kind === "answered") return answer;
+    this.failedFor(session, answer.error);
+    if (answer.error instanceof HttpError && answer.error.code === ROUTE_MISSING_CODE) return { kind: "unsupported" } as const;
+    return { kind: "failed", reason: describeError(answer.error) } as const;
+  }
+
+  listCommands() {
+    return this.selectionRequest(({ session, machineId }) => this.api.commands(session, machineId));
+  }
+
   async listModels() {
-    const session = this.getState().selectedSession;
-    if (!session || session.archived === true) return [];
-    try {
-      return (await this.api.models(session, selectedMachineId(this.getState()))).models;
-    } catch (error) {
-      this.failedFor(session, error);
-      return [];
-    }
+    const result = await this.selectionRequest(async ({ session, machineId }) => (await this.api.models(session, machineId, this.modelReads.signal)).models);
+    return result.kind === "answered" ? result.value : [];
+  }
+
+  modelCatalog() {
+    return this.selectionRequest(async ({ session, machineId }) => (await this.api.modelCatalog(session, machineId, this.modelReads.signal)).models);
   }
 
   async listModelCatalog() {
-    const session = this.getState().selectedSession;
-    if (!session || session.archived === true) return [];
-    try {
-      return (await this.api.modelCatalog(session, selectedMachineId(this.getState()))).models;
-    } catch (error) {
-      this.failedFor(session, error);
-      return [];
-    }
+    const result = await this.modelCatalog();
+    return result.kind === "answered" ? result.value : [];
   }
 
   /**
@@ -2398,28 +2563,22 @@ export class SessionController {
     }
   }
 
-  async setModel(provider: string, modelId: string) {
-    const session = this.getState().selectedSession;
-    if (!session || session.archived === true) return;
-    const machineId = selectedMachineId(this.getState());
-    try {
-      const status = await this.api.setModel(session, provider, modelId, machineId);
-      this.applyStatus(status, "response");
-      await this.refreshAvailableThinkingLevels();
-    } catch (error) {
-      this.failedFor(session, error);
-    }
+  setModel(provider: string, modelId: string, scope: ModelChoiceScope = "remember") {
+    return this.changeModelChoice("model", ({ session, machineId }) => this.api.setModel(session, provider, modelId, machineId, scope));
+  }
+
+  thinkingLevels() {
+    return this.selectionRequest(async ({ session, machineId }) => (await this.api.thinkingLevels(session, machineId, this.modelReads.signal)).levels, "model");
   }
 
   async listThinkingLevels() {
-    const session = this.getState().selectedSession;
-    if (!session || session.archived === true) return [];
-    try {
-      return (await this.api.thinkingLevels(session, selectedMachineId(this.getState()))).levels;
-    } catch (error) {
-      this.failedFor(session, error);
-      return [];
-    }
+    const result = await this.thinkingLevels();
+    return result.kind === "answered" ? result.value : [];
+  }
+
+  private sameModel(model: SessionStatus["model"]): boolean {
+    const now = this.getState().status?.model;
+    return model?.provider === now?.provider && model?.id === now?.id;
   }
 
   /** Refresh the available thinking levels for the selected session's model. */
@@ -2434,21 +2593,31 @@ export class SessionController {
 
   /** Read the levels the selection's model offers; only the selection that asked shows them, or the failure. */
   private async readThinkingLevels(target: SelectedSessionRefreshTarget): Promise<Settled<unknown>["kind"]> {
-    const read = await settled(this.api.thinkingLevels(target.session, target.machineId));
-    if (!this.isCurrentRefreshTarget(target)) return read.kind;
+    const model = this.getState().status?.model;
+    const read = await settled(this.api.thinkingLevels(target.session, target.machineId, this.modelReads.signal));
+    if (!this.isCurrentRefreshTarget(target) || !this.sameModel(model)) return read.kind;
     if (read.kind === "failed") this.failedFor(target.session, read.error);
     this.setState({ availableThinkingLevels: read.kind === "answered" ? read.value.levels : [] });
     return read.kind;
   }
 
-  async setThinkingLevel(level: string) {
-    const session = this.getState().selectedSession;
-    if (!session || session.archived === true) return;
-    try {
-      this.applyStatus(await this.api.setThinkingLevel(session, level, selectedMachineId(this.getState())), "response");
-    } catch (error) {
-      this.failedFor(session, error);
-    }
+  setThinkingLevel(level: string, scope: ModelChoiceScope = "remember") {
+    return this.changeModelChoice("thinking", ({ session, machineId }) => this.api.setThinkingLevel(session, level, machineId, scope));
+  }
+
+  private changeModelChoice(choice: "model" | "thinking", request: (target: SelectedSessionRefreshTarget) => Promise<SessionStatus>) {
+    return this.selectionRequest(async (target) => {
+      const frames = this.frameClock;
+      const status = await request(target);
+      if (status.sessionId !== target.session.id) throw new Error("Model choice answered for another session.");
+      if (!this.isCurrentRefreshTarget(target)) return;
+      if (!this.statusReadIsStale(status, frames)) this.applyStatusRead(status, "response");
+      if (choice === "model" && this.isCurrentRefreshTarget(target)) await this.refreshAvailableThinkingLevels();
+    });
+  }
+
+  heardAt(machineId: string): number {
+    return this.socket.heardAt?.(machineId) ?? 0;
   }
 
   /** Ask the session socket to verify it is still alive; see SessionSocket. */
@@ -2487,7 +2656,10 @@ export class SessionController {
   private readonly outgoingRows: Readonly<Record<OperationKind, (record: PendingPrompt) => void>> = {
     message: (record) => { this.showSendingRow(record); },
     takeBack: () => undefined,
-    command: (record) => { this.issueCommandRow(record.scope.machineId, record.scope.sessionId, record.text.trim(), record.clientMessageId); },
+    command: (record) => {
+      this.issuedCommands.set(record.clientMessageId, record);
+      this.issueCommandRow(record.scope.machineId, record.scope.sessionId, record.text.trim(), record.clientMessageId);
+    },
     shell: (record) => { this.showSendingRow(record); },
   };
 
@@ -2566,12 +2738,7 @@ export class SessionController {
     try {
       const response = await close(session, machineId);
       if (!this.isCurrentSessionSelection(session.id, machineId, selectionSeq)) {
-        // The close is a statement about the session it was asked in, not
-        // about wherever the user has navigated to meanwhile: its fresh
-        // status still goes to the map the rows and the next selection read.
-        // The card state on screen belongs to the other session and stays
-        // untouched.
-        this.applyStatusToMap(response.sessionStatus);
+        this.applyStatusToMap(machineId, response.sessionStatus);
         return;
       }
       // When this call closed the dialog, it is settled right away; the
@@ -2620,8 +2787,9 @@ export class SessionController {
   }
 
   /** Write one session's fresh status into the shared map without touching the selected session's card state. */
-  private applyStatusToMap(status: SessionStatus): void {
+  private applyStatusToMap(machineId: string, status: SessionStatus): void {
     const state = this.getState();
+    if (this.disposed || selectedMachineId(state) !== machineId) return;
     this.setState({ sessionStatuses: { ...state.sessionStatuses, [status.sessionId]: status } });
   }
 
@@ -2642,17 +2810,20 @@ export class SessionController {
   async stopActiveWork(): Promise<QueuedSessionMessage[]> {
     const session = this.getState().selectedSession;
     if (!session) return [];
+    const machineId = selectedMachineId(this.getState());
+    const seq = this.selectionSeq;
     try {
-      const result = await this.api.abort(session, selectedMachineId(this.getState()), this.streamPositionSeen());
-      /** Ignored as stale: this page was behind. Level it, so the next press names the turn on screen. */
-      if (!result.aborted) void this.recheckTranscript();
+      const result = await this.api.abort(session, machineId, this.streamPositionSeen());
+      /** A stale Stop rechecks only its visit. Confirmed discards still belong to the same session on a later visit. */
+      if (!result.aborted && this.isCurrentVisit(session.id, machineId, seq)) void this.recheckTranscript();
+      if (!this.isSelectedSessionIdentity(session.id, machineId)) return result.discarded;
       for (const message of result.discarded) {
         if (message.clientMessageId === undefined) continue;
         this.setState({ messages: withdrawDeliveryLine(this.getState().messages, message.clientMessageId) });
       }
       return result.discarded;
     } catch (error) {
-      this.failedFor(session, error);
+      if (this.isCurrentVisit(session.id, machineId, seq)) this.failedFor(session, error);
       return [];
     }
   }
@@ -2799,7 +2970,7 @@ export class SessionController {
 
   private forgottenCreation(open: SessionInfo): boolean {
     if (isClientPendingStartSessionInfo(open)) return false;
-    if (!isCachedNewSessionInfo(open) && !this.createdHere.has(open.id)) return false;
+    if (!isCachedNewSessionInfo(open) && !this.createdHere.has(this.sessionCacheKey(open.id))) return false;
     if (!isTransientNewSessionInfo(open, this.statusForSession(open)) || open.messageCount !== 0) return false;
     return this.transcripts.cachedView(this.sessionCacheKey(open.id)).messages.length === 0;
   }
@@ -2919,12 +3090,13 @@ export class SessionController {
    * anywhere, so it is carried forward. The window ends at the tail, so the notices held while it
    * was trimmed show, and the tail's total holds every message the count below had counted, so the
    * count starts again. The tail's total is the daemon's: one below the merged total is written onto
-   * the window.
+   * the window. A `!` command's row is carried only while this browser's outbox still holds its
+   * record (`withoutSettledShellRows`).
    */
   private landTail(key: string, tail: SessionTranscriptTail, activity: SessionActivity | undefined): void {
     const merged = this.transcripts.mergeHistory(key, tail.page);
     const history = merged.messagePageTotal > tail.page.total ? this.notedTotalView(key, tail.page.total) : merged;
-    const carried = carryUnsettledForward(this.getState().messages, history.messages);
+    const carried = withoutSettledShellRows(carryUnsettledForward(this.getState().messages, history.messages), loadPendingPrompts(key));
     const messages = this.withParkedNotices(key, this.transcripts.seedStreamingPartial(carried, tail.stream.partial));
     this.setState({ ...history, messages, newerPendingCount: 0, activity });
   }
@@ -2985,6 +3157,11 @@ export class SessionController {
 
   private isCurrentRefreshTarget(target: SelectedSessionRefreshTarget): boolean {
     return this.isCurrentSessionSelection(target.session.id, target.machineId, target.selectionSeq);
+  }
+
+  private isCurrentVisit(sessionId: string, machineId: string, seq: number): boolean {
+    const now = this.getState();
+    return seq === this.selectionSeq && now.selectedSession?.id === sessionId && selectedMachineId(now) === machineId;
   }
 
   private isCurrentSessionSelection(sessionId: string, machineId: string, selectionSeq: number): boolean {
@@ -3109,13 +3286,13 @@ export class SessionController {
       return;
     }
 
-    this.createdHere.set(session.id, tempId);
+    this.createdHere.set(machineSessionKey(pending.machineId, session.id), tempId);
     const cachedSession = markCachedNewSessionInfo(session, pending.machineId, tempId);
     if (pending.ask === "create" || stillHeld) rememberCachedNewSession(cachedSession, pending.machineId);
     this.moveComposerState(pending.machineId, tempId, session.id);
     const state = this.getState();
     const current = this.isCurrentPendingStart(pending);
-    const wasSelected = state.selectedSession?.id === tempId || state.selectedSession?.id === session.id;
+    const wasSelected = selectedMachineId(state) === pending.machineId && (state.selectedSession?.id === tempId || state.selectedSession?.id === session.id);
     this.setState({
       ...(current ? { sessions: replacePendingSessionInList(state.sessions, tempId, cachedSession) } : {}),
       sessionActivities: omitSessionActivity(state.sessionActivities, tempId),
@@ -3405,7 +3582,7 @@ export class SessionController {
    */
   private remakeToken(session: SessionInfo, machineId: string): string | undefined {
     if (!supportsPiWebCapability(this.getState().machineRuntimes[machineId], PI_WEB_CAPABILITIES.sessionCreateRemakes)) return undefined;
-    return this.createdHere.get(session.id) ?? (isCachedNewSessionInfo(session) ? session.startupToken : undefined);
+    return this.createdHere.get(machineSessionKey(machineId, session.id)) ?? (isCachedNewSessionInfo(session) ? session.startupToken : undefined);
   }
 
   private markCachedNewSessionPersisted(session: SessionInfo): void {
@@ -3421,10 +3598,6 @@ export class SessionController {
    * reload while the bubble did not.
    */
   private applyCommandResult(result: CommandResult) {
-    if (result.type === "select") {
-      this.setState({ commandDialog: result });
-      return;
-    }
     if (result.type === "tree") {
       this.setState({ treeDialog: result.tree });
       return;
@@ -3518,7 +3691,11 @@ export class SessionController {
     const isSelected = state.selectedSession?.id === incoming.sessionId;
     const dialogRevision = isSelected ? incoming.pendingDialogsRevision : undefined;
     const dialogVerdict: ProjectionVerdict = dialogRevision === undefined ? "adopt" : this.dialogScope.projectionVerdict(dialogRevision, incoming.daemonInstanceId, source);
-    const status = dialogVerdict === "adopt" ? incoming : withOpenDialogs(incoming, state.pendingDialogs);
+    let status = dialogVerdict === "adopt" ? incoming : withOpenDialogs(incoming, state.pendingDialogs);
+    if (isSelected && status.queuedMessages.length > 0) {
+      const returned = this.localReturns(machineSessionKey(selectedMachineId(state), incoming.sessionId));
+      if (returned.size > 0) status = { ...status, queuedMessages: status.queuedMessages.filter((message) => message.clientMessageId === undefined || !returned.has(message.clientMessageId)) };
+    }
     const runtimeIdle = !status.isStreaming && !status.isCompacting && status.pendingMessageCount === 0;
     const messages = isSelected ? applyQueueToDelivery(state.messages, status.queuedMessages, sessionWorking(status)) : state.messages;
     const commandLedger = runtimeIdle ? settleIdleAwaitingCommands(state.commandLedger, machineSessionKey(selectedMachineId(state), status.sessionId), Date.now()) : state.commandLedger;
@@ -3587,6 +3764,8 @@ export class SessionController {
     this.transcripts.mergeHistory(machineSessionKey(machineId, session.id), page);
   }
 
+  private readonly refusalReturns = new Map<string, Promise<void>>();
+  private readonly refusalTakeovers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly verificationRetries = new Map<string, ReturnType<typeof setTimeout>>();
 
   /**
@@ -3653,27 +3832,39 @@ export class SessionController {
    * left - a take-back, a refusal, a loss - still reaches it.
    */
   private async askLedgerAboutUnsettledRows(session: SessionRef): Promise<LedgerAsk> {
-    const askedAbout = new Map<string, MessageDeliveryState>();
+    const machineId = selectedMachineId(this.getState());
+    const outboxKey = machineSessionKey(machineId, session.id);
+    const askedAbout = new Map<string, MessageDeliveryState | undefined>();
+    for (const id of reservedPromptIds(outboxKey, session.cwd)) askedAbout.set(id, undefined);
     for (const line of this.getState().messages) {
       const delivery = line.meta?.delivery;
-      if (delivery !== undefined && ASKED_ABOUT[delivery.state]) askedAbout.set(delivery.clientMessageId, delivery.state);
+      if (delivery === undefined) continue;
+      if (ASKED_ABOUT[delivery.state]) askedAbout.set(delivery.clientMessageId, delivery.state);
+      else askedAbout.delete(delivery.clientMessageId);
     }
     const open = [...askedAbout.keys()];
     if (open.length === 0) return LEDGER_ANSWERED;
-    const machineId = selectedMachineId(this.getState());
-    let outcomes: Record<string, string>;
+    let outcomes: Record<string, string> = {};
     try {
-      outcomes = await this.api.operationOutcomes(session, open, machineId);
+      for (let offset = 0; offset < open.length; offset += 200) {
+        const batch = await this.api.operationOutcomes(session, open.slice(offset, offset + 200), machineId);
+        outcomes = { ...outcomes, ...batch };
+      }
     } catch (error) {
       return ledgerUnreachable(error) ? { kind: "unreachable", miss: ledgerMiss(error) } : LEDGER_ANSWERED;
     }
-    if (this.getState().selectedSession?.id !== session.id || selectedMachineId(this.getState()) !== machineId) return LEDGER_ANSWERED;
-    const outboxKey = machineSessionKey(machineId, session.id);
+    if (this.disposed || !this.isSelectedSessionIdentity(session.id, machineId) || this.getState().selectedSession?.cwd !== session.cwd) return LEDGER_ANSWERED;
     for (const [clientMessageId, askedState] of askedAbout) {
       if (rowState(this.getState().messages, clientMessageId) !== askedState) continue;
+      /** No row is not proof of loss. Only an explicit refusal can return words from a reserve alone. */
+      if (askedState === undefined) {
+        const outcome = outcomes[clientMessageId];
+        if (outcome === "succeeded" || outcome === "consumed") retireConsumedMessage(outboxKey, clientMessageId);
+        if (outcome !== "failed" || heldWords(outboxKey, clientMessageId)?.scope.cwd !== session.cwd) continue;
+      }
       const steps: Readonly<Record<VerificationStep, () => void>> = {
         withdraw: () => { this.ledgerWithdrew(outboxKey, clientMessageId); },
-        cancel: () => { this.cancelMessage({ machineId, sessionId: session.id }, clientMessageId, "the agent refused it"); },
+        cancel: () => { this.refusedByAgent({ machineId, sessionId: session.id }, clientMessageId, "the agent refused it"); },
         resend: () => { this.ledgerLost(outboxKey, clientMessageId); },
         wait: () => undefined,
       };
@@ -3699,6 +3890,26 @@ export class SessionController {
   }
 
   /**
+   * Every page watching this session hears the refusal. Leave its reserve to the writer or its
+   * reload for one takeover interval from the refusal, not the send: a summary can take minutes.
+   */
+  private refusedByAgent(scope: ReturnScope, clientMessageId: string, reason: string): void {
+    const key = machineSessionKey(scope.machineId, scope.sessionId);
+    const held = heldWords(key, clientMessageId);
+    if (recordStanding(held?.writer) !== "anothers") {
+      this.cancelMessage(scope, clientMessageId, reason);
+      return;
+    }
+    this.finishCancelledMessage(scope, clientMessageId, reason, undefined);
+    const token = JSON.stringify([key, clientMessageId]);
+    if (this.refusalTakeovers.has(token)) return;
+    this.refusalTakeovers.set(token, setTimeout(() => {
+      this.refusalTakeovers.delete(token);
+      if (heldWords(key, clientMessageId) !== undefined) this.cancelMessage(scope, clientMessageId, reason);
+    }, TAKEOVER_MS));
+  }
+
+  /**
    * A message refused for good - by the machine's answer, or by the runtime after the machine took
    * it (docs/design/message-states.md, `cancelled`): the row goes, the words go back to the
    * composer, and a note after the waiting messages says why. Nothing offers Retry; sending the
@@ -3707,12 +3918,19 @@ export class SessionController {
   private cancelMessage(scope: ReturnScope, clientMessageId: string, reason: string): void {
     const key = machineSessionKey(scope.machineId, scope.sessionId);
     const held = heldWords(key, clientMessageId);
-    if (held === undefined || payloadInHand(held)) {
+    const earlier = this.refusalReturns.get(key);
+    if (held === undefined || (earlier === undefined && payloadInHand(held))) {
       this.finishCancelledMessage(scope, clientMessageId, reason, retireMessage(key, clientMessageId));
       return;
     }
+    /** A later text must not reach this draft before an earlier attachment comes back from IndexedDB. */
     reserveAcceptedPrompt(key, clientMessageId);
-    void loadPayload(held).then(loaded => { this.cancelledAfterLoad[loaded.kind](scope, clientMessageId, reason, loaded.record); });
+    const returned = (earlier ?? Promise.resolve()).then(async () => {
+      const loaded = await loadPayload(held).catch((): PayloadLoad => ({ kind: "unreadable", record: held }));
+      this.cancelledAfterLoad[loaded.kind](scope, clientMessageId, reason, loaded.record);
+    }).catch(() => { console.warn("PI WEB could not return a refused message to the composer"); });
+    this.refusalReturns.set(key, returned);
+    void returned.then(() => { if (this.refusalReturns.get(key) === returned) this.refusalReturns.delete(key); });
   }
 
   /**
@@ -3737,7 +3955,7 @@ export class SessionController {
     },
   };
 
-  private finishCancelledMessage(scope: ReturnScope, clientMessageId: string, reason: string, words: PendingPrompt | undefined, shortfall?: AttachmentShortfall): void {
+  private finishCancelledMessage(scope: ReturnScope, clientMessageId: string, reason: string, words: Pick<PendingPrompt, "text" | "attachments"> | undefined, shortfall?: AttachmentShortfall): void {
     if (this.isSelectedSessionIdentity(scope.sessionId, scope.machineId)) this.setState({ messages: withdrawDeliveryLine(this.getState().messages, clientMessageId) });
     const said = reason.endsWith(".") ? reason : `${reason}.`;
     this.noteUnder(scope, clientMessageId, words === undefined ? `Not sent: ${said}` : `Not sent: ${said} The words are back in the composer.`);
@@ -3831,7 +4049,7 @@ export class SessionController {
       this.retiredRecords.add(retired);
       const takeBack = loadPendingPrompts(key).find((record) => record.takeBackOf === taken);
       retireMessage(key, taken);
-      if (takeBack !== undefined && takeBack.attachmentsLost === undefined) this.noteUnder(takeBack.scope, taken, "Already with the agent; it could not be taken back.");
+      if (takeBack !== undefined && takeBack.attachmentsLost === undefined) this.noteUnder(takeBack.scope, taken, TOO_LATE_NOTE);
     }
   }
 
@@ -3932,17 +4150,29 @@ export class SessionController {
    */
   /** Rename a session, showing the name at once and taking it back when the machine refuses; whether the machine took it. */
   async renameSession(session: SessionInfo, name: string, machineId = selectedMachineId(this.getState())): Promise<boolean> {
-    const trimmed = name.trim();
-    if (trimmed === "") return false;
-    const previous = session.name;
-    this.applySessionName(session.id, trimmed);
+    if (name.trim() === "") return false;
     try {
-      await this.api.runCommand({ id: session.id, cwd: session.cwd }, `/name ${trimmed}`, machineId);
+      await this.changeSessionName(session, name, machineId);
       return true;
     } catch (error) {
-      this.applySessionName(session.id, previous);
-      this.failedFor(session, error);
+      if (!this.disposed && selectedMachineId(this.getState()) === machineId) this.failedFor(session, error);
+      else if (!this.disposed) this.setState(errorNoticePatch(error));
       return false;
+    }
+  }
+
+  async changeSessionName(session: SessionInfo, name: string, machineId: string): Promise<void> {
+    const trimmed = name.trim();
+    if (trimmed === "") throw new InstantRefusal("Enter a session name.");
+    const selected = () => !this.disposed && selectedMachineId(this.getState()) === machineId;
+    if (selected()) this.applySessionName(session.id, trimmed);
+    try {
+      const result = await this.api.runCommand({ id: session.id, cwd: session.cwd }, `/name ${trimmed}`, machineId);
+      if (result.type === "unsupported") throw new InstantRefusal(result.message);
+      if (result.type !== "done") throw new Error("The machine did not confirm the session name.");
+    } catch (error) {
+      if (selected()) this.applySessionName(session.id, session.name);
+      throw error;
     }
   }
 
@@ -3995,6 +4225,8 @@ export class SessionController {
     if (busFrame && streamed.selectedSession !== undefined) this.onStreamFrame?.({ machineId: selectedMachineId(streamed), sessionId: streamed.selectedSession.id }, event);
     if (busFrame || this.isStreamEventBelowWatermark(event)) return;
     if (streamed.selectedSession !== undefined) this.onStreamFrame?.({ machineId: selectedMachineId(streamed), sessionId: streamed.selectedSession.id }, event);
+    if (event.type === "message.append" && event.echo === true && event.clientMessageId !== undefined && streamed.selectedSession
+      && this.localReturns(machineSessionKey(selectedMachineId(streamed), streamed.selectedSession.id)).has(event.clientMessageId)) return;
 
     // Status and activity arrive once per token (the server republishes them on
     // every transcript event). Buffer them alongside high-frequency transcript
@@ -4059,7 +4291,7 @@ export class SessionController {
     if (event.type === "prompt.refused") {
       const current = this.getState();
       const selected = current.selectedSession;
-      if (selected !== undefined) this.cancelMessage({ machineId: selectedMachineId(current), sessionId: selected.id }, event.clientMessageId, event.message);
+      if (selected !== undefined) this.refusedByAgent({ machineId: selectedMachineId(current), sessionId: selected.id }, event.clientMessageId, event.message);
       return;
     }
     if (event.type === "prompt.accepted") {
@@ -4147,8 +4379,8 @@ export class SessionController {
   }
 
   /** Apply a status read that is not stale, and remember the position it was computed at. */
-  private applyStatusRead(status: SessionStatus): void {
-    this.applyStatus(status, "read");
+  private applyStatusRead(status: SessionStatus, source: ProjectionSource = "read"): void {
+    this.applyStatus(status, source);
     if (status.streamPosition !== undefined) this.statusPosition = { sessionId: status.sessionId, ...status.streamPosition };
   }
 
@@ -4627,6 +4859,60 @@ function parsedJson(raw: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+const TOO_LATE_NOTE = "Already with the agent; it could not be taken back.";
+
+function notTakenBackNote(reason: string): string {
+  return `It could not be taken back: ${reason}`;
+}
+
+function notRunNote(command: string, reason: string): string {
+  return `${command} was not run: ${reason}`;
+}
+
+/** What an overheard word is about (`SessionController.overheardSubject`). */
+type OverheardSubject =
+  | { readonly kind: "command"; readonly command: PendingPrompt }
+  | { readonly kind: OverheardRowKind; readonly scope: ReturnScope; readonly clientMessageId: string; readonly line: ChatLine }
+  | { readonly kind: "none" };
+
+const NOTHING_OVERHEARD: OverheardSubject = { kind: "none" };
+
+type OverheardRowKind = "takeBack" | "unsentTakeBack" | "shell" | "message";
+
+/** What a take-back's word is on, by the state of its message's row: one being taken back (this page pressed), or one still on its way (the take-back was written in another page). */
+const TAKE_BACK_ROW: Readonly<Record<MessageDeliveryState, OverheardRowKind | "none">> = {
+  takingBack: "takeBack",
+  sending: "unsentTakeBack",
+  received: "none",
+  queued: "none",
+  delivered: "none",
+};
+
+/**
+ * Which operation a word is on, for the row found under its identity, or none when the row does
+ * not wait for that word: a take-back's word is for its message's row (`TAKE_BACK_ROW`), a `!`
+ * command's for its row while it waits, a message's for a row still on its way. A row the
+ * machine's frames already moved on is theirs.
+ */
+function overheardRowKind(delivery: MessageDelivery, takeBack: boolean): OverheardRowKind | "none" {
+  if (takeBack) return TAKE_BACK_ROW[delivery.state];
+  if (delivery.shell === true) return deliveryWaiting(delivery.state) ? "shell" : "none";
+  return delivery.state === "sending" ? "message" : "none";
+}
+
+/** Whether a row being taken back stops waiting on an overheard word, and what is said under it. */
+type TakeBackOverheard = { readonly ends: false } | { readonly ends: true; readonly note?: string };
+
+const TAKE_BACK_APPLIED: Readonly<Record<OperationAppliedOutcome, TakeBackOverheard>> = {
+  takenBack: { ends: false },
+  tooLate: { ends: true, note: TOO_LATE_NOTE },
+  accepted: { ends: true },
+};
+
+function takeBackOverheard(word: OperationWord): TakeBackOverheard {
+  return word.status === "refused" ? { ends: true, note: notTakenBackNote(word.reason) } : TAKE_BACK_APPLIED[word.outcome];
 }
 
 /** The rows the daemon's ledger is asked about: ones the machine took (received, queued) that the transcript has not settled yet. */

@@ -35,7 +35,7 @@ Agentic development works better when the work environment is persistent. PI WEB
 - use a server, workstation or remote dev box as your agent runtime;
 - manage projects, workspaces, files, terminals, sessions and other machines from one web UI;
 - bring your Pi setup as it is: Pi packages, extensions, skills and prompt templates load in every session, and extensions' dialogs, notices and widgets show up in the browser ([Pi extensions under PI WEB](docs/pi-extensions.md));
-- extend the page with [PI WEB plugins](docs/plugins.md): pages, actions, labels, themes and transcript renderers, with an optional server half; Files, Git, Terminal and Goals are bundled plugins, and more install like any Pi package;
+- make it yours: add to the page with plugins, or build your own application on PI WEB Core ([Build on PI WEB](#build-on-pi-web));
 - work across machines in different places: put your home server, workstation, laptop and cloud dev boxes on one Tailscale tailnet, add them to one PI WEB page ([Machines](docs/machines.md)), and open each from any of your devices over HTTPS with [Tailscale Serve](docs/install.md#remote-access), without opening a port to the internet. Your phone, tablet and laptop reach the same sessions remotely wherever you are: start a task at your desk, then follow and answer it from your phone.
 
 Your browser is the control surface. The work stays where it can keep running. See [Remote-first development](docs/remote-first.md).
@@ -113,6 +113,55 @@ Session     a Pi Coding Agent chat running inside a workspace
 
 A typical flow: add a project, choose a workspace or git worktree, start a session, let the agent work, and come back later from any browser.
 
+## Build on PI WEB
+
+Extend PI WEB's page, build your own application, or extend the agent:
+
+| To | Write | Start here |
+|---|---|---|
+| add a page, an action, a theme or your own rendering of a tool call or message | a **PI WEB plugin**, with an optional server half | [Plugin authoring](docs/plugin-authoring.md) |
+| build a browser application with your own pages, navigation and layout | an application on **PI WEB Core** | [PI WEB Core](docs/core.md) |
+| give the agent a tool, a command or a hook | a **Pi extension** | [Pi's extension guide](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md), then [Pi extensions under PI WEB](docs/pi-extensions.md) |
+
+### Plugins
+
+Files, Git, Terminal and Goals are plugins that ship with PI WEB. Install others like any Pi package, from **Settings → Pi Packages** or with `pi install`. The [package list](docs/plugins.md#packages) has themes, dictation, background tasks, subagents, workflow cards and more.
+
+### Your own application
+
+PI WEB Core is a browser client library that uses the same runtime as PI WEB's own page. It follows machines, projects and sessions, sends messages, and recovers the updates a dropped connection missed; what is on screen is up to you. The optional [UI kit](docs/ui-kit.md) adds a session list and that page's transcript, composer, pickers and settings forms, each usable on its own.
+
+This is a whole application, with a session list, the live conversation and a message box:
+
+```js
+import { createPiWebClient } from "@gang-of-beads/pi-web/core";
+import { Composer } from "@gang-of-beads/pi-web/ui/composer";
+import { SessionList } from "@gang-of-beads/pi-web/ui/sessions";
+import { Transcript } from "@gang-of-beads/pi-web/ui/transcript";
+import "@gang-of-beads/pi-web/ui/tokens.css";
+
+const client = createPiWebClient();
+const list = new SessionList();
+const transcript = new Transcript();
+const composer = new Composer();
+
+list.client = client;
+list.machineId = "local";
+list.onSelect = (session) => client.fleet.openSession(session);
+client.conversation.onDidChange(() => {
+  transcript.visit = composer.visit = client.conversation.current();
+});
+
+list.style.maxHeight = "30vh";
+transcript.style.height = "50vh";
+document.body.className = "pi-web";
+document.body.append(list, transcript, composer);
+```
+
+Install the version of `@gang-of-beads/pi-web` your server runs, bundle this file, and serve the page on the same origin as PI WEB with its `<base>` set to PI WEB's address, trailing slash included: see [Start a client](docs/core.md#start-a-client).
+
+Run only plugins and applications you trust: they act with your access to PI WEB, and a plugin's server half runs as your user.
+
 ## Security
 
 PI WEB has no user accounts and assumes trusted users, repositories and server paths; it is not a sandbox or a multi-user platform. Keep it on localhost, a private network, an SSH tunnel or an authenticated reverse proxy, never directly on the public internet; an optional [access token](docs/install.md#require-an-access-token) adds a second layer. See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
@@ -123,10 +172,12 @@ PI WEB has no user accounts and assumes trusted users, repositories and server p
 - [Configuration](docs/config.md): config files, keys, environment variables, restart rules
 - [Machines](docs/machines.md): use several PI WEB machines from one page
 - [Remote-first development](docs/remote-first.md)
-- [Plugins](docs/plugins.md): PI WEB plugins and Pi packages
+- [Plugins](docs/plugins.md): install and manage PI WEB plugins and Pi packages
+- [Plugin authoring](docs/plugin-authoring.md), the [plugin API reference](docs/plugin-api.md) and [conventions](docs/plugin-conventions.md)
+- [PI WEB Core](docs/core.md) and the [UI kit](docs/ui-kit.md): build your own browser application
+- [Pi extensions under PI WEB](docs/pi-extensions.md)
 - [FAQ and troubleshooting](docs/faq.md)
-
-Plugins and packages maintained alongside PI WEB: [docs/plugins.md](docs/plugins.md#packages).
+- [Architecture](docs/architecture.md), for contributors
 
 ## Contributing
 

@@ -11,7 +11,7 @@ import { interactiveSurfaceStyles } from "./shared";
 @customElement("command-picker")
 export class CommandPicker extends LitElement {
   @property() override title = "Select";
-  @property({ attribute: false }) options: CommandOption[] = [];
+  @property({ attribute: false }) options: readonly CommandOption[] = [];
   @property({ attribute: false }) selectedValue?: string;
   @property({ attribute: false }) onPick?: (value: string) => void;
   @property({ attribute: false }) onCancel?: () => void;

@@ -47,6 +47,7 @@ export interface InstantTarget {
   readonly workspacePath: string | undefined;
   /** A Pi package's scope, which names it together with its source. */
   readonly packageScope?: PiPackageScope | undefined;
+  readonly adopt?: boolean;
   /** The removal state a workspace's provider warned about at the press, sent as it was: what the bar named is what is removed. */
   readonly workspaceRemovalPrecondition?: string | undefined;
 }

@@ -103,7 +103,7 @@ Legend: **Key**; **Props**; **States**; **Owner** (client / server, process); **
 - **Read**: `GET /api/machines/:m/projects/:id/workspaces` (`sessionDaemonWorkspaceCatalog.ts:65`, no deadline until P3); `statSync` per workspace on the web loop (`app.ts:139` [S §5.8]).
 - **Cache**: memory `workspacesByProjectId`, which becomes entries keyed by `(machine, project)`.
 - **Retention**: as in §1.3. **Shipped (P1 slice 2)**: `WorkspaceController` reads each `(machine, project)` listing through a `ScopedResource`.
-  - **Following**: the followed key is derived from the selection on every selection change, whoever wrote it (`PiWebApp.setState` calls `selectionChanged`). The shown project's lost reads retry, and a project left behind, including by a machine switch, stops being read.
+  - **Following**: the followed key is derived from the selection on every selection change, whoever wrote it (`ClientRuntime.setState` calls `selectionChanged`). The shown project's lost reads retry, and a project left behind, including by a machine switch, stops being read.
   - **One writer**: a private mirror is the only place a listing reaches the state. It keeps known rows through a lost read or a refusal, ends loading on any value, and shows a refusal as a notice in its own words.
   - **`selectProject`**: opens the preferred workspace when the answer lands, unless the reader has moved on (another project, another machine, or a workspace chosen meanwhile). It resolves whether it landed, so a route restore stops when the reader has moved on.
   - **Locating a session**: `locateAndApplySessionWorkspace` reads through the projects and workspaces resources (`whenAnswered`, §2.1). It asks every project at once, so a project that never answers cannot hide the owner.
@@ -193,7 +193,7 @@ Legend: **Key**; **Props**; **States**; **Owner** (client / server, process); **
 
 - **Key**: `(machineId, scope: global | sessionId)`.
 - **Props**: readyState, last frame time, cadence `min(20 s, max(3 s, 0.6·quietMs))` (`sessionEventHub.ts:39`), `KEEPALIVE_INTERVAL_MS = 20_000`.
-- **States**: D5 `connecting|open|closed|dead`; `socketLiveness.ts:3` verdict. Client 5 s liveness timer, skipped when hidden (`PiWebApp.ts:1111,1291`).
+- **States**: D5 `connecting|open|closed|dead`; `socketLiveness.ts:3` verdict. Client 5 s liveness timer, skipped when hidden (`ClientRuntime.start`, through the owner's `visible` port).
 - **Owner**: client `socketLiveness.ts` + socket code; daemon `SessionEventHub`; web `web/webSocketBridge.ts`.
 - **Backpressure**: the hub terminates a socket with >1 MiB buffered and logs nothing (`sessionEventHub.ts:334-348`); the bridge queues without a cap while CONNECTING (`webSocketBridge.ts:14-31`) [S §4.6]. **New**: one logged counter per drop reason.
 - **Presentation**: `dead` or backoff produces the row cause `link-down`.

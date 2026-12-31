@@ -79,10 +79,11 @@ interface CommandWaiter {
  * command the machine took resolves `waiting` after ten seconds without its handler's answer; the
  * promise of one still in this browser's outbox stays pending while the outbox keeps sending.
  *
- * Every tab of the profile sends every outbox, and the tab whose send settles first is the only one
- * that hears the machine's answer. So the wait also starts when the command is sent, and once the
- * command has left this browser's outbox without this page hearing the answer, it resolves
- * `waiting` too: every promise resolves once its command has left this browser's outbox.
+ * Every tab of the profile shares the outbox, and another tab takes a command over when this
+ * page's send has stood unanswered (outboxPage.ts): this page may then not hear the machine's
+ * answer. So the wait also starts when the command is sent, and once the command has left this
+ * browser's outbox without this page hearing the answer, it resolves `waiting` too: every promise
+ * resolves once its command has left this browser's outbox.
  *
  * The ids are kept for the page's life, after the promise resolved: the machine may hold the command
  * in its inbox for a while (a compaction, a settle), and it is the page's, not the reader's, so it

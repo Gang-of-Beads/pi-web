@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PiWebApp, restoreOpenedUnnamedSession } from "./PiWebApp";
+import { piWebAppMemberOwner } from "./piWebAppClient.testSupport";
 import type { Machine, Project, SessionInfo } from "../api";
 
 /**
@@ -70,7 +71,7 @@ function restoringTheWorkspaceLink(urlSearch: string) {
   const writes: unknown[] = [];
   replace(app, "updateUrl", (options: unknown) => { writes.push(options ?? {}); });
   replace(app, "restoreRouteMachine", () => Promise.resolve());
-  replace(app, "loadPluginsForSelectedMachine", () => Promise.resolve());
+  replace(piWebAppMemberOwner(app, "loadPluginsForSelectedMachine"), "loadPluginsForSelectedMachine", () => Promise.resolve());
   const toolRefreshed: { release?: () => void } = {};
   replace(app, "refreshRestoredWorkspaceTool", () => new Promise<void>((resolve) => { toolRefreshed.release = resolve; }));
   replace(member(app, "workspaces"), "selectProject", () => {

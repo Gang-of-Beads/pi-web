@@ -1,3 +1,4 @@
+import { notifyAll } from "./runtime/notifyAll";
 import { loadComposerAttachments, saveComposerAttachments } from "./composerAttachmentStore";
 import type { CapturedAttachment } from "./promptAttachmentCapture";
 
@@ -22,6 +23,34 @@ const reads = new Map<string, Promise<readonly CapturedAttachment[] | undefined>
 const readable = new Set<string>();
 const movedTo = new Map<string, string>();
 
+/** A history image can resolve after a later return. Its place is fixed at
+ * the tap, not the fetch, and is carried in memory only, never on the wire. */
+const returnOrder = Symbol("returnOrder");
+let latestReturn = 0;
+export function nextReturnOrder(): number {
+  return ++latestReturn;
+}
+
+export function insertAttachments<T extends CapturedAttachment>(current: readonly T[], files: readonly T[], order?: number): T[] {
+  if (order === undefined) return [...current, ...files];
+  const earlier = current.findIndex((file: T & { [returnOrder]?: number }) => (file[returnOrder] ?? -1) < order);
+  const at = earlier < 0 ? current.length : earlier;
+  return [...current.slice(0, at), ...files.map(file => ({ ...file, [returnOrder]: order })), ...current.slice(at)];
+}
+
+interface Arrival {
+  key: string;
+  files: readonly CapturedAttachment[];
+  order: number | undefined;
+}
+const listeners = new Set<(arrival: Arrival) => void>();
+
+/** Only additions from outside the mounted editor are announced. Its own mirrored hold must never echo back as a new attachment. */
+export function onComposerFiles(listener: (arrival: Arrival) => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 /** Hold a session's unsent attachments, replacing what was held for it; none clears the hold. */
 export function holdComposerAttachments(key: string, attachments: readonly CapturedAttachment[]): void {
   const target = forwarded(key);
@@ -30,10 +59,13 @@ export function holdComposerAttachments(key: string, attachments: readonly Captu
   if (readable.has(target)) saveComposerAttachments(target, attachments);
 }
 
-/** Add to a session's hold: a file that finished reading after the reader left the session. */
-export function addToHeldComposerAttachments(key: string, attachments: readonly CapturedAttachment[]): void {
+/** Returned messages precede the draft; files freshly picked while leaving follow it. */
+export function addToHeldComposerAttachments(key: string, attachments: readonly CapturedAttachment[], order?: number): void {
+  if (attachments.length === 0) return;
   const target = forwarded(key);
-  holdComposerAttachments(target, [...(held.get(target) ?? []), ...attachments]);
+  const current = held.get(target) ?? [];
+  holdComposerAttachments(target, insertAttachments(current, attachments, order));
+  notifyAll<Arrival>(listeners, { key: target, files: attachments, order }, "composer files");
 }
 
 /** Hand a session's held attachments to the composer switching to it and clear the entry; the composer's next update holds them again. */
@@ -61,7 +93,8 @@ export function restoreHeldComposerAttachments(key: string): Promise<readonly Ca
     readable.add(key);
     const target = forwarded(key);
     if (target !== key) saveComposerAttachments(key, []);
-    holdComposerAttachments(target, [...stored, ...(held.get(target) ?? [])]);
+    holdComposerAttachments(target, insertAttachments(held.get(target) ?? [], stored, 0));
+    if (stored.length > 0) notifyAll<Arrival>(listeners, { key: target, files: stored, order: 0 }, "composer files");
     return stored;
   });
   reads.set(key, read);

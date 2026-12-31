@@ -13,6 +13,8 @@ export interface TerminalCommandRunsRuntimeDependencies {
    * wants once the command has started. A reader who moved on meanwhile stays where they are (D8).
    */
   stillWanted?: () => () => boolean;
+  visit?: AbortSignal | undefined;
+  owner?: AbortSignal | undefined;
   pollIntervalMs?: number;
   setTimeout?: SetTimer;
   clearTimeout?: ClearTimer;
@@ -26,14 +28,26 @@ export function createTerminalCommandRunsRuntime(origin: string, deps: TerminalC
 
   return {
     async runCommand(input: RunTerminalCommandInput) {
+      deps.visit?.throwIfAborted();
+      deps.owner?.throwIfAborted();
       const wanted = deps.stillWanted?.();
       const run = await api.runTerminalCommand(origin, input);
-      if (input.open === true && (wanted?.() ?? true)) void deps.openTerminal(input.workspace, { terminalId: run.terminalId });
-      return { run, completed: waitForCommandRunCompletion(run, api, pollIntervalMs, setTimer, clearTimer) };
+      if (input.open === true && deps.visit?.aborted !== true && deps.owner?.aborted !== true && (wanted?.() ?? true)) void deps.openTerminal(input.workspace, { terminalId: run.terminalId });
+      const completed = waitForCommandRunCompletion(run, api, pollIntervalMs, setTimer, clearTimer, deps.owner);
+      void completed.catch(() => undefined);
+      return { run, completed };
     },
-    listCommandRuns: (filter?: TerminalCommandRunFilter) => api.listCommandRuns(filter),
-    getCommandRun: (runId: string) => api.getCommandRun(runId),
-    open: (options?: { terminalId?: string | undefined }) => { void deps.openTerminal(undefined, options); },
+    listCommandRuns: async (filter?: TerminalCommandRunFilter) => {
+      deps.visit?.throwIfAborted();
+      return api.listCommandRuns(filter);
+    },
+    getCommandRun: async (runId: string) => {
+      deps.visit?.throwIfAborted();
+      return api.getCommandRun(runId);
+    },
+    open: (options?: { terminalId?: string | undefined }) => {
+      if (deps.visit?.aborted !== true) void deps.openTerminal(undefined, options);
+    },
   };
 }
 
@@ -43,36 +57,33 @@ function waitForCommandRunCompletion(
   pollIntervalMs: number,
   setTimer: SetTimer,
   clearTimer: ClearTimer,
+  owner?: AbortSignal,
 ): Promise<TerminalCommandRun> {
   if (isTerminalCommandRunFinal(initialRun)) return Promise.resolve(initialRun);
   return new Promise((resolve, reject) => {
     let timer: TimerId | undefined;
     let settled = false;
 
-    const finish = (result: TerminalCommandRun) => {
+    const settle = (result: TerminalCommandRun | Error) => {
       if (settled) return;
       settled = true;
+      owner?.removeEventListener("abort", stop);
       if (timer !== undefined) clearTimer(timer);
-      resolve(result);
+      if (result instanceof Error) reject(result);
+      else resolve(result);
     };
-
-    const fail = (error: unknown) => {
-      if (settled) return;
-      settled = true;
-      if (timer !== undefined) clearTimer(timer);
-      reject(error instanceof Error ? error : new Error(String(error)));
-    };
-
+    const stop = () => { settle(new DOMException("Stopped observing the terminal command.", "AbortError")); };
     const poll = () => {
+      if (settled) return;
       void api.getCommandRun(initialRun.id).then((run) => {
-        if (run !== undefined && isTerminalCommandRunFinal(run)) {
-          finish(run);
-          return;
-        }
-        timer = setTimer(poll, pollIntervalMs);
-      }).catch(fail);
+        if (settled) return;
+        if (run === undefined) settle(new Error("The command record is unavailable. Its outcome is unknown."));
+        else if (isTerminalCommandRunFinal(run)) settle(run);
+        else timer = setTimer(poll, pollIntervalMs);
+      }).catch((error: unknown) => { settle(error instanceof Error ? error : new Error(String(error))); });
     };
-
+    if (owner?.aborted === true) { stop(); return; }
+    owner?.addEventListener("abort", stop, { once: true });
     timer = setTimer(poll, pollIntervalMs);
   });
 }

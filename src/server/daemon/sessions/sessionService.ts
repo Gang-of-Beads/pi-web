@@ -1,6 +1,7 @@
 import type {
   ExtensionDialogAnswer,
   ExtensionDialogCloseResponse,
+  ModelChoiceScope,
   SavedPromptAttachment,
   SessionBulkArchiveResponse,
   SessionBulkDeleteArchivedResponse,
@@ -109,12 +110,12 @@ export interface SessionRouteService {
   availableModels(ref: SessionRouteRef): Promise<ClientSessionModel[]>;
   /** The session machine's full available-model catalog with per-model enabled state, enabled models first. */
   modelCatalog(ref: SessionRouteRef): Promise<ClientSessionModelCatalogEntry[]>;
-  setModel(ref: SessionRouteRef, provider: string, modelId: string): Promise<ClientSessionStatus>;
+  setModel(ref: SessionRouteRef, provider: string, modelId: string, scope: ModelChoiceScope): Promise<ClientSessionStatus>;
   /** Add/remove one model to/from pi's enabled-models scope; returns the updated full catalog. */
   setModelEnabled(ref: SessionRouteRef, provider: string, modelId: string, enabled: boolean): Promise<ClientSessionModelCatalogEntry[]>;
   cycleModel(ref: SessionRouteRef, direction: "forward" | "backward"): Promise<ClientSessionStatus>;
   availableThinkingLevels(ref: SessionRouteRef): Promise<ClientThinkingLevel[]>;
-  setThinkingLevel(ref: SessionRouteRef, level: string): Promise<ClientSessionStatus>;
+  setThinkingLevel(ref: SessionRouteRef, level: string, scope: ModelChoiceScope): Promise<ClientSessionStatus>;
   cycleThinkingLevel(ref: SessionRouteRef): Promise<ClientSessionStatus>;
   commands(ref: SessionRouteRef): Promise<ClientCommand[]>;
   prompt(ref: SessionRouteRef, text: unknown, streamingBehavior?: unknown, attachments?: unknown, options?: { origin?: PromptOrigin; clientMessageId?: unknown; sentAt?: unknown; sequence?: unknown }): Promise<void>;

@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { PiWebApp } from "./PiWebApp";
+import { piWebAppMemberOwner } from "./piWebAppClient.testSupport";
 
 /**
  * An explicit theme pick wins outright. The owner chose Clay Paper under
@@ -11,15 +12,15 @@ import { PiWebApp } from "./PiWebApp";
  */
 describe("an explicit theme pick wins over the system preference", () => {
   it("turns auto off when a specific theme is chosen", () => {
-    const app = new PiWebApp();
-    Reflect.set(app, "themePreference", { themeId: "themes:clay-soft", auto: true });
-    Reflect.set(app, "applyPreferredTheme", () => undefined);
-    Reflect.set(app, "plugins", { getThemes: () => [{ id: "themes:clay-paper", name: "Clay Paper", description: "", order: 1, colorScheme: "light", tokens: {} }] });
+    const appearance = piWebAppMemberOwner(new PiWebApp(), "themePreference");
+    Reflect.set(appearance, "themePreference", { themeId: "themes:clay-soft", auto: true });
+    Reflect.set(appearance, "applyPreferredTheme", () => undefined);
+    Reflect.set(appearance, "sources", { themes: () => [{ id: "themes:clay-paper", name: "Clay Paper", description: "", order: 1, colorScheme: "light", tokens: {} }] });
 
-    const select: unknown = Reflect.get(app, "selectTheme");
+    const select: unknown = Reflect.get(appearance, "selectTheme");
     if (typeof select !== "function") throw new Error("selectTheme unavailable");
-    Reflect.apply(select, app, ["themes:clay-paper"]);
+    Reflect.apply(select, appearance, ["themes:clay-paper"]);
 
-    expect(Reflect.get(app, "themePreference")).toEqual({ themeId: "themes:clay-paper", auto: false });
+    expect(Reflect.get(appearance, "themePreference")).toEqual({ themeId: "themes:clay-paper", auto: false });
   });
 });

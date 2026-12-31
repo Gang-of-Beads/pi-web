@@ -168,11 +168,11 @@ export class ProjectRenameService {
     };
   }
 
-  async rename(projectId: string, name: string): Promise<ProjectRenameResult> {
+  async rename(projectId: string, name: string, expectedFrom?: string): Promise<ProjectRenameResult> {
     if (this.closed) throw new ProjectRenameRefusal("blocked", "The session daemon is stopping; rename once it is back.");
     const [busy] = this.machineBlockers();
     if (busy !== undefined) throw new ProjectRenameRefusal("blocked", `${busy.label}.`);
-    const running = this.renameNow(projectId, name);
+    const running = this.renameNow(projectId, name, expectedFrom);
     this.running = running;
     try {
       return await running;
@@ -308,9 +308,12 @@ export class ProjectRenameService {
     return this.running === undefined ? [] : [renameRunning()];
   }
 
-  private async renameNow(projectId: string, rawName: string): Promise<ProjectRenameResult> {
+  private async renameNow(projectId: string, rawName: string, expectedFrom?: string): Promise<ProjectRenameResult> {
     const project = await this.requireProject(projectId);
     const from = canonicalizeStoredCwd(project.path);
+    if (expectedFrom !== undefined && expectedFrom !== from) {
+      throw new ProjectRenameRefusal("blocked", "The project folder changed. Review its current location before renaming it.");
+    }
     const check = await this.nameCheck(rawName, from, project);
     if (check !== undefined) throw new ProjectRenameRefusal("name", check.message);
     const name = rawName.trim();

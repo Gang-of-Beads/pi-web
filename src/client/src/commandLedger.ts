@@ -76,6 +76,8 @@ export interface CommandLedgerEntry {
   readonly text: string;
   readonly state: CommandLedgerState;
   readonly issuedAt: number;
+  /** A command's outstanding question belongs to the same session and follows the row through a pending start. */
+  readonly choice?: Extract<CommandResult, { type: "select" }> | undefined;
   /** The key of the last row the page held when the command was issued, which the row is drawn after (D1, #226). */
   readonly afterRowKey?: string;
   /** Failure text, or a one-line result when the command produced one. */
@@ -123,8 +125,17 @@ export function settleCommand(
   outcome: CommandOutcome & { now: number },
 ): CommandLedgerEntry[] {
   return entries.map((row) => row.id === id && (commandFinished(outcome) || !commandFinished(row))
-    ? { ...row, state: outcome.state, settledAt: outcome.now, ...(outcome.resultText === undefined ? {} : { resultText: outcome.resultText }), ...(outcome.resultFormat === undefined ? {} : { resultFormat: outcome.resultFormat }), ...(outcome.resultFolded === undefined ? {} : { resultFolded: outcome.resultFolded }) }
+    ? { ...row, ...(row.choice === undefined ? {} : { choice: undefined }), state: outcome.state, settledAt: outcome.now, ...(outcome.resultText === undefined ? {} : { resultText: outcome.resultText }), ...(outcome.resultFormat === undefined ? {} : { resultFormat: outcome.resultFormat }), ...(outcome.resultFolded === undefined ? {} : { resultFolded: outcome.resultFolded }) }
     : row);
+}
+
+export function withCommandChoice(entries: readonly CommandLedgerEntry[], id: string, choice: CommandLedgerEntry["choice"]): CommandLedgerEntry[] {
+  return entries.map(row => row.id === id && row.state === "pending" ? { ...row, choice } : row);
+}
+
+/** Never replace an unanswered question with the next command's. */
+export function firstCommandChoice(entries: readonly CommandLedgerEntry[], key: string) {
+  return entries.find(row => row.sessionKey === key && row.choice !== undefined && !commandFinished(row));
 }
 
 /** Live work - pending, accepted or running - is never evicted to make room. */
@@ -133,8 +144,8 @@ export function commandFinished(row: Pick<CommandLedgerEntry, "state">): boolean
 }
 
 /** A row the daemon took and has not reported finished: it settles when the session goes idle. */
-function awaitsIdle(row: Pick<CommandLedgerEntry, "state">): boolean {
-  return row.state === "accepted" || row.state === "running";
+function awaitsIdle(row: Pick<CommandLedgerEntry, "state" | "choice">): boolean {
+  return row.choice === undefined && (row.state === "accepted" || row.state === "running");
 }
 
 /**

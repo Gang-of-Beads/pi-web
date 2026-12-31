@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialAppState, type AppState } from "../appState";
 import type { BrowserRealtimeEvent } from "../sessionSocket";
 import { PiWebApp } from "./PiWebApp";
+import { piWebAppMemberOwner } from "./piWebAppClient.testSupport";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -103,7 +104,8 @@ function isHandleRealtimeEvent(value: unknown): value is HandleRealtimeEvent {
 }
 
 function handleRealtimeEvent(app: PiWebApp, machineId: string, event: BrowserRealtimeEvent): void {
-  const method: unknown = Reflect.get(app, "handleRealtimeEvent");
-  if (!isHandleRealtimeEvent(method)) throw new Error("PiWebApp.handleRealtimeEvent is not callable");
-  method.call(app, machineId, event);
+  const client = piWebAppMemberOwner(app, "handleRealtimeEvent");
+  const method: unknown = Reflect.get(client, "handleRealtimeEvent");
+  if (!isHandleRealtimeEvent(method)) throw new Error("The client's handleRealtimeEvent is not callable");
+  method.call(client, machineId, event);
 }
