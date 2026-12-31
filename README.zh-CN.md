@@ -35,7 +35,7 @@ https://github.com/user-attachments/assets/35facc09-05c0-4452-90d7-8e033f8b6714
 - 把服务器、工作站或远程开发机作为 agent 的运行时；
 - 在同一个 Web 界面中管理项目、工作区、文件、终端、会话和其他机器；
 - 原样带上你的 Pi 配置：Pi 包、扩展、技能（skills）和提示模板在每个会话里照常加载，扩展的对话框、通知和小组件直接显示在浏览器里（[PI WEB 下的 Pi 扩展](docs/pi-extensions.md)）；
-- 用 [PI WEB 插件](docs/plugins.md)扩展页面：页面、操作、标签、主题和对话渲染器，还可以带一个服务端；Files、Git、Terminal 和 Goals 就是内置插件，更多插件像任何 Pi 包一样安装；
+- 按自己的需要改造：用插件给页面加功能，或基于 PI WEB Core 构建自己的应用（[在 PI WEB 上开发](#在-pi-web-上开发)）；
 - 跨地点使用多台机器：把家里的服务器、工作站、笔记本和云端开发机放进同一个 Tailscale tailnet，加到同一个 PI WEB 页面里（[机器](docs/machines.md)），再用 [Tailscale Serve](docs/install.md#remote-access) 让你的每台设备都能通过 HTTPS 打开它们，不用向公网开放任何端口。手机、平板、笔记本无论在哪都能远程打开同样的会话：在桌前开始的任务，路上用手机接着看、接着回复。
 
 浏览器是控制面，工作则留在能够持续运行的地方。参见[远程优先开发（Remote-first development）](docs/remote-first.md)。
@@ -121,6 +121,55 @@ Session     a Pi Coding Agent chat running inside a workspace
 
 典型流程：添加项目，选择工作区或 git worktree，启动会话，让 agent 工作，稍后再从任意浏览器回来。
 
+## 在 PI WEB 上开发
+
+可以扩展 PI WEB 的页面、构建自己的应用，或扩展 agent：
+
+| 你想做的事 | 写什么 | 从这里开始 |
+|---|---|---|
+| 给 PI WEB 加页面、操作、主题，或换一种方式显示工具调用和消息 | **PI WEB 插件**，可以带一个服务端 | [插件开发指南（Plugin authoring）](docs/plugin-authoring.md) |
+| 做一个自己的浏览器应用，页面、导航和布局都由你定 | 基于 **PI WEB Core** 的应用 | [PI WEB Core](docs/core.md) |
+| 给 agent 增加工具、命令或钩子 | **Pi 扩展** | 先看 [Pi 的扩展指南（Extensions）](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md)，再看 [PI WEB 下的 Pi 扩展（Pi extensions under PI WEB）](docs/pi-extensions.md) |
+
+### 插件
+
+Files、Git、Terminal 和 Goals 就是 PI WEB 自带的插件。其他插件的安装方式与 Pi 包相同：在 **Settings → Pi Packages** 里安装，或运行 `pi install`。[插件和包列表](docs/plugins.md#packages)里有主题、语音听写、后台任务、子 agent、工作流卡片等。
+
+### 你自己的应用
+
+PI WEB Core 是一个浏览器客户端库，与 PI WEB 自带页面使用同一套运行时。它跟踪机器、项目和会话，发送消息，并补回断线期间漏掉的更新；屏幕上显示什么由你决定。可选的 [UI Kit](docs/ui-kit.md) 提供一个会话列表，以及自带页面所用的对话记录、输入框、选择器和设置表单，每个都可以单独使用。
+
+下面就是一个完整的应用，包含会话列表、实时对话和输入框：
+
+```js
+import { createPiWebClient } from "@gang-of-beads/pi-web/core";
+import { Composer } from "@gang-of-beads/pi-web/ui/composer";
+import { SessionList } from "@gang-of-beads/pi-web/ui/sessions";
+import { Transcript } from "@gang-of-beads/pi-web/ui/transcript";
+import "@gang-of-beads/pi-web/ui/tokens.css";
+
+const client = createPiWebClient();
+const list = new SessionList();
+const transcript = new Transcript();
+const composer = new Composer();
+
+list.client = client;
+list.machineId = "local";
+list.onSelect = (session) => client.fleet.openSession(session);
+client.conversation.onDidChange(() => {
+  transcript.visit = composer.visit = client.conversation.current();
+});
+
+list.style.maxHeight = "30vh";
+transcript.style.height = "50vh";
+document.body.className = "pi-web";
+document.body.append(list, transcript, composer);
+```
+
+安装与服务器版本相同的 `@gang-of-beads/pi-web`，打包这个文件，让页面与 PI WEB 同源，并把页面的 `<base>` 设为 PI WEB 的地址（末尾要带斜杠）：参见[创建客户端（Start a client）](docs/core.md#start-a-client)。
+
+只运行你信任的插件和应用：它们以你的权限访问 PI WEB，插件的服务端还会以你的系统用户身份运行。
+
 ## 安全
 
 PI WEB 没有用户账户，并假定用户、代码仓库和服务器路径都是可信的；它不是沙箱，也不是多用户平台。请将它保持在 localhost、私有网络、SSH 隧道或经过身份验证的反向代理上，绝不要直接暴露在公网上；可选的[访问令牌（access token）](docs/install.md#require-an-access-token)可以再增加一层保护。威胁模型以及如何报告漏洞，参见 [SECURITY.md](SECURITY.md)。
@@ -131,10 +180,12 @@ PI WEB 没有用户账户，并假定用户、代码仓库和服务器路径都�
 - [配置（Configuration）](docs/config.md)：配置文件、配置键、环境变量、重启规则
 - [机器（Machines）](docs/machines.md)：在同一个页面中使用多台 PI WEB 机器
 - [远程优先开发（Remote-first development）](docs/remote-first.md)
-- [插件（Plugins）](docs/plugins.md)：PI WEB 插件和 Pi 包
+- [插件（Plugins）](docs/plugins.md)：安装和管理 PI WEB 插件与 Pi 包
+- [插件开发指南（Plugin authoring）](docs/plugin-authoring.md)、[插件 API 参考（plugin API reference）](docs/plugin-api.md)和[约定（conventions）](docs/plugin-conventions.md)
+- [PI WEB Core](docs/core.md) 和 [UI Kit](docs/ui-kit.md)：构建你自己的浏览器应用
+- [PI WEB 下的 Pi 扩展（Pi extensions under PI WEB）](docs/pi-extensions.md)
 - [常见问题与故障排查（FAQ and troubleshooting）](docs/faq.md)
-
-与 PI WEB 一同维护的插件和包：[docs/plugins.md](docs/plugins.md#packages)。
+- [架构（Architecture）](docs/architecture.md)，面向贡献者
 
 ## 参与贡献
 
@@ -145,4 +196,4 @@ PI WEB 没有用户账户，并假定用户、代码仓库和服务器路径都�
 MIT © 2026 Gang of Beads 贡献者。参见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
 
 <!-- zh-only -->
-> 本文译自英文版 [README.md](README.md)（对应上游提交 `09e8a3db`）。如有出入，以英文版为准。
+> 本文译自英文版 [README.md](README.md)。如有出入，以英文版为准。
