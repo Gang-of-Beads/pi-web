@@ -1,5 +1,5 @@
 import type { CSSResultGroup, TemplateResult } from "lit";
-import type { PiWebUpdateModes, FileSuggestion, ProjectFolderListing, ProjectFolderListingRequest, ForegroundToken, MessageRoleToken, PluginListModel, PluginReadFailure, LegacyThemeToken, SemanticSurfaceToken, ShapeTypographyToken, TerminalCommandRun, TerminalInfo, DeleteWorkspaceFileResponse, FileContentResponse, FileTreeResponse, JsonValue, MachineKind, MoveWorkspaceFileOptions, MoveWorkspaceFileResponse, PiWebStatusResponse, TerminalCommandRunHandle, WorkspaceProviderMetadata, WorkspaceRemovalPresentation, WorkspaceUploadBatchProgress, WorkspaceUploadCancelHandle, StagedFileRequest, StagedFileState, WriteWorkspaceFileOptions, WriteWorkspaceFileResponse, MachineConnection, PluginFleet, PluginMachineFacts, PluginSessionFacts, ListContext, ListItemAction, ListItemContext, ListKind, ListSection } from "./shared/pluginApiTypes.js";
+import type { PiWebUpdateModes, FileSuggestion, ProjectFolderListing, ProjectFolderListingRequest, ForegroundToken, MessageRoleToken, PluginListModel, PluginReadFailure, LegacyThemeToken, SemanticSurfaceToken, ShapeTypographyToken, TerminalCommandRun, TerminalInfo, DeleteWorkspaceFileResponse, FileContentResponse, FileTreeResponse, JsonValue, MachineKind, MoveWorkspaceFileOptions, MoveWorkspaceFileResponse, PiWebStatusResponse, TerminalCommandRunHandle, WorkspaceProviderMetadata, WorkspaceRemovalPresentation, WorkspaceUploadBatchProgress, WorkspaceUploadCancelHandle, StagedFileRequest, StagedFileState, WriteWorkspaceFileOptions, WriteWorkspaceFileResponse, MachineConnectionInput, PluginFleet, PluginMachineFacts, PluginSessionFacts, ListContext, ListItemAction, ListItemContext, ListKind, ListSection } from "./shared/pluginApiTypes.js";
 
 export type { ThemeToken } from "./shared/pluginApiTypes.js";
 export type { PiWebUpdateState } from "./shared/pluginApiTypes.js";
@@ -40,6 +40,7 @@ export type {
   ListSection,
   MachineAddedFact,
   MachineConnection,
+  MachineConnectionInput,
   MachineKind,
   MachineReachabilityChangedFact,
   MachineRemovedFact,
@@ -960,12 +961,19 @@ export interface PluginProjectCreateInput {
 }
 
 /** The add-machine dialog's submitted answer. */
-export interface MachineCreateInput {
+export interface MachineCreateInput extends Partial<MachineConnectionInput> {
   readonly name: string;
   readonly baseUrl: string;
-  readonly token?: string;
-  /** Where the page reaches the machine from; absent means through this server. */
-  readonly connectFrom?: MachineConnection;
+}
+
+/** One listed machine's connection, for the dialog that changes it. */
+export interface PluginMachineConnection {
+  readonly name: string;
+  readonly baseUrl: string;
+  /** How it is saved now, with the access token where this page holds it. */
+  readonly saved: MachineConnectionInput;
+  /** Save another connection. Resolves to the reason it did not go through, or undefined when it did. */
+  save: (connection: MachineConnectionInput) => Promise<string | undefined>;
 }
 
 /**
@@ -1057,6 +1065,11 @@ export interface PluginRuntimeContext {
   openMachine?: (machineId: string) => void | Promise<void>;
   /** Open the host's rename dialog for a machine. Absent on older hosts. */
   renameMachine?: (machineId: string) => void;
+  /**
+   * The connection of the machine the action is about: the one whose row opened it, else the selected
+   * one. Undefined for a machine without one (the local machine). Absent on older hosts.
+   */
+  machineConnection?: () => PluginMachineConnection | undefined;
   /** Directory suggestions below the typed path, on the selected machine. */
   projectDirectories: (query: string, signal: AbortSignal) => Promise<FileSuggestion[]>;
   /** Server-resolved existing trust for a raw path, on the selected machine. */

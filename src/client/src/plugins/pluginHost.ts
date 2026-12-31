@@ -13,7 +13,7 @@ import type { ClientPorts, ClientRuntime } from "../runtime/clientRuntime";
 import { sessionWorkSettled } from "../sessionWorkSettled";
 import { Appearance } from "./appearance";
 import { DialogQueue } from "./dialogQueue";
-import { loadExternalPlugins, type ExternalPluginLoadResult } from "./external";
+import { loadExternalPlugins, moduleNamed, type ExternalPluginLoadResult } from "./external";
 import { PluginFleetHost, type FleetMachineManagement } from "./pluginFleetHost";
 import { createPluginHostUi, type PluginDialogHost } from "./pluginHostUi";
 import { createPluginLoadRetry } from "./pluginLoadRetry";
@@ -277,7 +277,7 @@ export class PluginHost {
     if (machineId === LOCAL_MACHINE_ID) {
       await this.registerExternalPlugins("PI WEB plugins", LOCAL_MACHINE_ID, () => loadExternalPlugins("pi-web-plugins/manifest.json", {
         signal: this.lifetime.signal,
-        shouldLoadPlugin: (entry) => !this.registry.hasPlugin(entry.id) || this.modules.get(entry.id) !== entry.module,
+        shouldLoadPlugin: (entry) => !this.registry.hasPlugin(entry.id) || this.modules.get(entry.id) !== moduleNamed(entry.module),
         replacing: (entry) => this.modules.has(entry.id),
       }));
       return;
@@ -287,7 +287,7 @@ export class PluginHost {
     await this.registerExternalPlugins(`PI WEB plugins from ${machine.name}`, machineId, () => loadExternalPlugins(`api/machines/${encodeURIComponent(machineId)}/pi-web-plugins/manifest.json`, {
       machineId,
       signal: this.lifetime.signal,
-      shouldLoadPlugin: (entry) => (!this.registry.hasPlugin(machineScopedPluginId(machineId, entry.id)) || this.modules.get(machineScopedPluginId(machineId, entry.id)) !== entry.module)
+      shouldLoadPlugin: (entry) => (!this.registry.hasPlugin(machineScopedPluginId(machineId, entry.id)) || this.modules.get(machineScopedPluginId(machineId, entry.id)) !== moduleNamed(entry.module))
         && this.registry.shouldLoadRemotePlugin(entry.id, entry.machineSpecific),
       replacing: (entry) => this.modules.has(machineScopedPluginId(machineId, entry.id)),
     }));

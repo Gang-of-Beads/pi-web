@@ -40,6 +40,7 @@ const LIST_SCOPE: Readonly<Record<ListKind, ListContributionScope>> = {
 const SHELL_ACTION_OWNERS: Readonly<Record<ReservedActionId, string>> = {
   "add-project": "workspaces",
   "add-machine": "machines",
+  "machine-connection": "machines",
 };
 
 const LIST_KINDS: readonly ListKind[] = ["machines", "projects", "sessions"];

@@ -15,6 +15,8 @@ export interface StoredMachine {
   baseUrl: string;
   /** Absent means through this server: every entry from before browser-direct machines. */
   connectFrom?: ConnectFrom;
+  /** Auto: this server forwards for a page the machine does not answer. Kept only beside "browser". */
+  serverFallback?: boolean;
   token?: string;
   headers?: Record<string, string>;
   createdAt: string;
@@ -50,7 +52,7 @@ export class MachineStore {
     return (await this.read()).machines;
   }
 
-  async add(input: { name: string; baseUrl: string; connectFrom?: ConnectFrom; token?: string; headers?: Record<string, string> }): Promise<StoredMachine> {
+  async add(input: { name: string; baseUrl: string; connectFrom?: ConnectFrom; serverFallback?: boolean; token?: string; headers?: Record<string, string> }): Promise<StoredMachine> {
     const data = await this.read();
     const now = new Date().toISOString();
     const machine: StoredMachine = {
@@ -59,6 +61,7 @@ export class MachineStore {
       kind: "remote",
       baseUrl: input.baseUrl,
       ...(input.connectFrom === undefined ? {} : { connectFrom: input.connectFrom }),
+      ...(input.serverFallback === undefined ? {} : { serverFallback: input.serverFallback }),
       ...(input.token === undefined ? {} : { token: input.token }),
       ...(input.headers === undefined ? {} : { headers: input.headers }),
       createdAt: now,
@@ -92,7 +95,7 @@ export class MachineStore {
     return { alias: data.localAlias, updatedAt: undefined };
   }
 
-  async update(id: string, patch: Partial<Pick<StoredMachine, "name" | "baseUrl" | "connectFrom" | "token" | "headers">>): Promise<StoredMachine | undefined> {
+  async update(id: string, patch: Partial<Pick<StoredMachine, "name" | "baseUrl" | "connectFrom" | "serverFallback" | "token" | "headers">>): Promise<StoredMachine | undefined> {
     const data = await this.read();
     const index = data.machines.findIndex((machine) => machine.id === id);
     if (index < 0) return undefined;
@@ -155,7 +158,9 @@ function parseStoredMachine(value: unknown): StoredMachine {
   const headers = optionalStringRecord(value["headers"], "headers");
   const connectFrom = value["connectFrom"];
   if (connectFrom !== undefined && !isConnectFrom(connectFrom)) throw new Error("Invalid machine connectFrom");
-  return { id, name, kind, baseUrl, createdAt, updatedAt, ...(connectFrom === undefined ? {} : { connectFrom }), ...(token === undefined ? {} : { token }), ...(headers === undefined ? {} : { headers }) };
+  const serverFallback = value["serverFallback"];
+  if (serverFallback !== undefined && typeof serverFallback !== "boolean") throw new Error("Invalid machine serverFallback");
+  return { id, name, kind, baseUrl, createdAt, updatedAt, ...(connectFrom === undefined ? {} : { connectFrom }), ...(serverFallback === undefined ? {} : { serverFallback }), ...(token === undefined ? {} : { token }), ...(headers === undefined ? {} : { headers }) };
 }
 
 

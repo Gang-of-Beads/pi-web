@@ -1,12 +1,13 @@
 import type { PiWebPlugin } from "@gang-of-beads/pi-web/plugin-api";
-import { openAddMachineDialog } from "./addMachineDialog";
+import { openAddMachineDialog, openMachineConnectionDialog } from "./addMachineDialog";
 import { rememberMachinesHost } from "./hostUi";
 
 /**
  * The machine fleet's actions as a plugin. The Navigate page lists the machines itself; this
  * module brings the add dialog, which opens through the shell's dialog seam behind the reserved
- * `add-machine` action (the same handoff the add-project dialog uses), and the refresh, open and
- * remove actions for the selected machine. Its machines section was removed with the
+ * `add-machine` action (the same handoff the add-project dialog uses), the dialog that changes how a
+ * machine is reached behind `machine-connection`, and the refresh, open and remove actions for the
+ * selected machine. Its machines section was removed with the
  * `machineSections` contribution, which no surface rendered (B47).
  */
 
@@ -40,6 +41,17 @@ const machinesPlugin: PiWebPlugin = {
             group: "Machine",
             enabled: (runtimeContext) => runtimeContext.state.selectedMachine?.kind === "remote" && runtimeContext.openMachine !== undefined,
             run: (runtimeContext) => { void runtimeContext.openMachine?.(runtimeContext.state.selectedMachine?.id ?? "local"); },
+          },
+          {
+            id: "machine-connection",
+            title: "Change selected machine's connection",
+            description: "Reach the selected remote PI WEB from this browser, through this server, or whichever works",
+            group: "Machine",
+            enabled: (runtimeContext) => runtimeContext.machineConnection?.() !== undefined,
+            run: (runtimeContext) => {
+              const connection = runtimeContext.machineConnection?.();
+              if (connection !== undefined) openMachineConnectionDialog(connection);
+            },
           },
           {
             id: "remove-machine",

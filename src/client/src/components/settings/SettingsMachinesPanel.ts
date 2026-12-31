@@ -27,6 +27,8 @@ export class SettingsMachinesPanel extends LitElement {
   @property({ attribute: false }) onAdd?: () => void;
   @property({ attribute: false }) onRename?: (machine: Machine, name: string) => void | Promise<void>;
   @property({ attribute: false }) onRemove?: (machine: Machine) => void | Promise<void>;
+  /** Opens the dialog that changes how a machine is reached; absent where the host has none. */
+  @property({ attribute: false }) onConnection?: (machine: Machine) => void;
   @property({ attribute: false }) fleetReport?: PiWebFleetReport;
   /** Each fleet machine's own PI WEB status read, by machine id. */
   @property({ attribute: false }) fleetStatuses: Readonly<Record<string, FleetStatusRead>> = {};
@@ -95,6 +97,7 @@ export class SettingsMachinesPanel extends LitElement {
           <div class="machine-card-actions">
             <button type="button" @click=${() => { this.startRename(machine); }}>Rename</button>
             ${machine.kind === "remote" ? html`
+              ${this.onConnection === undefined ? null : html`<button type="button" @click=${() => this.onConnection?.(machine)}>Connection…</button>`}
               <button type="button" class="danger" @click=${() => void this.onRemove?.(machine)}>Remove</button>
             ` : null}
           </div>
@@ -134,7 +137,7 @@ export class SettingsMachinesPanel extends LitElement {
     .machine-kind { color: var(--pi-muted); font-size: var(--pi-text-2xs); font-weight: var(--pi-weight-semibold); }
     .machine-card-name { font-weight: var(--pi-weight-semibold); overflow-wrap: anywhere; }
     .machine-card-sub { color: var(--pi-muted); font-size: var(--pi-text-2xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .machine-card-actions { display: flex; gap: var(--pi-space-3); margin-top: auto; }
+    .machine-card-actions { display: flex; flex-wrap: wrap; gap: var(--pi-space-3); margin-top: auto; }
     .machine-card-actions button { border: 1px solid var(--pi-border); border-radius: var(--pi-radius-sm); background: transparent; color: var(--pi-text); padding: var(--pi-space-2) var(--pi-space-4); font-size: var(--pi-text-xs); cursor: pointer; }
     .machine-card-actions button.danger { color: var(--pi-danger); }
     .rename-form { display: grid; gap: var(--pi-space-3); }

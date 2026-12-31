@@ -11,6 +11,7 @@ import type {
   JsonPrimitive,
   JsonValue,
   MachineConnection,
+  MachineConnectionInput,
   MachineKind,
   MoveWorkspaceFileOptions,
   MoveWorkspaceFileResponse,
@@ -53,6 +54,7 @@ export type {
   JsonPrimitive,
   JsonValue,
   MachineConnection,
+  MachineConnectionInput,
   MachineKind,
   MoveWorkspaceFileOptions,
   MoveWorkspaceFileResponse,
@@ -135,6 +137,13 @@ export interface Machine {
   baseUrl?: string;
   /** Absent means through the server: entries from before browser-direct, and the local machine. */
   connectFrom?: MachineConnection;
+  /**
+   * With `connectFrom: "browser"`, the machine is saved as Auto: this PI WEB forwards for a page the
+   * machine does not answer (docs/design/browser-direct-machines.md, "Auto"). A field of its own rather
+   * than a third connection, because a PI WEB or a tab from before Auto refuses a connection it does not
+   * know and loses the whole list with it; without this field it keeps the machine as This browser.
+   */
+  serverFallback?: boolean;
   /**
    * The token this machine's access gate wants, present only for a machine this page reaches itself:
    * a request across origins carries no cookie, so the page puts the token in the path of every URL

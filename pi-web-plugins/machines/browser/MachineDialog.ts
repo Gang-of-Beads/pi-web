@@ -1,11 +1,47 @@
-import { LitElement, css, html } from "lit";
+import { LitElement, css, html, type PropertyValues } from "lit";
 import { property, query, state } from "lit/decorators.js";
-import type { MachineCreateInput } from "@gang-of-beads/pi-web/plugin-api";
+import type { MachineConnectionInput, MachineCreateInput, PluginMachineConnection } from "@gang-of-beads/pi-web/plugin-api";
 import { renderHostCloseIcon, adoptMachinesHostStyles } from "./hostUi";
 import { keyBelongsToInputMethod } from "./inputMethodKey";
-import { approvalUrl, PairingError, readPairing, requestAccess, type PairingRequest, type PairingState } from "./pairing";
+import { approvalUrl, PairingError, readPairing, requestAccess, type PairingMachine, type PairingRequest, type PairingState } from "./pairing";
 
-type ConnectFrom = "browser" | "server";
+type ConnectionChoice = "auto" | "browser" | "server";
+
+interface ConnectionChoiceView {
+  readonly label: string;
+  readonly hint: (name: string) => string;
+  /** How the choice is saved: Auto is a machine reached from the browser that this PI WEB may stand in for. */
+  readonly saved: Required<Pick<MachineConnectionInput, "connectFrom" | "serverFallback">>;
+  /** What the submit key does and says it is doing, for a new machine and for a listed one. */
+  readonly submit: { readonly add: readonly [idle: string, busy: string]; readonly change: readonly [idle: string, busy: string] };
+}
+
+const CHOICES: Readonly<Record<ConnectionChoice, ConnectionChoiceView>> = {
+  auto: {
+    label: "Auto",
+    hint: (name) => `This device talks to ${name} directly when it can, and through this PI WEB when it cannot.`,
+    saved: { connectFrom: "browser", serverFallback: true },
+    submit: { add: ["Add machine", "Adding…"], change: ["Save", "Saving…"] },
+  },
+  browser: {
+    label: "This browser",
+    hint: (name) => `This device talks to ${name} directly; ${name} asks you to approve this page once. A machine that requires an access token wants it below.`,
+    saved: { connectFrom: "browser", serverFallback: false },
+    submit: { add: ["Request access", "Asking…"], change: ["Request access", "Asking…"] },
+  },
+  server: {
+    label: "This server",
+    hint: (name) => `This PI WEB talks to ${name} for every device that opens it.`,
+    saved: { connectFrom: "server", serverFallback: false },
+    submit: { add: ["Add machine", "Adding…"], change: ["Save", "Saving…"] },
+  },
+};
+
+const CHOICE_ORDER: readonly ConnectionChoice[] = ["auto", "browser", "server"];
+
+function choiceOf(saved: MachineConnectionInput): ConnectionChoice {
+  return saved.connectFrom === "browser" && saved.serverFallback === true ? "auto" : saved.connectFrom;
+}
 
 /**
  * Where a pairing stands at each poll, decided by `pairingStep` and carried out by the dialog's
@@ -23,11 +59,6 @@ function pairingStep(current: PairingRequest | undefined): PairingStep {
   return current === undefined ? "gone" : STEP_BY_STATE[current.state];
 }
 
-const CONNECT_FROM_HINT: Readonly<Record<ConnectFrom, (name: string) => string>> = {
-  browser: (name) => `This device talks to ${name} directly; ${name} asks you to approve this page once. A machine that requires an access token wants it below.`,
-  server: (name) => `This PI WEB talks to ${name} for every device that opens it.`,
-};
-
 const POLL_EVERY_TICKS = 2;
 const TICK_MS = 1000;
 
@@ -39,7 +70,11 @@ const TICK_MS = 1000;
  * A machine reached from this browser is paired first (pairing.ts): the dialog
  * asks the machine for access, shows the code and a link to the machine's own
  * approval page, and adds the machine once the reader approved it there
- * (docs/design/browser-direct-machines.md, mockups approved 2026-10-13).
+ * (docs/design/browser-direct-machines.md, mockups approved 2026-10-13). Auto asks too, since only an
+ * approved page reaches the machine itself, and lets the reader go on without the approval.
+ *
+ * With `existing` set it is the form that changes how a listed machine is reached: the same choice and
+ * the same pairing, without the address and the name.
  */
 export class MachineDialog extends LitElement {
   protected override createRenderRoot(): HTMLElement | DocumentFragment {
@@ -50,11 +85,13 @@ export class MachineDialog extends LitElement {
 
   @property({ attribute: false }) onSubmit?: (input: MachineCreateInput) => Promise<string | undefined>;
   @property({ attribute: false }) onCancel?: () => void;
+  /** The listed machine whose connection is changed; absent for a new machine. */
+  @property({ attribute: false }) existing?: PluginMachineConnection;
 
   @state() private url = "";
   @state() private name = "";
   @state() private token = "";
-  @state() private connectFrom: ConnectFrom = "browser";
+  @state() private choice: ConnectionChoice = "auto";
   @state() private submitting = false;
   /** The request for access while it waits on the machine; the dialog shows its code. */
   @state() private pairing: PairingRequest | undefined = undefined;
@@ -71,6 +108,23 @@ export class MachineDialog extends LitElement {
 
   private nameEdited = false;
   private previousSuggestedName = "";
+
+  protected override willUpdate(changed: PropertyValues<this>): void {
+    if (!changed.has("existing") || this.existing === undefined) return;
+    this.url = this.existing.baseUrl;
+    this.name = this.existing.name;
+    this.choice = choiceOf(this.existing.saved);
+  }
+
+  /**
+   * The pressed button is disabled while the machine answers and leaves with its step, and the focus
+   * goes with it, for a disabled button only after this update. Keys reach the dialog only from inside
+   * it, so the form itself then takes the focus.
+   */
+  protected override updated(): void {
+    const losing = document.activeElement === document.body || this.shadowRoot?.activeElement?.matches(":disabled") === true;
+    if (losing) this.renderRoot.querySelector("form")?.focus();
+  }
 
   private handleUrlInput(event: InputEvent): void {
     if (!(event.target instanceof HTMLInputElement)) return;
@@ -94,8 +148,8 @@ export class MachineDialog extends LitElement {
     this.reaching = new AbortController();
   }
 
-  private chooseConnection(connectFrom: ConnectFrom): void {
-    this.connectFrom = connectFrom;
+  private chooseConnection(choice: ConnectionChoice): void {
+    this.choice = choice;
     this.submitError = undefined;
   }
 
@@ -125,14 +179,14 @@ export class MachineDialog extends LitElement {
   private async submit(): Promise<void> {
     const input = this.validInput();
     if (input === undefined || this.submitting) return;
-    if (this.connectFrom === "browser") {
+    if (input.connectFrom === "browser") {
       await this.askForAccess(input);
       return;
     }
-    await this.add(input);
+    await this.save(input);
   }
 
-  private async add(input: MachineCreateInput): Promise<void> {
+  private async save(input: MachineCreateInput): Promise<void> {
     this.submitting = true;
     try {
       const failure = await this.onSubmit?.(input);
@@ -148,19 +202,27 @@ export class MachineDialog extends LitElement {
     this.submitError = undefined;
     this.pairingDenied = false;
     try {
-      const answer = await requestAccess(input, location.host, this.reaching.signal);
+      const answer = await requestAccess(this.asked(input), location.host, this.reaching.signal);
       if (!this.isConnected) return;
       if (answer.kind === "approved") {
-        await this.add(input);
+        await this.save(input);
         return;
       }
       this.pairing = answer.request;
       this.startWaiting(input);
     } catch (error) {
-      if (this.isConnected) this.submitError = error instanceof PairingError ? error.message : String(error);
+      if (!this.isConnected) return;
+      if (input.serverFallback === true && error instanceof PairingError && error.kind === "no-direct-way") await this.save(input);
+      else this.submitError = error instanceof PairingError ? error.message : String(error);
     } finally {
       if (this.isConnected) this.submitting = false;
     }
+  }
+
+  /** The machine as it is asked: with the token typed here, or the one this page holds for a listed machine. */
+  private asked(input: MachineCreateInput): PairingMachine {
+    const token = input.token ?? this.existing?.saved.token;
+    return { baseUrl: input.baseUrl, ...(token === undefined ? {} : { token }) };
   }
 
   /** The machine never pushes pairing state to this page, so the dialog ticks the countdown locally and polls the request's state. */
@@ -182,8 +244,8 @@ export class MachineDialog extends LitElement {
     if (pairing === undefined) return;
     this.ticks += 1;
     const polls = this.ticks % POLL_EVERY_TICKS === 0;
-    const current = polls ? await readPairing(input, pairing.id, this.reaching.signal).catch(() => pairing) : pairing;
-    if (this.pairing?.id !== pairing.id) return;
+    const current = polls ? await readPairing(this.asked(input), pairing.id, this.reaching.signal).catch(() => pairing) : pairing;
+    if (this.pairing?.id !== pairing.id || this.pairing.state !== "pending") return;
     this.pairingSteps[pairingStep(current)]({ input, current });
   }
 
@@ -192,7 +254,7 @@ export class MachineDialog extends LitElement {
     approved: ({ input, current }) => {
       this.pairing = current;
       this.stopWaiting();
-      void this.add(input);
+      void this.save(input);
     },
     denied: () => {
       this.stopWaiting();
@@ -208,6 +270,12 @@ export class MachineDialog extends LitElement {
     void this.askForAccess(input);
   }
 
+  /** Auto without the approval: this PI WEB forwards until the machine approves the page, which its open request still allows. */
+  private continueWithoutApproval(input: MachineCreateInput): void {
+    this.backToForm();
+    void this.save(input);
+  }
+
   private backToForm(): void {
     this.stopWaiting();
     this.pairing = undefined;
@@ -219,7 +287,7 @@ export class MachineDialog extends LitElement {
     const name = this.name.trim();
     if (baseUrl === "" || name === "" || machineBaseUrlValidationMessage(baseUrl) !== undefined) return undefined;
     const token = this.token.trim();
-    return { name, baseUrl, connectFrom: this.connectFrom, ...(token === "" ? {} : { token }) };
+    return { name, baseUrl, ...CHOICES[this.choice].saved, ...(token === "" ? {} : { token }) };
   }
 
   override render() {
@@ -230,49 +298,67 @@ export class MachineDialog extends LitElement {
 
   private renderForm() {
     const hasUrl = this.url.trim() !== "";
-    const urlError = hasUrl ? machineBaseUrlValidationMessage(this.url) : undefined;
     const canSubmit = this.validInput() !== undefined && !this.submitting;
-    const name = this.name.trim() === "" ? "the machine" : this.name.trim();
-    const submitWords = this.connectFrom === "browser" ? (this.submitting ? "Asking…" : "Request access") : (this.submitting ? "Adding…" : "Add machine");
+    const [idle, busy] = CHOICES[this.choice].submit[this.existing === undefined ? "add" : "change"];
     return html`
-      <form @submit=${(event: SubmitEvent) => { this.handleSubmit(event); }} @keydown=${(event: KeyboardEvent) => { this.handleKeyDown(event); }}>
+      <form tabindex="-1" @submit=${(event: SubmitEvent) => { this.handleSubmit(event); }} @keydown=${(event: KeyboardEvent) => { this.handleKeyDown(event); }}>
         <header>
-          <strong>Add machine</strong>
+          <strong>${this.existing === undefined ? "Add machine" : `Connection to ${this.existing.name}`}</strong>
           <button type="button" @click=${() => { this.onCancel?.(); }} aria-label="Close">${renderHostCloseIcon()}</button>
         </header>
         <div class="body">
           ${this.submitError === undefined ? null : html`<div class="dialog-error" role="alert">${this.submitError}</div>`}
-          <label>
-            Remote PI WEB URL
-            <input name="baseUrl" type="url" .value=${this.url} @input=${(event: InputEvent) => { this.handleUrlInput(event); }} placeholder="http://dev-box.local:8504" autocomplete="url" inputmode="url" />
-          </label>
-          <small class=${urlError === undefined ? "hint" : "field-error"}>${urlError ?? "Enter the reachable base URL first, including http:// or https://."}</small>
-          ${hasUrl ? html`
-            <label>
-              Machine name
-              <input name="name" type="text" .value=${this.name} @input=${(event: InputEvent) => { this.handleNameInput(event); }} placeholder=${this.previousSuggestedName || "Dev Box"} autocomplete="off" />
-            </label>
-            <small class="hint">Suggested from the URL. Edit it to use a friendlier sidebar label.</small>
-            <div class="connect-from">
-              <span class="label" id="connect-from-label">Connect from</span>
-              <div class="segments" role="radiogroup" aria-labelledby="connect-from-label">
-                ${(["browser", "server"] as const).map((choice) => html`<button type="button" role="radio" aria-checked=${this.connectFrom === choice ? "true" : "false"} class=${this.connectFrom === choice ? "segment chosen" : "segment"} @click=${() => { this.chooseConnection(choice); }}>${choice === "browser" ? "This browser" : "This server"}</button>`)}
-              </div>
-              <small class="hint">${CONNECT_FROM_HINT[this.connectFrom](name)}</small>
-            </div>
-            <label>
-              Access token <span class="optional">optional</span>
-              <input name="token" type="password" .value=${this.token} @input=${(event: InputEvent) => { this.handleTokenInput(event); }} placeholder="Leave blank if the remote machine does not require one" autocomplete="off" />
-            </label>
-            <small class="hint">The remote PI WEB's access token. A page cannot sign in to a machine it reaches itself - its cookie does not cross - so this is how the token travels.</small>
-          ` : html`<p class="hint intro">After you enter a URL, PI WEB will suggest a machine name and how to connect to it.</p>`}
+          ${this.existing === undefined ? this.renderAddress(hasUrl) : html`<p class="hint intro address">${this.existing.baseUrl}</p>`}
+          ${hasUrl ? this.renderConnection() : html`<p class="hint intro">After you enter a URL, PI WEB will suggest a machine name and how to connect to it.</p>`}
         </div>
         <footer>
           <button type="button" @click=${() => { this.onCancel?.(); }}>Cancel</button>
-          <button class="primary" type="submit" ?disabled=${!canSubmit}>${submitWords}</button>
+          <button class="primary" type="submit" ?disabled=${!canSubmit}>${this.submitting ? busy : idle}</button>
         </footer>
       </form>
     `;
+  }
+
+  private renderAddress(hasUrl: boolean) {
+    const urlError = hasUrl ? machineBaseUrlValidationMessage(this.url) : undefined;
+    return html`
+      <label>
+        Remote PI WEB URL
+        <input name="baseUrl" type="url" .value=${this.url} @input=${(event: InputEvent) => { this.handleUrlInput(event); }} placeholder="http://dev-box.local:8504" autocomplete="url" inputmode="url" />
+      </label>
+      <small class=${urlError === undefined ? "hint" : "field-error"}>${urlError ?? "Enter the reachable base URL first, including http:// or https://."}</small>
+      ${hasUrl ? html`
+        <label>
+          Machine name
+          <input name="name" type="text" .value=${this.name} @input=${(event: InputEvent) => { this.handleNameInput(event); }} placeholder=${this.previousSuggestedName || "Dev Box"} autocomplete="off" />
+        </label>
+        <small class="hint">Suggested from the URL. Edit it to use a friendlier sidebar label.</small>
+      ` : null}
+    `;
+  }
+
+  private renderConnection() {
+    const name = this.name.trim() === "" ? "the machine" : this.name.trim();
+    return html`
+      <div class="connect-from">
+        <span class="label" id="connect-from-label">Connect from</span>
+        <div class="segments" role="radiogroup" aria-labelledby="connect-from-label">
+          ${CHOICE_ORDER.map((choice) => html`<button type="button" role="radio" aria-checked=${this.choice === choice ? "true" : "false"} class=${this.choice === choice ? "segment chosen" : "segment"} @click=${() => { this.chooseConnection(choice); }}>${CHOICES[choice].label}</button>`)}
+        </div>
+        <small class="hint">${CHOICES[this.choice].hint(name)}</small>
+      </div>
+      <label>
+        Access token <span class="optional">optional</span>
+        <input name="token" type="password" .value=${this.token} @input=${(event: InputEvent) => { this.handleTokenInput(event); }} placeholder=${this.tokenPlaceholder()} autocomplete="off" />
+      </label>
+      <small class="hint">The remote PI WEB's access token. A page cannot sign in to a machine it reaches itself - its cookie does not cross - so this is how the token travels.</small>
+    `;
+  }
+
+  /** This page never holds the token of a machine reached from the server, so asking that machine itself takes the token again. */
+  private tokenPlaceholder(): string {
+    if (this.existing === undefined) return "Leave blank if the remote machine does not require one";
+    return this.existing.saved.connectFrom === "server" && this.choice !== "server" ? "Paste it again if required" : "Leave blank to keep the saved one";
   }
 
   private renderWaiting(pairing: PairingRequest) {
@@ -280,9 +366,9 @@ export class MachineDialog extends LitElement {
     const name = input?.name ?? "the machine";
     const secondsLeft = Math.max(0, Math.ceil((Date.parse(pairing.expiresAt) - this.now) / 1000));
     const countdown = `${String(Math.floor(secondsLeft / 60))}:${String(secondsLeft % 60).padStart(2, "0")}`;
-    const waitingWords = pairing.state === "approved" ? (this.submitting ? "Approved · adding the machine…" : "Approved") : `Waiting for approval · expires in ${countdown}`;
+    const waitingWords = pairing.state === "approved" ? (this.submitting ? "Approved · saving…" : "Approved") : `Waiting for approval · expires in ${countdown}`;
     return html`
-      <form @submit=${(event: SubmitEvent) => { event.preventDefault(); }}>
+      <form tabindex="-1" @submit=${(event: SubmitEvent) => { event.preventDefault(); }}>
         <header>
           <strong>Approve on ${name}</strong>
           <button type="button" @click=${() => { this.onCancel?.(); }} aria-label="Close">${renderHostCloseIcon()}</button>
@@ -293,9 +379,11 @@ export class MachineDialog extends LitElement {
           <p class="code" aria-label=${`Pairing code ${pairing.code.split("").join(" ")}`}>${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}</p>
           ${input === undefined ? null : html`<a class="open primary" href=${approvalUrl(input.baseUrl, pairing.id)} target="_blank" rel="noopener">Open ${name} to approve</a>`}
           <p class="waiting" role="status"><span class="dot" aria-hidden="true"></span>${waitingWords}</p>
+          ${input?.serverFallback === true ? html`<p class="hint intro">Or continue without it: this PI WEB forwards the traffic until you approve.</p>` : null}
         </div>
         <footer>
           <button type="button" @click=${() => { this.onCancel?.(); }}>Cancel</button>
+          ${input?.serverFallback === true ? html`<button type="button" ?disabled=${this.submitting} @click=${() => { this.continueWithoutApproval(input); }}>Continue without approval</button>` : null}
         </footer>
       </form>
     `;
@@ -304,9 +392,9 @@ export class MachineDialog extends LitElement {
   private renderDenied() {
     const name = this.validInput()?.name ?? "The machine";
     return html`
-      <form @submit=${(event: SubmitEvent) => { event.preventDefault(); }}>
+      <form tabindex="-1" @submit=${(event: SubmitEvent) => { event.preventDefault(); }}>
         <header>
-          <strong>Add machine</strong>
+          <strong>${this.existing === undefined ? "Add machine" : `Connection to ${this.existing.name}`}</strong>
           <button type="button" @click=${() => { this.onCancel?.(); }} aria-label="Close">${renderHostCloseIcon()}</button>
         </header>
         <div class="body">
@@ -324,7 +412,7 @@ export class MachineDialog extends LitElement {
     :host { color: var(--pi-text); font: var(--pi-text-base) var(--pi-font-ui, system-ui, sans-serif); line-height: inherit; }
     /* The form is the surface's single slotted child: the section's flex column
        constrains it (min-height: 0 so the body can shrink and scroll). */
-    form { display: flex; flex-direction: column; min-height: 0; }
+    form { display: flex; flex-direction: column; min-height: 0; outline: none; }
     header, footer { display: flex; align-items: center; justify-content: space-between; gap: var(--pi-space-4); padding: var(--pi-space-6); border-bottom: 1px solid var(--pi-border); }
     footer { border-top: 1px solid var(--pi-border); border-bottom: 0; justify-content: end; }
     .body { display: grid; gap: var(--pi-space-4); padding: var(--pi-space-6); min-height: 0; overflow: auto; }
@@ -333,11 +421,12 @@ export class MachineDialog extends LitElement {
     input:focus-visible { outline: var(--pi-focus-ring-width) solid var(--pi-accent); outline-offset: var(--pi-focus-ring-offset-tight); }
     .hint { color: var(--pi-muted); }
     .intro { margin: var(--pi-space-2) 0 0; line-height: 1.4; }
+    .address { overflow-wrap: anywhere; }
     .optional { color: var(--pi-muted); font-weight: var(--pi-weight-regular); }
     .field-error { color: var(--pi-danger); }
     .connect-from { display: grid; gap: var(--pi-space-3); }
     .connect-from .label { color: var(--pi-muted); }
-    .segments { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); overflow: hidden; }
+    .segments { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md); overflow: hidden; }
     form .segment { border: 0; border-radius: 0; background: transparent; color: var(--pi-muted); }
     form .segment + .segment { border-left: 1px solid var(--pi-border); }
     form .segment.chosen { background: color-mix(in srgb, var(--pi-accent) 18%, transparent); color: var(--pi-text); box-shadow: inset 0 -2px 0 var(--pi-accent); }

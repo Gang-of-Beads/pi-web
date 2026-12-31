@@ -1,4 +1,5 @@
 import { api, projectsApi, trustApi, type Machine } from "../api";
+import { machineConnectionAccess } from "./machineConnectionAccess";
 import { selectedMachineId } from "../controllers/types";
 import { errorNoticePatch } from "../errorNotice";
 import { reloadAddress } from "../reloadMarker";
@@ -50,7 +51,8 @@ export class ActionContexts {
     private readonly ports: ActionPorts = {},
   ) {}
 
-  context(): PluginRuntimeContext {
+  /** `machineId` names the machine an action was asked for from its row; without it the action is about the selected one. */
+  context(machineId?: string): PluginRuntimeContext {
     const scope = this.client.workspaceVisits.machineVisit();
     const createContext = (origin: string, owner?: AbortSignal): PluginRuntimeContext => installPluginRuntimeScope({
       state: this.client.state,
@@ -61,6 +63,7 @@ export class ActionContexts {
       },
       ...this.projectMembers(),
       ...this.machineMembers(),
+      machineConnection: () => machineConnectionAccess(this.client, machineId ?? selectedMachineId(this.client.state)),
       ...this.frontendMembers(),
       refreshFiles: () => this.pages.refreshFilesPage(),
       refreshWorkspacePanels: (panelId) => this.pages.invalidate(panelId),

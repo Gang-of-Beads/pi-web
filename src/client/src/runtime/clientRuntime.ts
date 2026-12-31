@@ -16,7 +16,7 @@ import { TrailingRefreshCoordinator } from "../controllers/trailingRefreshCoordi
 import { selectedMachineId, type UpdateUrl } from "../controllers/types";
 import { WorkspaceController } from "../controllers/workspaceController";
 import { SessionStorageWorkspaceSelectionMemory } from "../controllers/workspaceSelection";
-import { directMachinesOf, setDirectMachines } from "../directMachineUrl";
+import { machineRoutes } from "../machineRoutes";
 import { NavigationIntents } from "../navigationIntent";
 import { messageStatusUnanswered } from "../sendVerification";
 import { RealtimeSocket, type BrowserRealtimeEvent } from "../sessionSocket";
@@ -298,7 +298,7 @@ export class ClientRuntime {
       if (this.state.machinesLoad !== "loaded") listed.add(selectedMachineId(this.state));
       this.pins.retainMachines(listed);
       this.sessionUnread.retainMachines(listed);
-      setDirectMachines(directMachinesOf(patch.machines));
+      machineRoutes.follow(patch.machines);
       this.machineProbes.reconcile();
     }
     if (previous.machines !== this.state.machines || previous.machinesLoad !== this.state.machinesLoad || previous.selectedMachine !== this.state.selectedMachine) this.scheduleRosterChange();
@@ -354,6 +354,7 @@ export class ClientRuntime {
    * (`PluginHost.wake`).
    */
   online(): void {
+    machineRoutes.wake();
     this.projects.wake();
     this.workspaces.wake();
     this.machines.wake();
@@ -372,6 +373,7 @@ export class ClientRuntime {
    * changed meanwhile) the owner reads again itself.
    */
   shown(): void {
+    machineRoutes.wake();
     this.reconnectAnnouncementsNow();
     this.sessions.reconnectSocketNow();
     this.sessions.kickOutbox();

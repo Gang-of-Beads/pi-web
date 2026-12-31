@@ -89,10 +89,7 @@ function decodedOrRaw(segment: string): string {
 
 let current: DirectMachines = new Map();
 
-/**
- * The page's direct machines: set from the roster as it arrives (`MachineController.applyRoster`,
- * before anything reads a machine) and on every machine-list change (`ClientRuntime.setState`).
- */
+/** The machines the page reaches itself now, set by the one owner of that choice (`machineRoutes.ts`). */
 export function setDirectMachines(machines: DirectMachines): void {
   current = machines;
 }

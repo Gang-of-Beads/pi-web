@@ -9,7 +9,7 @@
 
 export type NavigateRowKind = "session" | "project" | "machine";
 
-export type NavigateRowActionId = "open" | "pin" | "unpin" | "pin-project" | "unpin-project" | "rename" | "archive" | "restore" | "delete-archived" | "continue-elsewhere" | "mark-read" | "copy-path" | "close-project" | "remove-machine";
+export type NavigateRowActionId = "open" | "pin" | "unpin" | "pin-project" | "unpin-project" | "rename" | "archive" | "restore" | "delete-archived" | "continue-elsewhere" | "mark-read" | "copy-path" | "close-project" | "machine-connection" | "remove-machine";
 
 export interface NavigateRowAction {
   id: NavigateRowActionId;
@@ -33,6 +33,8 @@ export interface NavigateRowFacts {
   closable?: boolean;
   /** A machine this PI WEB can drop from its list: any but its own. */
   removable?: boolean;
+  /** The host has the dialog that changes how this machine is reached. */
+  connectable?: boolean;
   hasPath?: boolean;
   /** The session finished something the reader has not looked at. */
   unread?: boolean;
@@ -115,6 +117,7 @@ const DESTRUCTIVE_ROW_ACTION: Readonly<Record<NavigateRowActionId, boolean>> = {
   "mark-read": false,
   "copy-path": false,
   "close-project": true,
+  "machine-connection": false,
   "remove-machine": true,
 };
 
@@ -157,6 +160,7 @@ export function navigateRowActions(kind: NavigateRowKind, facts: NavigateRowFact
   }
   if (kind === "machine") {
     if (facts.renamable === true) actions.push({ id: "rename", label: "Rename" });
+    if (facts.connectable === true) actions.push({ id: "machine-connection", label: "Connection…" });
     if (facts.removable === true) actions.push({ id: "remove-machine", label: "Remove" });
   }
   if (kind === "project") {

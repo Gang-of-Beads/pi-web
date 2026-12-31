@@ -1,5 +1,8 @@
 import { api, type Machine, type MachineRuntime } from "../api";
 import { CHECKING_REACHABILITY, reachabilityView, type MachineReachabilityView } from "../machineReachability";
+import { LOCAL_MACHINE_ID } from "../machineKeys";
+import { machineRoutes, PAGE_NOT_APPROVED_CODE, type MachineRoutes } from "../machineRoutes";
+import { HttpError } from "../api/http";
 import { runtimeAvailability } from "../machineAvailability";
 import { browserMachineReachabilityMemory, type MachineReachabilityMemory } from "../machineReachabilityMemory";
 import { resolveAppUrl } from "../appUrl";
@@ -35,6 +38,7 @@ interface ProbeDependencies {
   read?: (machineId: string, signal: AbortSignal, onWire: () => void) => Promise<MachineRuntime>;
   clock?: ResourceClock;
   memory?: MachineReachabilityMemory;
+  routes?: Pick<MachineRoutes, "refreshed" | "forwardedBecause">;
 }
 
 function targetKey(machine: Machine): string {
@@ -43,11 +47,12 @@ function targetKey(machine: Machine): string {
 
 /** The target a remembered state belongs to; unlike the probe's key it leaves out the record revision, so a rename keeps the state. */
 function rememberedTarget(machine: Machine): string {
-  return JSON.stringify([machine.kind, machine.connectFrom, machine.baseUrl]);
+  return JSON.stringify([machine.kind, machine.connectFrom, machine.baseUrl, ...(machine.serverFallback === true ? ["auto"] : [])]);
 }
 
-/** A check that failed: an answer that names a fault is Error, no answer at all is Offline. */
+/** A check that failed: an answer that names a fault is Error, no answer at all is Offline. A machine that is there and refuses this page says so in its own words, which a phone shows without a tooltip. */
 function failureView(error: unknown): MachineReachabilityView {
+  if (error instanceof HttpError && error.code === PAGE_NOT_APPROVED_CODE) return reachabilityView("error", describeError(error), "Not approved");
   const outcome = classifyReadError(error);
   const answered = error instanceof SyntaxError || outcome.kind === "fact" || outcome.miss.kind === "server-error";
   return reachabilityView(answered ? "error" : "offline", describeError(error));
@@ -67,6 +72,7 @@ export class MachineProbeController {
   private readonly read: NonNullable<ProbeDependencies["read"]>;
   private readonly clock: NonNullable<ProbeDependencies["clock"]>;
   private readonly memory: MachineReachabilityMemory;
+  private readonly routes: NonNullable<ProbeDependencies["routes"]>;
   private disconnected = false;
 
   constructor(private readonly changed: () => void, private readonly machines: () => readonly Machine[], dependencies: ProbeDependencies = {}) {
@@ -79,6 +85,7 @@ export class MachineProbeController {
       },
     };
     this.memory = dependencies.memory ?? browserMachineReachabilityMemory(() => resolveAppUrl(""));
+    this.routes = dependencies.routes ?? machineRoutes;
   }
 
   dispose(): void {
@@ -190,7 +197,9 @@ export class MachineProbeController {
     const startDeadline = (): void => { stopDeadline = this.clock.setTimer(() => { request.abort(); }, MACHINE_READ_DEADLINE_MS); };
     let view: MachineReachabilityView | undefined;
     try {
-      view = runtimeAvailability(await this.read(probe.machine.id, request.signal, startDeadline));
+      await this.routes.refreshed(probe.machine.id);
+      if (!this.awaits(probe, request)) return;
+      view = this.onItsWay(probe.machine, runtimeAvailability(await this.read(probe.machine.id, request.signal, startDeadline)));
     } catch (error) {
       view = request.signal.aborted || isRequestTimeout(error) ? undefined : failureView(error);
     } finally {
@@ -203,6 +212,14 @@ export class MachineProbeController {
       return;
     }
     this.settle(probe, view);
+  }
+
+  /** A machine this PI WEB forwards for says so beside Online: this browser is not the one that reaches it. */
+  private onItsWay(machine: Machine, view: MachineReachabilityView): MachineReachabilityView {
+    const because = this.routes.forwardedBecause(machine.id);
+    if (view.state !== "online" || because === undefined) return view;
+    const forwarder = this.machines().find((candidate) => candidate.id === LOCAL_MACHINE_ID)?.name ?? "this PI WEB";
+    return reachabilityView("online", because, `${view.text} · via ${forwarder}`);
   }
 
   /** A check the deadline ended: the first is checked once more, the retry reads Offline. */

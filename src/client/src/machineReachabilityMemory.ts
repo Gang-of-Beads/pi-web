@@ -87,7 +87,7 @@ export function browserMachineReachabilityMemory(server: () => string, dependenc
       write((current) => {
         const previous = current.get(machineId);
         if (previous?.target === target && sameView(previous.view, view) && now() - previous.savedAt < REFRESH_AFTER_MS) return false;
-        current.set(machineId, { target, view: reachabilityView(view.state, view.reason), savedAt: now() });
+        current.set(machineId, { target, view, savedAt: now() });
         return true;
       });
     },
@@ -97,10 +97,10 @@ export function browserMachineReachabilityMemory(server: () => string, dependenc
   };
 }
 
-/** A stored entry in the lists' words; an earlier release kept the reason as the words themselves, so words that are not the state's own are its reason. */
+/** A stored entry as it was shown; an earlier release kept the reason as the words themselves, so words that are not the state's own and carry no reason are the reason. */
 function storedView(state: MachineReachability, text: string, reason: unknown): MachineReachabilityView {
-  const words = reachabilityView(state).text;
-  return reachabilityView(state, typeof reason === "string" ? reason : text === words ? undefined : text);
+  if (typeof reason === "string") return reachabilityView(state, reason, text);
+  return reachabilityView(state, text === reachabilityView(state).text ? undefined : text);
 }
 
 /** The record as stored, without entries past their age; undefined when the store could not be read, so the next call tries again. A record that does not parse holds nothing. */

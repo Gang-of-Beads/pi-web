@@ -1,5 +1,6 @@
 import { api, type Machine, type MachineHealth, type MachineRuntime } from "../api";
-import type { MachineConnection } from "../../../shared/apiTypes";
+import type { MachineConnection, MachineConnectionInput } from "../../../shared/apiTypes";
+import type { MachineCreateInput } from "../../../plugin-api";
 import { resetWorkspaceScopedState } from "../appState";
 import { clearErrorPatch, errorNoticePatch, noticePatch, type NoticeFields } from "../errorNotice";
 import { describeError, noticeForReader, noticeFromTransport, type Notice } from "../notice";
@@ -9,7 +10,7 @@ import { syncWords } from "../sync/rowWords";
 import { selectedMachineId, type GetState, type SetState, type UpdateUrl } from "./types";
 import type { ProjectController } from "./projectController";
 import { orderedById } from "../../../shared/listOrder";
-import { directMachinesOf, setDirectMachines } from "../directMachineUrl";
+import { machineRoutes } from "../machineRoutes";
 import { machineAccessApi } from "../api/machineAccess";
 import type { ReadAsker } from "../api/http";
 
@@ -19,7 +20,7 @@ import type { ReadAsker } from "../api/http";
  * outlive the machine in the list. The ask is not waited for - a machine is usually removed because
  * it is gone, and a dead peer held the removal for the whole request deadline; one that cannot be
  * reached keeps the approval, which its own Settings list can remove. A machine reached through this
- * PI WEB never approved the page.
+ * PI WEB, an Auto machine it forwards for now included, holds no approval of the page to forget.
  */
 const PAGE_ACCESS_ON_REMOVAL: Readonly<Record<MachineConnection, (machineId: string) => Promise<void>>> = {
   browser: async (machineId) => { await machineAccessApi.forgetThisPageOn(machineId).catch(() => undefined); },
@@ -181,10 +182,10 @@ export class MachineController {
    * The roster's machines reach the URL boundary before anything is read from them: choosing the
    * initial machine reads its health before the roster is in state, and that first read of a machine
    * this browser reaches itself went through this server (live check, 2026-10-13). The state write
-   * below keeps the boundary in step for every later change (`PiWebApp.setState`).
+   * below keeps the boundary in step for every later change (`ClientRuntime.setState`).
    */
   private async applyRoster(machines: Machine[]): Promise<void> {
-    setDirectMachines(directMachinesOf(machines));
+    machineRoutes.follow(machines);
     const asked = this.preferredMachineId();
     const initial = await this.selectInitialMachine(machines, asked);
     if (machines !== this.mirrored) return;
@@ -254,16 +255,34 @@ export class MachineController {
       ...resetWorkspaceScopedState(),
     });
     if (options.updateUrl !== false) this.updateUrl();
-    await this.projects.loadProjects();
-    void this.refreshMachineHealth(machine.id);
-    void this.refreshMachineRuntime(machine.id);
+    await this.readSelectedMachine(machine.id);
   }
 
-  async updateMachine(machine: Machine, patch: { name?: string }): Promise<Machine | undefined> {
+  /** What the page shows of the machine it is on, read once it is known how this page reaches it. */
+  private async readSelectedMachine(machineId: string): Promise<void> {
+    await machineRoutes.settled(machineId);
+    if (selectedMachineId(this.getState()) !== machineId) return;
+    await this.projects.loadProjects();
+    void this.refreshMachineHealth(machineId);
+    void this.refreshMachineRuntime(machineId);
+  }
+
+  /** Save how a machine is reached. The machine is then asked again whether it answers this page, and what it left unread is read. */
+  async connectMachine(machine: Machine, connection: MachineConnectionInput): Promise<Machine | undefined> {
+    const updated = await this.updateMachine(machine, connection);
+    if (updated === undefined) return undefined;
+    await machineRoutes.ask(updated.id);
+    if (selectedMachineId(this.getState()) === updated.id) void this.readSelectedMachine(updated.id);
+    return updated;
+  }
+
+  async updateMachine(machine: Machine, patch: { name?: string } & Partial<MachineConnectionInput>): Promise<Machine | undefined> {
     this.setState(clearErrorPatch());
     try {
       const updated = await api.updateMachine(machine.id, patch);
-      this.setState({ machines: this.getState().machines.map((candidate) => (candidate.id === updated.id ? updated : candidate)) });
+      const change = (listed: Machine[]): Machine[] => listed.map((candidate) => (candidate.id === updated.id ? updated : candidate));
+      this.setState({ machines: change(this.getState().machines) });
+      this.roster.update(ROSTER, change);
       return updated;
     } catch (error) {
       this.setState(errorNoticePatch(error));
@@ -286,13 +305,13 @@ export class MachineController {
     }
   }
 
-  async addMachine(input: { name: string; baseUrl: string; token?: string; connectFrom?: MachineConnection }): Promise<Machine | undefined> {
+  async addMachine(input: MachineCreateInput): Promise<Machine | undefined> {
     this.setState(clearErrorPatch());
     try {
       const machine = await api.addMachine(input);
       this.setState({ machines: [...this.getState().machines.filter((candidate) => candidate.id !== machine.id), machine] });
-      await this.selectMachine(machine);
       this.rosterChanged((listed) => [...listed.filter((candidate) => candidate.id !== machine.id), machine]);
+      await this.selectMachine(machine);
       return machine;
     } catch (error) {
       this.setState(errorNoticePatch(error));
@@ -312,7 +331,7 @@ export class MachineController {
       this.setState(noticePatch(noticeForReader("The local machine cannot be removed.")));
       return;
     }
-    void PAGE_ACCESS_ON_REMOVAL[machine.connectFrom ?? "server"](machine.id);
+    void PAGE_ACCESS_ON_REMOVAL[machineRoutes.connectionNow(machine)](machine.id);
     await api.deleteMachine(machine.id, options.keepalive === true ? { keepalive: true } : undefined);
   }
 
@@ -419,10 +438,11 @@ export class MachineController {
     if (requestedMachine === undefined) return this.localMachine(machines);
     if (requestedMachine.kind !== "remote") return requestedMachine;
 
+    await machineRoutes.settled(requestedMachine.id);
     const seq = this.beginHealthRead(requestedMachine.id);
     const health = await this.safeRemoteHealth(requestedMachine, () => this.healthRefreshSeqByMachine.get(requestedMachine.id) === seq && this.preferredMachineId() === requestedMachine.id);
     if (this.healthRefreshSeqByMachine.get(requestedMachine.id) !== seq) return requestedMachine;
-    const downNotice = remoteReportedDownNotice(health, requestedMachine);
+    const downNotice = this.preferredMachineId() === requestedMachine.id ? remoteReportedDownNotice(health, requestedMachine) : undefined;
     this.setState({
       machineStatuses: { ...this.getState().machineStatuses, [health.machineId]: health },
       ...(downNotice === undefined ? {} : noticePatch(downNotice)),
@@ -451,11 +471,12 @@ export class MachineController {
   /**
    * Each machine's health as it answers: the Machines list shows a quick machine's answer without
    * waiting for the slowest. A read that failed on the way leaves the machine unknown, with why,
-   * rather than no answer at all.
+   * rather than no answer at all. Both reads wait until it is known how this page reaches the machine.
    */
   private async refreshMachineHealthFor(machines: Machine[]): Promise<void> {
     await Promise.all(machines.map(async (machine) => {
       const seq = this.beginHealthRead(machine.id);
+      await machineRoutes.settled(machine.id);
       const health = await api.health(machine.id).catch((error: unknown) => unreadHealth(machine.id, error));
       if (this.healthRefreshSeqByMachine.get(machine.id) !== seq) return;
       this.setState({ machineStatuses: { ...this.getState().machineStatuses, [health.machineId]: health } });
@@ -465,6 +486,7 @@ export class MachineController {
   private async refreshMachineRuntimeFor(machines: Machine[]): Promise<void> {
     await Promise.allSettled(machines.map(async (machine) => {
       const seq = this.beginRuntimeRead(machine.id);
+      await machineRoutes.settled(machine.id);
       const runtime = await api.runtime(machine.id);
       if (this.runtimeRefreshSeqByMachine.get(machine.id) !== seq) return;
       this.setState({ machineRuntimes: { ...this.getState().machineRuntimes, [machine.id]: runtime } });

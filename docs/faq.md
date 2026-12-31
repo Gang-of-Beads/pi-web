@@ -146,12 +146,17 @@ When you connect over a VPN, `127.0.0.1` means your own device, not the server, 
 
 Install and run PI WEB on the other machine, then choose **Add machine** on the Navigate page or in **Settings → Machines**, and enter its URL.
 
-- **This browser** (the default): your browser talks to the machine directly. The machine shows a pairing code and an approval page; approve this page there once.
-- **This server**: the PI WEB you opened forwards the traffic. Use it when the machine is reachable from that server but not from your browser, when it needs a token or headers, or when it runs an older PI WEB.
+- **Auto** (the default): your browser talks to the machine directly when it can, and the PI WEB you opened forwards the traffic when it cannot. To connect directly, approve this page once on the machine, comparing a pairing code; or choose **Continue without approval**.
+- **This browser**: always directly. Each address you open PI WEB at needs its own approval.
+- **This server**: the PI WEB you opened always forwards. Use it when a proxy in front of the machine needs a token or extra headers.
 - Pi auth, sessions, terminals, repositories and plugin settings stay on the machine itself.
-- If a machine shows as Offline, check that its web/API server and session daemon are running and reachable from your browser (for **This browser**) or from the server (for **This server**). Then leave the Machines list and open it again to check once more.
+- If a machine shows as Offline, check that its web/API server and session daemon are running and reachable from your browser (for **This browser**), from the server (for **This server**), or from either (for **Auto**). Then leave the Machines list and open it again to check once more.
 
 [Machines](machines.md) covers the details.
+
+## A machine works on one device and reads "Not approved" on another
+
+The machine approved one address of the PI WEB you open, and you opened it at another, for example its VPN name instead of `localhost`. Choose **Connection…** in the machine's menu, then **Auto** to use it from every address, or **Request access** to approve this one too. See [Auto, this browser or this server](machines.md#auto-this-browser-or-this-server).
 
 ## Subscription login on a remote machine ends on a page that will not load
 
