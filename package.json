@@ -160,7 +160,7 @@
     "mermaid": "^12.2.0",
     "morphdom": "^2.7.8",
     "undici": "^8.12.3",
-    "ws": "^8.23.1"
+    "ws": "^8.23.4"
   },
   "optionalDependencies": {
     "node-pty": "^1.1.0"
@@ -198,7 +198,7 @@
     "url": "https://github.com/Gang-of-Beads/pi-web/issues"
   },
   "homepage": "https://github.com/Gang-of-Beads/pi-web",
-  "packageManager": "pnpm@12.8.1",
+  "packageManager": "pnpm@12.10.1",
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "^1.5.2",
     "@earendil-works/pi-ai": "^1.6.0",
