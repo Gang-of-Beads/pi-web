@@ -74,7 +74,7 @@ PI WEB names an extension (its key in Go to, a dialog card's heading) by `piWeb.
 
 ## Model providers
 
-PI WEB shares one model runtime across all sessions. It captures the providers that global extensions register when the session daemon starts; a later attempt to add or replace a provider, including from a project extension or after `/reload`, is ignored. See [Pi extension provider baseline](config.md#pi-extension-provider-baseline).
+PI WEB shares one model runtime across all sessions. It captures the providers that global extensions register when the session daemon starts; a later attempt to replace or remove a provider the runtime knew then, including from a project extension or after `/reload`, is ignored. A native provider registered later under a new ID is added for every session on the machine, and may be replaced or unregistered again. One registration reaches every session, so an extension that registers the same provider once per session repeats the same work. See [Pi extension provider baseline](config.md#pi-extension-provider-baseline).
 
 
 ### Interactive cards

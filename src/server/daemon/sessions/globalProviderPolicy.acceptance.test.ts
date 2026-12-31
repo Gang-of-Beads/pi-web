@@ -289,7 +289,7 @@ describe("immutable global provider bootstrap acceptance", () => {
     await expectNoProviderMutationFeedback(service, ref);
   });
 
-  it("blocks real project add, replacement, and unregister calls without disabling other extension features", async () => {
+  it("keeps a project's native provider under a new id and blocks its config add, replacement, and unregister calls without disabling other extension features", async () => {
     const agentDir = await agentDirWithExtension(globalProvidersSource());
     // PI WEB always honors project trust, so the project extension only loads
     // when the workspace is trusted. Trust it: the provider-policy assertions
@@ -335,11 +335,13 @@ describe("immutable global provider bootstrap acceptance", () => {
     const session = await service.start(cwd);
     const ref = { id: session.id, cwd };
 
-    expect(runtime.getRegisteredProviderIds()).toEqual(["global-config", "global-native"]);
+    // A provider the project introduces stays: it was never baselined, and
+    // hiding it until a daemon restart is what broke new accounts.
+    expect(runtime.getRegisteredProviderIds()).toEqual(["global-config", "global-native", "project-native"]);
     expect(runtime.getRegisteredProviderConfig("global-config")).toBe(baselineConfig);
     expect(runtime.getRegisteredNativeProvider("global-native")).toBe(baselineNative);
     expect(runtime.getRegisteredProviderConfig("project-config")).toBeUndefined();
-    expect(runtime.getRegisteredNativeProvider("project-native")).toBeUndefined();
+    expect(runtime.getRegisteredNativeProvider("project-native")).toBeDefined();
     expect(runtime.getModel("global-config", modelId("global-config", "baseline"))).toBeDefined();
     expect(runtime.getModel("global-config", modelId("global-config", "project-secret"))).toBeUndefined();
     expect(runtime.getModel("global-native", modelId("global-native", "baseline"))).toBeDefined();
@@ -359,7 +361,6 @@ describe("immutable global provider bootstrap acceptance", () => {
       { operation: "registerProvider", providerId: "global-config" },
       { operation: "registerProvider", providerId: "project-config" },
       { operation: "registerNativeProvider", providerId: "global-native" },
-      { operation: "registerNativeProvider", providerId: "project-native" },
       { operation: "unregisterProvider", providerId: "global-config" },
       { operation: "unregisterProvider", providerId: "global-native" },
     ]);
