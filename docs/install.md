@@ -101,6 +101,7 @@ The preset adds the packages below with user-scope `pi install`, then runs `pi-w
 | Background tasks | `@gang-of-beads/pi-web-background-runs` (loads `pi-background-tasks` and carries the Background page) |
 | Goals | `@gang-of-beads/pi-goal` (PI WEB's bundled Goal plugin draws its pages) |
 | Dictation | `@gang-of-beads/pi-web-voice` |
+| Files shown in the conversation | `@gang-of-beads/pi-web-file-preview` (gives the agent `show_file`; video covers need ffmpeg on the machine, and image thumbnails ImageMagick or ffmpeg) |
 | Extra Web themes | `@gang-of-beads/pi-web-themes` |
 | Multiple provider accounts | `@gang-of-beads/pi-multi-account` |
 

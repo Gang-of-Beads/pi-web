@@ -102,6 +102,7 @@ param(
       'npm:@gang-of-beads/pi-web-background-runs',
       'npm:@gang-of-beads/pi-goal',
       'npm:@gang-of-beads/pi-web-voice',
+      'npm:@gang-of-beads/pi-web-file-preview',
       'npm:@gang-of-beads/pi-web-themes',
       'npm:@gang-of-beads/pi-multi-account'
     )) {
