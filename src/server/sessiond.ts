@@ -16,6 +16,7 @@ import { AuthService } from "./daemon/sessions/authService.js";
 import { debugExtensionPaths } from "./daemon/sessions/hostContributions.js";
 import { piBuiltInExtensions } from "./daemon/sessions/piBuiltInExtensions.js";
 import { bootstrapAndFreezeGlobalExtensionProviders } from "./daemon/sessions/globalProviderPolicy.js";
+import { endSummariesAtResponseLimit } from "./daemon/sessions/summaryResponseLimit.js";
 import { registerAuthRoutes } from "./daemon/sessions/authRoutes.js";
 import { ModelCatalogRefresher } from "./daemon/sessions/modelCatalogRefresher.js";
 import { PiSessionService } from "./daemon/sessions/piSessionService.js";
@@ -321,6 +322,7 @@ async function createSessionDaemonRuntime() {
     quietPiVersionChecks();
     const auth = await AuthService.create({ agentDir: activeAgentProfile.dir, logger: app.log });
     pluginModelRuntime = auth.runtime;
+    endSummariesAtResponseLimit(auth.runtime);
     // Capture providers registered by global extensions while the runtime is
     // still mutable, then freeze every later extension-provider mutation before
     // any real session can load project resources.
