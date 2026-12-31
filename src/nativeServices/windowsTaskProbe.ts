@@ -56,7 +56,7 @@ const logonFailureHint: Record<WindowsTaskStartMode, string> = {
 
 /**
  * Runs the prerequisites inside a temporary scheduled task, the same context a service task gets
- * (a fresh log-on environment, the headless console host, Windows PowerShell, the start mode's
+ * (a fresh log-on environment, Windows PowerShell started the start mode's way, the start mode's
  * principal). One PowerShell call registers the task, starts it, waits for its result file and
  * unregisters it; a task that ends without writing one is reported with its result at once. When
  * that call itself has to be killed, the task is unregistered separately and the probe only

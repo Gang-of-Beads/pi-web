@@ -11,6 +11,7 @@ Most PI WEB install problems come from the environment: the service manager, `PA
 - [Terminals are unavailable: `node-pty` cannot load `pty.node`](#terminals-are-unavailable-node-pty-cannot-load-ptynode)
 - [On Termux, `pi-web restart` says the run script is not one PI WEB wrote](#on-termux-pi-web-restart-says-the-run-script-is-not-one-pi-web-wrote)
 - [User service manager is unavailable](#user-service-manager-is-unavailable)
+- [On Windows, PI WEB stays down after the PC restarts](#on-windows-pi-web-stays-down-after-the-pc-restarts)
 - [I cannot open the web UI](#i-cannot-open-the-web-ui)
 - [Can I expose PI WEB to the public internet?](#can-i-expose-pi-web-to-the-public-internet)
 - [How do I connect another PI WEB machine?](#how-do-i-connect-another-pi-web-machine)
@@ -125,6 +126,18 @@ PI_WEB_PORT=8504 pi-web-server
 ```
 
 For a container, see [Run in a container](install.md#run-in-a-container).
+
+## On Windows, PI WEB stays down after the PC restarts
+
+By default PI WEB starts when you sign in to Windows; to start it without a sign-in, see [Start at boot](install.md#start-at-boot-without-signing-in). If it already starts at boot and `pi-web status` shows a task as `registered, not running (last result 0x80070003)`, an older version registered the tasks, and updating PI WEB does not register them again. Do both in PowerShell opened as administrator, outside PI WEB:
+
+```powershell
+pi-web stop
+npm install -g @gang-of-beads/pi-web --allow-scripts=node-pty
+pi-web install
+```
+
+Give `pi-web install` the options you installed with, such as `--config`. It keeps the start at boot and starts PI WEB.
 
 ## I cannot open the web UI
 

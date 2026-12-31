@@ -16,14 +16,13 @@ import { xmlEscape } from "./serviceRendering.js";
  * Windows backend: one per-user Scheduled Task per service, started at log-on or, when installed
  * with `--at-boot`, at boot (see WindowsTaskStartMode).
  *
- * Each task runs `conhost.exe --headless powershell.exe -File <launcher>`. The headless console host
- * is what keeps a console program from opening a window in the user's session; Task Scheduler's own
- * "hidden" flag only hides the task from its UI. The launcher (a PowerShell file PI WEB writes, the
- * Windows counterpart of a unit file or plist) sets the service environment, runs the service command
- * line through cmd.exe, appends its output to the data directory's log file, restarts it two seconds
- * after a failure, and kills the command's process tree if its console host goes away while it runs.
- * `Stop-ScheduledTask` ends the console host and the launcher together, too fast for that watch, and
- * not the command's cmd.exe and node: stopping a service is therefore windowsTaskStopScript's job.
+ * Each task runs `powershell.exe -File <launcher>`, in log-on mode under a headless console host
+ * (see windowsTaskPrograms). The launcher (a PowerShell file PI WEB writes, the Windows counterpart of
+ * a unit file or plist) sets the service environment, runs the service command line through cmd.exe,
+ * appends its output to the data directory's log file, and restarts it two seconds after a failure.
+ * In log-on mode it also kills the command's process tree if its console host goes away while it
+ * runs. `Stop-ScheduledTask` is too fast for that watch, and ends the command's cmd.exe and node in
+ * neither mode: stopping a service is therefore windowsTaskStopScript's job.
  *
  * Output goes through a FileStream opened for append-only writes with read, write and delete sharing,
  * so the process's own log retention can truncate the file and `pi-web logs` can read it while the
@@ -188,6 +187,7 @@ export interface WindowsTaskDefinition {
  */
 export function renderWindowsTaskXml(task: WindowsTaskDefinition): string {
   const userId = xmlEscape(task.userSid);
+  const program = windowsTaskPrograms[task.startMode](task.powerShellArguments);
   const trigger = task.startsAutomatically
     ? `  <Triggers>\n${windowsTaskTriggers[task.startMode](userId)}  </Triggers>\n`
     : "";
@@ -218,8 +218,8 @@ ${trigger}  <Principals>
 ${restart}  </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>conhost.exe</Command>
-      <Arguments>${xmlEscape(`--headless ${windowsPowerShell} ${task.powerShellArguments}`)}</Arguments>
+      <Command>${program.command}</Command>
+      <Arguments>${xmlEscape(program.arguments)}</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -229,6 +229,19 @@ ${restart}  </Settings>
 const windowsTaskTriggers: Readonly<Record<WindowsTaskStartMode, (userId: string) => string>> = {
   "log-on": (userId) => `    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>${userId}</UserId>\n    </LogonTrigger>\n`,
   "at-boot": () => "    <BootTrigger>\n      <Enabled>true</Enabled>\n    </BootTrigger>\n",
+};
+
+/**
+ * What a task runs. In the user's session the headless console host keeps PowerShell from opening a
+ * window; Task Scheduler's own "hidden" flag only hides the task from its UI. An at-boot task has no
+ * desktop to open one on, so it runs PowerShell directly, and has to: Windows loads its console
+ * driver when the first console program starts, and `conhost.exe` is not one. Run before that, soon
+ * after boot, it exits with 0x80070003 before the launcher can run, and Task Scheduler's
+ * RestartOnFailure covers only a program it could not start, not one that exited with an error.
+ */
+const windowsTaskPrograms: Readonly<Record<WindowsTaskStartMode, (powerShellArguments: string) => { command: string; arguments: string }>> = {
+  "log-on": (powerShellArguments) => ({ command: "conhost.exe", arguments: `--headless ${windowsPowerShell} ${powerShellArguments}` }),
+  "at-boot": (powerShellArguments) => ({ command: windowsPowerShell, arguments: powerShellArguments }),
 };
 
 const windowsTaskLogonTypes: Readonly<Record<WindowsTaskStartMode, string>> = {
@@ -264,8 +277,19 @@ const launcherRestartFlag: Readonly<Record<NativeServiceRestartPolicy, string>> 
   never: "$false",
 };
 
-const launcherBody = `$ErrorActionPreference = 'Stop'
-$console = Get-Process -Id (Get-CimInstance Win32_Process -Filter "ProcessId = $PID").ParentProcessId
+/**
+ * The process the task started (windowsTaskPrograms), which the launcher watches: its console host in
+ * log-on mode. In at-boot mode that is the launcher itself, so the watch never fires, and a launcher
+ * killed on its own leaves its service running.
+ */
+const launcherTaskProcessIds: Readonly<Record<WindowsTaskStartMode, string>> = {
+  "log-on": "(Get-CimInstance Win32_Process -Filter \"ProcessId = $PID\").ParentProcessId",
+  "at-boot": "$PID",
+};
+
+function launcherBody(startMode: WindowsTaskStartMode): string {
+  return `$ErrorActionPreference = 'Stop'
+$taskProcess = Get-Process -Id ${launcherTaskProcessIds[startMode]}
 [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($logPath)) | Out-Null
 while ($true) {
   $start = New-Object System.Diagnostics.ProcessStartInfo
@@ -280,16 +304,17 @@ while ($true) {
     [pscustomobject]@{ Log = $log; Copy = $stream.CopyToAsync($log) }
   }
   while (-not $process.WaitForExit(1000)) {
-    if ($console.HasExited) {
+    if ($taskProcess.HasExited) {
       & taskkill.exe /PID $process.Id /T /F | Out-Null
       exit 1
     }
   }
   foreach ($copy in $copies) { $copy.Copy.Wait(5000) | Out-Null; $copy.Log.Dispose() }
-  if ($process.ExitCode -eq 0 -or -not $restartOnFailure -or $console.HasExited) { exit $process.ExitCode }
+  if ($process.ExitCode -eq 0 -or -not $restartOnFailure -or $taskProcess.HasExited) { exit $process.ExitCode }
   Start-Sleep -Seconds 2
 }
 `;
+}
 
 /**
  * The launcher file a service task runs. It is written with a byte-order mark because Windows
@@ -314,7 +339,7 @@ ${launcherStartModePrefix}${startMode}
 ${environment}${workingDirectory}$commandLine = ${powerShellLiteral(service.shellCommand)}
 $logPath = ${powerShellLiteral(logPath)}
 $restartOnFailure = ${launcherRestartFlag[service.restart]}
-${launcherBody}`;
+${launcherBody(startMode)}`;
 }
 
 const launcherStartModePrefix = "# Start mode: ";
@@ -389,15 +414,15 @@ export function windowsTaskStartScript(names: readonly string[]): string {
 }
 
 /**
- * Stop each task and kill what its launcher started. Task Scheduler ends the console host and the
- * launcher together, about a second after `Stop-ScheduledTask`, before the launcher's own watch can
- * kill the service (seen on hxd-pc-windows: cmd.exe and node outlived the stop, and the orphaned
- * session daemon kept the data directory, so every restart crash-looped). So the launcher's process
- * tree is recorded before the stop; once the launcher is gone, or after fifteen seconds, the tree is
- * grown again from that record through parent ids, which outlive the parent, so a command the launcher
- * restarted during the stop is caught too, and whatever of it is alive is killed. A process counts as
- * the same only with the same creation time, and a child only when it is younger than its parent, so a
- * reused process id is never killed. A task that is not registered is already stopped.
+ * Stop each task and kill what its launcher started. Task Scheduler ends the launcher about a second
+ * after `Stop-ScheduledTask`, before it can kill the service itself (seen on a Windows PC: cmd.exe
+ * and node outlived the stop, and the orphaned session daemon kept the data directory, so every
+ * restart crash-looped). So the launcher's process tree is recorded before the stop; once the
+ * launcher is gone, or after fifteen seconds, the tree is grown again from that record through
+ * parent ids, which outlive the parent, so a command the launcher restarted during the stop is
+ * caught too, and whatever of it is alive is killed. A process counts as the same only with the
+ * same creation time, and a child only when it is younger than its parent, so a reused process id
+ * is never killed. A task that is not registered is already stopped.
  */
 export function windowsTaskStopScript(tasks: readonly WindowsTaskLauncherRef[]): string {
   return [
