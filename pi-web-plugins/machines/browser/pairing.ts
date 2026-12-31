@@ -25,8 +25,16 @@ export interface PairingMachine {
   readonly token?: string;
 }
 
-/** Why asking the machine failed; the message is shown to the reader as is. */
-export class PairingError extends Error {}
+/**
+ * Why asking the machine failed; the message is shown to the reader as is. `no-direct-way` says this
+ * browser cannot get the machine's approval now, which a machine reached through the PI WEB does
+ * without; `refused` is what the machine answered, a wrong token among it, and is not passed over.
+ */
+export class PairingError extends Error {
+  constructor(message: string, readonly kind: "no-direct-way" | "refused" = "refused") {
+    super(message);
+  }
+}
 
 const REQUESTS_PATH = "api/machine-access/requests";
 
@@ -50,7 +58,7 @@ export async function requestAccess(machine: PairingMachine, pageName: string, c
   const { baseUrl } = machine;
   const answer = await reach(baseUrl, cancelled, (signal) => request(machineUrl(machine, REQUESTS_PATH), { method: "POST", credentials: "omit", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: pageName }), signal }));
   if (answer.status === 404) throw new PairingError(`${hostOf(baseUrl)} does not answer browser access requests at this URL. Check the URL, update PI WEB there, or choose This server.`);
-  if (answer.status === 401 && !requiresAccessToken(answer) && machine.token !== undefined) throw new PairingError(`${hostOf(baseUrl)} runs a PI WEB that cannot take an access token from a page. Update PI WEB there, or choose This server.`);
+  if (answer.status === 401 && !requiresAccessToken(answer) && machine.token !== undefined) throw new PairingError(`${hostOf(baseUrl)} runs a PI WEB that cannot take an access token from a page. Update PI WEB there, or choose This server.`, "no-direct-way");
   if (requiresAccessToken(answer)) throw new PairingError(`${hostOf(baseUrl)} requires an access token. ${machine.token === undefined ? "Paste it below." : "The one below was not accepted."}`);
   const body = answered(answer);
   return isAlreadyApproved(body) ? { kind: "approved" } : { kind: "waiting", request: parsePairing(body) };
@@ -59,6 +67,11 @@ export async function requestAccess(machine: PairingMachine, pageName: string, c
 /** A machine whose access gate is on refuses every page that does not name its token, approved or not. */
 function requiresAccessToken(answer: MachineAnswer): boolean {
   return answer.status === 401 && isRecord(answer.body) && answer.body["code"] === "access-required";
+}
+
+/** The machine holds as many requests for access as it takes. A machine's access gate answers 429 too, with a code, after too many wrong tokens. */
+function takesNoMoreRequests(answer: MachineAnswer): boolean {
+  return answer.status === 429 && isRecord(answer.body) && answer.body["code"] === undefined;
 }
 
 function isAlreadyApproved(body: unknown): boolean {
@@ -121,7 +134,7 @@ async function reach(baseUrl: string, cancelled: AbortSignal | undefined, send: 
     return { status: response.status, ok: response.ok, body };
   } catch (error) {
     if (cancelled?.aborted === true) throw error;
-    throw new PairingError(`This browser cannot reach ${hostOf(baseUrl)}. Check the URL, or choose This server.`);
+    throw new PairingError(`This browser cannot reach ${hostOf(baseUrl)}. Check the URL, or choose This server.`, "no-direct-way");
   } finally {
     clearTimeout(timer);
     cancelled?.removeEventListener("abort", cancel);
@@ -131,7 +144,7 @@ async function reach(baseUrl: string, cancelled: AbortSignal | undefined, send: 
 function answered(answer: MachineAnswer): unknown {
   if (answer.ok) return answer.body;
   const words = isRecord(answer.body) && typeof answer.body["error"] === "string" ? answer.body["error"] : `HTTP ${String(answer.status)}`;
-  throw new PairingError(words);
+  throw new PairingError(words, takesNoMoreRequests(answer) ? "no-direct-way" : "refused");
 }
 
 const STATES: Readonly<Record<PairingState, true>> = { pending: true, approved: true, denied: true };

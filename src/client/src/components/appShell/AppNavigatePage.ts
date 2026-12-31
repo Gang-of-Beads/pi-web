@@ -218,6 +218,8 @@ export class AppNavigatePage extends LitElement {
   private readonly trustItems = new ProjectTrustItems(this, () => this.projectTrust);
   /** The host renames and removes machines from their row, as Settings → Machines does (owner, 2026-10-14). */
   @property({ attribute: false }) canManageMachines = false;
+  /** The host has the dialog that changes how a machine is reached. */
+  @property({ attribute: false }) canConnectMachines = false;
   /** Project ids the reader pinned; the host owns the store. */
   @property({ attribute: false }) pinnedProjectIds: ReadonlySet<string> = new Set();
   /** How much of the machine-wide board has answered; emptiness is claimed only for a complete one. */
@@ -1139,6 +1141,7 @@ export class AppNavigatePage extends LitElement {
       renamable: kind === "machine" ? this.canManageMachines : this.canRenameProject,
       ...(kind === "project" && this.renameProjectUnavailable !== undefined ? { renameUnavailable: this.renameProjectUnavailable } : {}),
       removable: kind === "machine" && this.canManageMachines && choice.id !== LOCAL_MACHINE_ID,
+      connectable: kind === "machine" && this.canConnectMachines && choice.id !== LOCAL_MACHINE_ID,
     }, group, selected);
   }
 
@@ -1154,7 +1157,7 @@ export class AppNavigatePage extends LitElement {
     id: string,
     label: string,
     row: unknown,
-    facts: { pinned?: boolean; projectPinned?: boolean | undefined; hasPath?: boolean; closable?: boolean; archived?: boolean; folderMissing?: boolean; archivable?: boolean; renamable?: boolean; renameUnavailable?: string; removable?: boolean; unread?: boolean },
+    facts: NavigateRowFacts,
     group: NavigateBulkGroup | undefined,
     selected: boolean | undefined,
   ) {
@@ -1589,6 +1592,7 @@ const DESTINATION_SECTION: Readonly<Record<NavigateRowActionId | NavigateBulkAct
   "continue-elsewhere": undefined,
   "copy-path": undefined,
   "close-project": undefined,
+  "machine-connection": undefined,
   "remove-machine": undefined,
   "mark-read": undefined,
 };

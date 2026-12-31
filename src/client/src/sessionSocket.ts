@@ -2,6 +2,7 @@ import { machinesApi, realtimeEvents, sessionEvents } from "./api";
 import { HttpError } from "./api/http";
 import { HOP_STATUSES } from "./sync/readPhase";
 import { setAccessGateOn } from "./accessGate";
+import { machineRoutes } from "./machineRoutes";
 import { PI_WEB_CAPABILITIES, supportsPiWebCapability } from "../../shared/capabilities";
 import { ackWatch } from "./api/ackWatch";
 import { reportMachineReachable } from "./api/transportHealth";
@@ -170,8 +171,15 @@ abstract class ReconnectingSocket {
     // was missed, so it is scheduled here rather than hoped for.
     this.socket = undefined;
     closeSocketQuietly(socket);
+    machineRoutes.connectionLost(this.machineId);
     this.scheduleReconnect();
     this.dropped(socket, now);
+  }
+
+  /** A connection that closed before it opened: refused by this PI WEB's gate, or not reached at the machine's own address. */
+  protected neverOpened(): void {
+    probeAccessAfterUnopenedClose();
+    machineRoutes.connectionLost(this.machineId);
   }
 
   protected scheduleReconnect(): void {
@@ -316,7 +324,7 @@ export class SessionSocket extends ReconnectingSocket {
     socket.onclose = () => {
       if (this.socket !== socket) return;
       this.socket = undefined;
-      if (this.openedSocket !== socket) probeAccessAfterUnopenedClose();
+      if (this.openedSocket !== socket) this.neverOpened();
       this.scheduleReconnect();
       this.lost(socket);
     };
@@ -461,11 +469,17 @@ export class RealtimeSocket extends ReconnectingSocket {
       if (this.socket !== socket) return;
       this.socket = undefined;
       this.reachedServer = reached;
-      if (!reached) probeAccessAfterUnopenedClose();
+      if (!reached) this.neverOpened();
+      else if (this.openedSocket !== socket) this.neverSpoke();
       if (this.openedSocket === socket) this.waitingSince = Date.now();
       this.scheduleReconnect();
       this.phaseListener?.();
     };
+  }
+
+  /** This PI WEB takes a forwarded connection before it reaches the machine, so a machine that never spoke on one may be out of its reach. */
+  private neverSpoke(): void {
+    if (machineRoutes.isForwarded(this.machineId)) machineRoutes.connectionLost(this.machineId);
   }
 
   private handleMessage(raw: unknown, socket: WebSocket, statusFrames: StatusFrameDecoder): void {

@@ -88,7 +88,7 @@ export async function loadExternalPlugins(manifestUrl = "pi-web-plugins/manifest
   const runtimeIdOf = (entry: PluginManifestEntry): string => (options.machineId === undefined ? entry.id : machineScopedPluginId(options.machineId, entry.id));
   const listed = manifest.plugins.map(runtimeIdOf);
   const settings = new Map(manifest.plugins.map((entry) => [runtimeIdOf(entry), entry.settings]));
-  const modules = new Map(manifest.plugins.map((entry) => [runtimeIdOf(entry), entry.module]));
+  const modules = new Map(manifest.plugins.map((entry) => [runtimeIdOf(entry), moduleNamed(entry.module)]));
   return { registrations, failures, listed, settings, modules };
 }
 
@@ -101,6 +101,15 @@ export async function loadExternalPlugins(manifestUrl = "pi-web-plugins/manifest
 export function resolvePluginModuleUrl(moduleReference: string, manifestUrl: string): string {
   if (!moduleReference.startsWith("/")) return new URL(moduleReference, manifestUrl).toString();
   return new URL(`.${moduleReference}`, new URL("..", manifestUrl)).toString();
+}
+
+/**
+ * The module a reference names inside its plugin, revision included, without the way there: a machine's
+ * manifest spells the same module differently read from the machine and forwarded by this PI WEB, and a
+ * plugin already running is not loaded again because the way changed.
+ */
+export function moduleNamed(moduleReference: string): string {
+  return moduleReference.replace(/^(?:.*?\/)?pi-web-plugins\/[^/]+\//u, "");
 }
 
 /** A new entry query alone leaves relative imports pointing at old modules. */

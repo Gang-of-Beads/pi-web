@@ -1,5 +1,6 @@
 import { HttpError } from "../api/http";
 import { LOCAL_MACHINE_ID } from "../machineKeys";
+import { PAGE_NOT_APPROVED_CODE } from "../machineRoutes";
 import { MACHINE_ACCESS_TOKEN_REFUSED_CODE, SESSION_NOT_FOUND_CODE } from "../../../shared/apiTypes";
 
 /**
@@ -59,10 +60,11 @@ export const HOP_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 const LINK_DOWN: ReadOutcome = { kind: "miss", miss: { kind: "link-down" } };
 
 /**
- * Hop answers that are a server's stated refusal, not silence: the gateway's 502 for a remote machine
- * whose access gate refused this server's token. It shows its reason and is never "trying to sync".
+ * Hop answers that are a stated refusal, not silence: the gateway's 502 for a remote machine whose
+ * access gate refused this server's token, and this browser's for a machine that has not approved
+ * this page's address. They show their reason and are never "trying to sync".
  */
-const STATED_HOP_CODES: ReadonlySet<string> = new Set([MACHINE_ACCESS_TOKEN_REFUSED_CODE]);
+export const STATED_HOP_CODES: ReadonlySet<string> = new Set([MACHINE_ACCESS_TOKEN_REFUSED_CODE, PAGE_NOT_APPROVED_CODE]);
 
 /**
  * What a failed read means, decided once. Only a refusal the server stated is

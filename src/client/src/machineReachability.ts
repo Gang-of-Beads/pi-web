@@ -19,9 +19,8 @@ const REACHABILITY_WORDS: Readonly<Record<MachineReachability, string>> = {
   error: "Error",
 };
 
-/** The view of a state, in the lists' words, with its reason when there is one. */
-export function reachabilityView(state: MachineReachability, reason?: string): MachineReachabilityView {
-  const text = REACHABILITY_WORDS[state];
+/** The view of a state, with its reason when there is one, in the lists' words unless a machine's case has more exact ones. */
+export function reachabilityView(state: MachineReachability, reason?: string, text = REACHABILITY_WORDS[state]): MachineReachabilityView {
   return reason === undefined || reason === "" ? { state, text } : { state, text, reason };
 }
 

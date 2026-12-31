@@ -64,6 +64,7 @@ export class SettingsDialog extends LitElement {
   @property({ attribute: false }) onAddMachine?: () => void;
   @property({ attribute: false }) onRenameMachine?: (machine: Machine, name: string) => void | Promise<void>;
   @property({ attribute: false }) onRemoveMachine?: (machine: Machine) => void | Promise<void>;
+  @property({ attribute: false }) onMachineConnection?: (machine: Machine) => void;
   @property({ attribute: false }) themes: readonly QualifiedThemeContribution[] = [];
   @property({ attribute: false }) selectedThemeId?: QualifiedContributionId;
   @property({ attribute: false }) activeThemeId?: QualifiedContributionId;
@@ -343,6 +344,7 @@ export class SettingsDialog extends LitElement {
           .onAdd=${this.onAddMachine}
           .onRename=${(machine: Machine, name: string) => this.onRenameMachine?.(machine, name)}
           .onRemove=${(machine: Machine) => this.onRemoveMachine?.(machine)}
+          .onConnection=${this.onMachineConnection}
           .hiddenPageAccess=${instantHiddenIds("remove-page-access", LOCAL_MACHINE_ID, this.instantActions)}
           .onForgetPageAccess=${this.onForgetPageAccess}
           .fleetReport=${this.fleetReport}

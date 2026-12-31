@@ -1,9 +1,9 @@
-import { MACHINE_ACCESS_TOKEN_REFUSED_CODE, type SessionInfo } from "../../shared/apiTypes";
+import type { SessionInfo } from "../../shared/apiTypes";
 import { HttpError } from "./api/http";
 import type { SessionLocation } from "./api/clients";
 import { LOCAL_MACHINE_ID } from "./machineKeys";
 import { sessionRowKind } from "./sessionRowKind";
-import { classifyReadError, type ReadFact, type ReadMiss } from "./sync/readPhase";
+import { classifyReadError, STATED_HOP_CODES, type ReadFact, type ReadMiss } from "./sync/readPhase";
 import type { Unanswered } from "./sync/scopedResource";
 
 /**
@@ -127,7 +127,7 @@ export function targetFromLocation(sessionId: string, location: SessionLocation)
 
 /** A failed locate: the daemon's code is `gone`, a stated refusal is final, and anything else is unknown and asked again. */
 export function targetFromLocateError(sessionId: string, error: unknown): SessionTarget {
-  if (error instanceof HttpError && error.code === MACHINE_ACCESS_TOKEN_REFUSED_CODE) return { kind: "refused", sessionId, fact: "forbidden" };
+  if (error instanceof HttpError && error.code !== undefined && STATED_HOP_CODES.has(error.code)) return { kind: "refused", sessionId, fact: "forbidden" };
   const outcome = classifyReadError(error);
   if (outcome.kind === "miss") return { kind: "unknown", sessionId, miss: outcome.miss };
   return TARGET_BY_FACT[outcome.fact.kind](sessionId);

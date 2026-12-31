@@ -3,6 +3,7 @@ import { resolveAppUrl } from "../appUrl";
 import { machineIdFromUrl, reportTransportReachable } from "./transportHealth";
 import { deadlineSignal, fetchNamingLinkFailure, MACHINE_READ_DEADLINE_MS, NetworkError, REQUEST_TIMEOUT_MS, RequestTimeoutError, timeoutForBody } from "./requestDeadline";
 import { directMachines, directMachineUrl } from "../directMachineUrl";
+import { machineRoutes, PAGE_NOT_APPROVED_CODE } from "../machineRoutes";
 import type { TransportClaim } from "./transportClaim";
 import { dedupeKey, shareInFlight } from "./inFlight";
 import { watchedFetch } from "./ackWatch";
@@ -82,10 +83,12 @@ async function requestWithin<T>(timeoutMs: number, url: string, parse: (value: u
   // sharing would let one caller's cancellation settle another's read, and an
   // isolated read (a machine probe) never shares, so a probe never adopts an
   // application read's result or the other way round. The budget is part of
-  // the key: a read only joins a flight that gives up when it would. A caller
+  // the key: a read only joins a flight that gives up when it would, and so is
+  // the way the read goes: one waiting on a machine's own address does not hold
+  // up the same read once this PI WEB forwards it. A caller
   // waiting to hear when its read goes on the wire keeps its own request too.
   const readKey = observation === "application" && (init?.signal === undefined || init.signal === null) && onWire === undefined ? dedupeKey(url, init?.method) : undefined;
-  const shareKey = readKey === undefined ? undefined : `${readKey} within ${String(timeoutMs)}`;
+  const shareKey = readKey === undefined ? undefined : `${readKey} by ${routingOf(url)} within ${String(timeoutMs)}`;
   const body = await shareInFlight(shareKey, () => fetchBody(url, init, observation, timeoutMs, onWire, wire));
   return parse(body);
 }
@@ -95,10 +98,14 @@ async function requestWithin<T>(timeoutMs: number, url: string, parse: (value: u
  * answer is named as such outside the gate, so the gate sees the deadline the read ended on.
  */
 async function fetchBody(url: string, init: RequestInit | undefined, observation: TransportObservation, timeoutMs: number, onWire: (() => void) | undefined, wire: ReadWire): Promise<unknown> {
+  const sent = { to: routingOf(url) };
   try {
-    return await wire({ url, kind: READ_KIND_OF[observation], signal: init?.signal, onWire }, () => fetchAnswer(url, init, observation, timeoutMs));
+    return await wire({ url, kind: READ_KIND_OF[observation], signal: init?.signal, onWire }, () => {
+      sent.to = routingOf(url);
+      return fetchAnswer(url, init, observation, timeoutMs, sent.to);
+    });
   } catch (error) {
-    throw directMachineSilence(url, init, error) ?? error;
+    throw (await UNANSWERED_BY[sent.to](url, init, error)) ?? error;
   }
 }
 
@@ -107,7 +114,7 @@ async function fetchBody(url: string, init: RequestInit | undefined, observation
  * Headers can arrive at once while the body stalls, and a deadline that ended at the headers
  * left a panel "Reading…" for as long as the body took - measured at 47 s on a 30 s deadline.
  */
-async function fetchAnswer(url: string, init: RequestInit | undefined, observation: TransportObservation, timeoutMs: number): Promise<unknown> {
+async function fetchAnswer(url: string, init: RequestInit | undefined, observation: TransportObservation, timeoutMs: number, routedTo: RequestRouting): Promise<unknown> {
   const headers = new Headers(init?.headers);
   if (init?.body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
   // Every request settles. Without a deadline a hung fetch never resolves and
@@ -117,7 +124,6 @@ async function fetchAnswer(url: string, init: RequestInit | undefined, observati
   // flags were owned correctly and the thing meant to clear them never came
   // back.
   const deadline = deadlineSignal(timeoutMs, init?.signal);
-  const routedTo = routingOf(url);
   try {
     const fetchResponse = () => fetchNamingLinkFailure(resolveAppUrl(url), { ...init, headers, signal: deadline.signal });
     const response = await (observation === "isolated" ? fetchResponse() : watchedFetch(fetchResponse, { upload: init?.body instanceof FormData, callerAborted: () => init?.signal?.aborted === true }));
@@ -136,19 +142,36 @@ async function fetchAnswer(url: string, init: RequestInit | undefined, observati
 const READ_METHODS = new Set(["GET", "HEAD"]);
 
 /**
- * A read that a machine this browser reaches itself did not answer: that machine is out of reach
- * from this device, not this page's own link (browser-direct-machines.md, "Reachability"). It is
- * shaped as the gateway's machine-unreachable claim (504, machineId, transport), so the app row
- * names that machine. A write keeps its own failure, whose outcome is unknown and which the send
+ * A request that a machine this browser reaches itself did not answer: that machine is out of reach
+ * from this device, not this page's own link (browser-direct-machines.md, "Reachability"). The
+ * machine is asked why, since a browser reports one that has not approved this page's address like
+ * one that is gone, and from then on this PI WEB forwards for an Auto machine; one forwarded since
+ * the request was sent is not asked again. A read is shaped as the gateway's machine-unreachable
+ * claim (504, machineId, transport), so the app row names that machine, or as a stated refusal the
+ * row shows in words. A write keeps its own failure, whose outcome is unknown and which the send
  * ledger judges by its type.
  */
-function directMachineSilence(url: string, init: RequestInit | undefined, error: unknown): HttpError | undefined {
-  if (!READ_METHODS.has((init?.method ?? "GET").toUpperCase())) return undefined;
+async function directMachineSilence(url: string, init: RequestInit | undefined, error: unknown): Promise<HttpError | undefined> {
   if (!(error instanceof NetworkError) && !(error instanceof RequestTimeoutError)) return undefined;
   const machineId = machineIdFromUrl(url);
-  if (machineId === undefined || directMachineUrl(url, directMachines()) === undefined) return undefined;
+  if (machineId === undefined) return undefined;
+  const asked = machineRoutes.isForwarded(machineId) ? undefined : machineRoutes.ask(machineId);
+  if (!READ_METHODS.has((init?.method ?? "GET").toUpperCase())) return undefined;
+  if (await asked === "not-approved" && !machineRoutes.isForwarded(machineId)) return new HttpError(`This machine has not approved this page's address, ${location.origin}. Choose Connection… in its menu to request access, or to switch it to Auto.`, 502, machineId, "this-browser", PAGE_NOT_APPROVED_CODE);
   return new HttpError("This browser cannot reach the machine.", 504, machineId, "this-browser", undefined, "machine-unreachable");
 }
+
+/** This PI WEB did not reach the machine it forwards to; the failure stands, and an Auto machine is asked whether this browser does. */
+function forwardedMachineSilence(url: string, _init: RequestInit | undefined, error: unknown): Promise<undefined> {
+  const machineId = machineIdFromUrl(url);
+  if (machineId !== undefined && error instanceof HttpError && error.transport === "machine-unreachable") machineRoutes.connectionLost(machineId);
+  return Promise.resolve(undefined);
+}
+
+const UNANSWERED_BY: Readonly<Record<RequestRouting, (url: string, init: RequestInit | undefined, error: unknown) => Promise<HttpError | undefined>>> = {
+  "this-server": forwardedMachineSilence,
+  "direct-machine": directMachineSilence,
+};
 
 async function readResponse(url: string, response: Response, observation: TransportObservation, routedTo: RequestRouting): Promise<unknown> {
   // The server answered - a 500 from it disproves "the link is down" just as
@@ -219,7 +242,7 @@ const ACCESS_REQUIRED_ANSWER: Readonly<Record<RequestRouting, (response: Respons
     return new HttpError("PI WEB asks you to sign in.", response.status, machineId, undefined, ACCESS_REQUIRED_CODE);
   },
   "direct-machine": (response, machineId) => new HttpError(
-    `${originOf(response.url) ?? "This machine"} requires an access token that this page does not have or that is no longer the machine's. Remove the machine and add it again with its current token.`,
+    `${originOf(response.url) ?? "This machine"} requires an access token that this page does not have or that is no longer the machine's. Choose Connection… in the machine's menu and paste its current token.`,
     response.status,
     machineId,
     undefined,

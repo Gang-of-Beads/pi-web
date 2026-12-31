@@ -2,7 +2,7 @@ import { isRecord } from "../../../shared/unknownValues";
 import type { WriteWorkspaceFileOptions, WriteWorkspaceFileResponse } from "../../../shared/apiTypes";
 import { parseWriteWorkspaceFileResponse } from "./parsers";
 import { workspaceFileWriteUrl } from "./urls";
-import { directMachines } from "../directMachineUrl";
+import { machineRoutes } from "../machineRoutes";
 import { describeError } from "../notice";
 import { reportTransportReachable } from "./transportHealth";
 import { HttpError } from "./http";
@@ -186,7 +186,7 @@ export function uploadWorkspaceFiles(
   options: UploadWorkspaceFilesOptions = {},
 ): WorkspaceUploadTask<WriteWorkspaceFileResponse[]> {
   const machineId = options.machineId ?? "local";
-  const destination = directMachines().get(machineId)?.baseUrl;
+  const destination = machineRoutes.addressOf(machineId);
   const destinationFolder = options.destinationFolder ?? DEFAULT_WORKSPACE_UPLOADS_FOLDER;
   const progressFiles = files.map((file, index): WorkspaceUploadBatchFileProgress => ({
     index,
@@ -211,7 +211,7 @@ export function uploadWorkspaceFiles(
     const failures: WorkspaceUploadFileFailure[] = [];
     for (let index = 0; index < files.length; index += 1) {
       if (cancellation.requested) throw new WorkspaceUploadCancelledError();
-      if (destination !== directMachines().get(machineId)?.baseUrl) throw new Error("The upload destination changed. Check the files already uploaded before retrying.");
+      if (destination !== machineRoutes.addressOf(machineId)) throw new Error("The upload destination changed. Check the files already uploaded before retrying.");
       currentFileIndex = index;
       const file = files[index];
       const progressFile = progressFiles[index];

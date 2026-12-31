@@ -7,6 +7,7 @@ Status: built 2026-10-13 with decisions 1b, 2a, 3a and 4 below (`src/server/web/
 `src/client/src/directMachineUrl.ts`, `fleetFanOut.ts`, `pi-web-plugins/machines/browser/MachineDialog.ts`).
 The "This server" path below is still the one a machine takes when it is set to connect from the
 server. Part 2 (token authentication) is built as the web/API's access gate; see Part 2 below.
+Auto (2027-01-01), which joins the two ways, is described [below](#auto-direct-when-the-machine-answers-this-page-forwarded-when-it-does-not).
 
 ## Before: the server you opened was a gateway
 
@@ -142,7 +143,7 @@ Built as the web/API's access gate ([Require an access token](../install.md#requ
 Every request carries the token or the machine's own sign-in cookie, the machine's own page included.
 A gated machine is reached with "this server" only: the `token` field carries the machine's access
 token (or an authenticating proxy's, with the access token in an `X-PI-WEB-Access-Token` header), and
-a browser reaching it directly is refused, approved or not ([Machines](../machines.md#this-browser-or-this-server)).
+a browser reaching it directly is refused, approved or not ([Machines](../machines.md#auto-this-browser-or-this-server)).
 
 ### Gated machines
 
@@ -167,6 +168,74 @@ sockets went out bare and were refused, which is why the token now lives where t
 
 **An authenticating proxy** (`headers`, or a token the proxy wants as `Authorization`). A browser
 cannot add those to images, previews, downloads or sockets, so such a machine stays on "this server".
+
+## Auto: direct when the machine answers this page, forwarded when it does not
+
+Owner, 2027-01-01, on finding that a PI WEB opened from another device listed machines that could not
+be entered: "add an auto mode; when the browser cannot connect, fall back to the relay by itself".
+
+**What went wrong.** The machine list belongs to the PI WEB that serves it (decision 2a). An approval
+belongs to one address of that PI WEB, because the browser's `Origin` is all a machine can trust. So
+the same list opened at a VPN name instead of `localhost` named machines that had approved the other
+address. The browser reports that refusal exactly like a dead link: the card read Offline for a
+machine that was up, and choosing it opened an empty page whose loading bar never ended.
+
+**Three choices.** Auto, This browser and This server. A new machine starts as Auto; one listed before
+Auto keeps what it was saved as until the reader changes it (owner, 2027-01-01). **Connection…** in a
+machine's menu, and on its card in Settings, changes it in place, with the same pairing.
+
+**How it is saved.** Auto is `connectFrom: "browser"` with `serverFallback: true`, not a third
+`connectFrom`. A PI WEB from before Auto refuses a connection it does not know, and with it the whole
+`machines.json`; a tab from before Auto refuses the whole list. Both ignore the second field and treat
+the machine as This browser, so going back a version loses the fallback and nothing else.
+
+**One owner of the route** (`src/client/src/machineRoutes.ts`). Every machine-scoped path already
+resolves at one boundary (`directMachineUrl.ts`), and this PI WEB's proxy has always forwarded for any
+listed machine. The route is therefore only which machines that boundary knows as direct:
+
+| The machine says | Auto | This browser |
+| --- | --- | --- |
+| it answers this page | direct | direct |
+| it is there and has not approved this page | forwarded | direct, and the page says why it reads nothing |
+| nothing | forwarded | direct |
+| (not asked yet) | forwarded | direct |
+
+- It is asked with two reads at once: the state of a request for access that does not exist, which any
+  page may read, and the approved origins, which only an approved page may. Three seconds without an
+  answer is none. The page's own link state is not touched: another machine's silence says nothing about
+  this PI WEB.
+- It is asked when the list first names it, when a Machines list checks it, when a request or a socket
+  does not reach it, and when the page comes back into view or online, perhaps on another network. That
+  holds on either way: a machine this PI WEB cannot reach may be back in reach of this browser. Nothing
+  asks on a timer, and a machine forwarded for now is asked at most every 15 s, however often its
+  retries fail.
+- The first reads of an Auto machine wait for the answer. A socket resolves its address each time it
+  opens, so it follows a changed route at its next reconnect; one that still works is left alone.
+- A read that failed is not sent again on the other route. The surfaces that keep themselves current
+  retry by themselves, and a write's outcome is unknown.
+- An upload in several files stops when the machine's address changes, not when its route does.
+- A plugin already running stays as it is. The two manifests spell the same module differently, so a
+  module is told apart by its place inside its plugin and its revision, not by the way to it. A part a
+  plugin loads later still comes from where the plugin itself was loaded.
+
+**What the reader sees.** A forwarded machine reads "Online · via *this PI WEB*", with the reason in
+the card's tooltip. A machine saved as This browser that has not approved the page reads "Not approved",
+and choosing it says so in the app row, naming **Connection…**.
+
+**Pairing.** Auto asks for approval like This browser, since only an approved page connects directly.
+The reader may continue without it. An address that does not answer this browser is saved without it, and
+unchecked: in the list a mistyped host reads Offline and a wrong path Error. What the machine answers is
+not passed over: a wrong token is refused, and after a denial nothing is saved until the reader submits
+again.
+
+**What forwarding does not change.** An approval was never a gate against a PI WEB: a request that is
+not a browser's is not judged by origin (Machine side, above), and This server needs no approval. A
+machine that must keep other PI WEBs out needs its access token. A machine with `headers` stays on This
+server, since a browser cannot send them. A proxy's own token belongs there too: Auto would put it in
+URLs, where the proxy's logs keep it.
+
+Considered and not chosen: approving the PI WEB instead of its address, since nothing the browser sends
+proves that two addresses are one PI WEB, and `localhost` is a different one on every device.
 
 ## Slices (built 2026-10-13)
 

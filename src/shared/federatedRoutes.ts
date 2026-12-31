@@ -151,6 +151,7 @@ export const FEDERATED_HTTP_ROUTES = [
   { method: "GET", path: "/sessions/unread" },
   { method: "GET", path: "/sessions/statuses" },
   { method: "GET", path: "/sessions/notifications" },
+  { method: "GET", path: "/sessions/interrupted" },
   { method: "POST", path: "/sessions/cleanup/preview" },
   { method: "POST", path: "/sessions/cleanup" },
   { method: "POST", path: "/sessions/bulk/archive" },

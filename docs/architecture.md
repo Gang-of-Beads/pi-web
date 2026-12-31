@@ -60,12 +60,13 @@ Design: [message-states.md](design/message-states.md).
 
 ## Machines
 
-Each machine is a PI WEB of its own. The machine list lives on the PI WEB you opened (the machines plugin, `pi-web-plugins/machines`), and each remote machine is reached one of two ways:
+Each machine is a PI WEB of its own. The machine list lives on the PI WEB you opened (the machines plugin, `pi-web-plugins/machines`), and each remote machine is reached one of three ways:
 
-- **This browser** (the default): the page talks to the machine directly. The machine must have approved this page's origin; it keeps approved origins and pending requests in `web/machineAccess/`, and refuses writes from unapproved cross-site pages.
+- **Auto** (the default): directly when the machine answers this page, forwarded when it does not. The page asks the machine and routes its paths by the answer (`client/src/machineRoutes.ts`).
+- **This browser**: the page talks to the machine directly. The machine must have approved this page's origin; it keeps approved origins and pending requests in `web/machineAccess/`, and refuses writes from unapproved cross-site pages.
 - **This server**: the web process forwards to the machine (`web/machines/machineProxyRoutes.ts`, `machinePluginProxyRoutes.ts`), for a machine only the server can reach or one behind a token or header gate.
 
-"Update / restart all machines" fans out from the browser for directly reached machines (`client/src/fleetFanOut.ts`) and from the server for the others (`web/updates/fleetRoutes.ts`).
+"Update / restart all machines" fans out from the browser for machines saved as Auto or This browser (`client/src/fleetFanOut.ts`) and from the server for the others (`web/updates/fleetRoutes.ts`).
 
 Design: [browser-direct-machines.md](design/browser-direct-machines.md). User guide: [machines.md](machines.md).
 

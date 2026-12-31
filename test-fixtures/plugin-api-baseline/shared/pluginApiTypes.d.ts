@@ -4,6 +4,14 @@ export type MachineKind = "local" | "remote";
  * 1b): the browser itself, at the machine's base URL, or through the PI WEB it opened, which forwards.
  */
 export type MachineConnection = "browser" | "server";
+/** How a machine is saved to be reached: one answer of a machine dialog, saved as a whole. */
+export interface MachineConnectionInput {
+    readonly connectFrom: MachineConnection;
+    /** With "browser", Auto: the PI WEB the page came from forwards while the machine does not answer the page. */
+    readonly serverFallback?: boolean;
+    /** The machine's access token; absent keeps the one saved. */
+    readonly token?: string;
+}
 /**
  * The machine DTOs the server contract hands plugins. They are type-only
  * re-exports: the shapes live beside the host's own client types so one

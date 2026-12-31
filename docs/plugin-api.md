@@ -346,7 +346,7 @@ interface PluginAction {
 - `shortcut` is a default. The reader can rebind or clear it in **Settings → Keyboard**, where their key wins. A shortcut must start with Ctrl/⌘ (`mod`) or Alt; plain keys are refused so typing is never captured. Sequences are allowed, such as `mod+g p`. Avoid keys PI WEB uses (`mod+shift+p` opens the action palette). A keybinding needs an action: there are no standalone plugin key handlers.
 - `shortcutAliases` lists former qualified action ids whose saved shortcut preference should still apply to this action.
 - In the official action palette, actions from non-bundled plugins in the same group are ordered by title, then by qualified action ID. Search filters the list without changing that order. Built-in positions and shortcut priority are unchanged.
-- The official app binds **Add project** to the bundled Workspaces plugin and **Add machine** to the bundled Machines plugin. If the corresponding action is missing or disabled, or the machine's manifest does not identify its bundled origin, the button is hidden. A non-bundled plugin's `add-project` or `add-machine` is an ordinary action in the palette and cannot take over either button. The version strip restarts PI WEB itself.
+- The official app binds **Add project** to the bundled Workspaces plugin and **Add machine** to the bundled Machines plugin. If the corresponding action is missing or disabled, or the machine's manifest does not identify its bundled origin, the button is hidden. **Connection…** in a machine's menu is the Machines plugin's `machine-connection` action, on the same terms. A non-bundled plugin's `add-project`, `add-machine` or `machine-connection` is an ordinary action in the palette and cannot take over any of the three. The version strip restarts PI WEB itself.
 
 ### Workspace panels
 
@@ -776,7 +776,7 @@ Actions and settings sections receive a `PluginRuntimeContext`:
 | `addProject()`, `startSession()`, `archiveSession()`, `stopActiveWork()` | The app's own commands. |
 | `configureAuth()`, `logoutAuth()` | Sign-in commands. |
 | `checkForPiWebUpdates()` | **Host-internal, unstable.** Optional. |
-| `createProject`, `createMachine`, `removeMachine`, `refreshMachine`, `openMachine`, `renameMachine`, `projectDirectories`, `projectTrust`, `projectFolders` | **Host-internal, unstable.** The add-project and add-machine dialogs of the bundled plugins. A page manages machines through [the fleet](#fleet). The `projectFolders()` face's optional `projectAt(path)` names the project its machine already has at exactly that folder, from the host's project list for that machine, or is `undefined`. |
+| `createProject`, `createMachine`, `removeMachine`, `refreshMachine`, `openMachine`, `renameMachine`, `machineConnection`, `projectDirectories`, `projectTrust`, `projectFolders` | **Host-internal, unstable.** The add-project and add-machine dialogs of the bundled plugins. A page manages machines through [the fleet](#fleet). The `projectFolders()` face's optional `projectAt(path)` names the project its machine already has at exactly that folder, from the host's project list for that machine, or is `undefined`. |
 
 `state` is a snapshot taken when the context was built. Other `state` fields may exist at runtime; they are not part of the contract.
 

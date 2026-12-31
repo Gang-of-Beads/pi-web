@@ -132,6 +132,7 @@ import { InstantActionController, type InstantActionStart } from "../controllers
 import { instantKindExecutors } from "../instantActionExecutors";
 import { instantAdmission, instantHiddenIds, InstantRefusal, instantRefusalWords, instantRowMarks, piPackageTargetId, sessionsWithInstantActions, STILL_MOVING, withoutInstantTargets, type InstantActionKind, type InstantAdmission, type InstantDock, type InstantReach, type InstantTarget } from "../instantActions";
 import { unansweredReach } from "../machineAvailability";
+import { machineRoutes } from "../machineRoutes";
 import type { SocketPhase } from "../socketAnchoredRead";
 import "./UndoBar";
 import { openingAnnouncement } from "../navigationIntent";
@@ -3915,6 +3916,7 @@ export class PiWebApp extends LitElement {
       .renameProjectUnavailable=${this.projectRenameUnavailable(this.browsedMachineId())}
       .projectTrust=${projectTrustActions}
       .canManageMachines=${true}
+      .canConnectMachines=${this.hasAddMachineEntry()}
       .onRowAction=${(kind: NavigateRowKind, id: string, action: NavigateRowActionId) => this.asReaderListChange(() => this.runNavigateRowAction(kind, id, action))}
       .readerChanging=${this.readerListChanges > 0}
       .onBulkAction=${(group: NavigateBulkGroup, action: NavigateBulkActionId, ids: readonly string[]) => this.asReaderListChange(() => this.runNavigateBulkAction(group, action, ids))}
@@ -3970,6 +3972,7 @@ export class PiWebApp extends LitElement {
   /** A machine row's own actions; Open is the shared one. */
   private readonly machineRowActions: Partial<Record<NavigateRowActionId, (machine: Machine) => void | Promise<void>>> = {
     rename: (machine) => { this.renamingMachine = machine; },
+    "machine-connection": (machine) => { this.openMachineConnection(machine); },
     "remove-machine": (machine) => { this.removeMachine(machine, "navigate"); },
   };
 
@@ -5267,8 +5270,8 @@ export class PiWebApp extends LitElement {
     };
   }
 
-  private createPluginRuntimeContext(): PluginRuntimeContext {
-    return this.actionContexts.context();
+  private createPluginRuntimeContext(machineId?: string): PluginRuntimeContext {
+    return this.actionContexts.context(machineId);
   }
 
   /** What this app answers for an action: its palette, pickers and dialogs, its navigation, and the steps it takes around a project, a session and a workspace. */
@@ -5491,6 +5494,11 @@ export class PiWebApp extends LitElement {
     void action.run();
   }
 
+  /** The dialog that changes how a listed machine is reached; the machines plugin's too, for the machine whose row asked for it. */
+  private openMachineConnection(machine: Machine): void {
+    void this.plugins.getReservedAction(this.createPluginRuntimeContext(machine.id), "machine-connection")?.run();
+  }
+
   private async renameMachine(machine: Machine, name: string): Promise<void> {
     const trimmed = name.trim();
     if (trimmed === "" || trimmed === machine.name) return;
@@ -5505,7 +5513,7 @@ export class PiWebApp extends LitElement {
       machineId: LOCAL_MACHINE_ID,
       dock,
       targets: [{ id: machine.id, label: machine.name, projectId: undefined, workspacePath: undefined }],
-      note: REMOVED_MACHINE_ACCESS[machine.connectFrom ?? "server"],
+      note: REMOVED_MACHINE_ACCESS[machineRoutes.connectionNow(machine)],
     });
   }
 
@@ -6460,7 +6468,7 @@ export class PiWebApp extends LitElement {
         ${this.renderSessionTreeNavigator(state)}
         ${this.sessionCleanupDialog !== undefined ? html`<session-cleanup-dialog .preview=${this.sessionCleanupDialog.preview} .previewRequest=${this.sessionCleanupDialog.previewRequest} .result=${this.sessionCleanupDialog.result} .loading=${this.sessionCleanupDialog.loading === true} .running=${this.sessionCleanupRunning()} .error=${this.sessionCleanupDialog.error ?? ""} .onPreview=${(request: SessionCleanupRequest) => { void this.previewSessionCleanup(request); }} .onRun=${(request: SessionCleanupRequest) => { this.runSessionCleanup(request); }} .onClose=${() => { this.closeSessionCleanupDialog(); }}></session-cleanup-dialog>` : null}
         ${state.themeDialog !== undefined ? html`<command-picker ?abovedialog=${this.settingsOpen} title=${state.themeDialog.title} .options=${state.themeDialog.options} .selectedValue=${state.themeDialog.selectedValue} .onPick=${(value: string) => { this.pickTheme(value); }} .onCancel=${() => { this.setState({ themeDialog: undefined }); }}></command-picker>` : null}
-        ${this.settingsOpen ? html`<settings-dialog .accessGate=${supportsPiWebCapability(state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)} .section=${this.settingsSection} .reveal=${this.settingsReveal} .onRevealed=${() => { this.settingsReveal = undefined; }} .machine=${state.selectedMachine} .machineRuntime=${this.selectedMachineRuntime()} .actions=${this.getDefaultActions()} .onNavigate=${(section: SettingsSection) => { this.navigateSettings(section); }} .onBackToList=${() => { this.backToSettingsList(); }} .pluginSections=${this.plugins.getSettingsSections(selectedMachineId(state))} .pluginRuntimeContext=${this.createPluginRuntimeContext()} .onClose=${() => { this.closeSettings(); }} .onConfigSaved=${(config: PiWebConfigValues) => { this.applyClientConfig(config); }} ?reloadOnClose=${this.reloadAfterSettings} .onPluginsChanged=${() => { if (!this.settingsMachineFollowsToggles()) this.reloadAfterSettings = true; }} .onRefreshMachineRuntime=${async (machineId: string) => { await this.machines.refreshMachineRuntime(machineId, { requireSelected: false }); }} .machines=${this.shownMachines()} .machineAvailability=${Object.fromEntries(state.machines.map((machine) => [machine.id, this.machineProbes.view(machine)]))} .machinesForeground=${this.foregroundMachineList() === "settings"} .onMachinesVisibilityChange=${(owner: HTMLElement, visible: boolean) => { this.machineProbes.setVisible(owner, visible); }} .onAddMachine=${this.hasAddMachineEntry() ? () => { this.openMachineDialog(); } : undefined} .pluginLoadFailures=${this.pluginHost.loadFailures} .providerChoices=${(machineId: string) => this.plugins.providerChoices(machineId)} .onProviderChange=${() => { this.requestUpdate(); }} .onRenameMachine=${async (machine: Machine, name: string) => { await this.renameMachine(machine, name); }} .onRemoveMachine=${(machine: Machine) => { this.removeMachine(machine); }} .fleetReport=${this.shownFleetReport()} .fleetStatuses=${this.fleetStatuses} .instantActions=${this.instantActions.list()} .onRemovePiPackage=${(target: SettingsMachineTarget, source: string, scope: PiPackageScope, adopt?: boolean) => { this.removePiPackage(target, source, scope, adopt); }} .onForgetPageAccess=${(entry: ApprovedMachineOrigin) => { this.forgetPageAccess(entry); }} ?fleetLoading=${this.fleetLoading} .fleetError=${this.fleetError} .onRefreshFleet=${() => this.refreshFleet()} .onRunFleet=${(operation: "restart" | "update", machineIds?: readonly string[]) => this.runFleetOperation(operation, machineIds)} .themes=${selectableThemeContributions(this.plugins.getThemes())} .selectedThemeId=${this.appearance.selectedThemeId()} .activeThemeId=${this.appearance.appliedThemeId} ?followSystemTheme=${this.appearance.preference.auto} .onSelectTheme=${(themeId: QualifiedContributionId) => { this.appearance.selectTheme(themeId); }} .onToggleFollowSystem=${(follow: boolean) => { this.appearance.setFollowSystemTheme(follow); }} .sharedTheme=${this.appearance.shared} .sharedThemeError=${this.appearance.sharedError} .onToggleSharedTheme=${(share: boolean) => { this.appearance.setSharedTheme(share); }}></settings-dialog>` : null}
+        ${this.settingsOpen ? html`<settings-dialog .accessGate=${supportsPiWebCapability(state.machineRuntimes[LOCAL_MACHINE_ID], PI_WEB_CAPABILITIES.accessToken)} .section=${this.settingsSection} .reveal=${this.settingsReveal} .onRevealed=${() => { this.settingsReveal = undefined; }} .machine=${state.selectedMachine} .machineRuntime=${this.selectedMachineRuntime()} .actions=${this.getDefaultActions()} .onNavigate=${(section: SettingsSection) => { this.navigateSettings(section); }} .onBackToList=${() => { this.backToSettingsList(); }} .pluginSections=${this.plugins.getSettingsSections(selectedMachineId(state))} .pluginRuntimeContext=${this.createPluginRuntimeContext()} .onClose=${() => { this.closeSettings(); }} .onConfigSaved=${(config: PiWebConfigValues) => { this.applyClientConfig(config); }} ?reloadOnClose=${this.reloadAfterSettings} .onPluginsChanged=${() => { if (!this.settingsMachineFollowsToggles()) this.reloadAfterSettings = true; }} .onRefreshMachineRuntime=${async (machineId: string) => { await this.machines.refreshMachineRuntime(machineId, { requireSelected: false }); }} .machines=${this.shownMachines()} .machineAvailability=${Object.fromEntries(state.machines.map((machine) => [machine.id, this.machineProbes.view(machine)]))} .machinesForeground=${this.foregroundMachineList() === "settings"} .onMachinesVisibilityChange=${(owner: HTMLElement, visible: boolean) => { this.machineProbes.setVisible(owner, visible); }} .onAddMachine=${this.hasAddMachineEntry() ? () => { this.openMachineDialog(); } : undefined} .pluginLoadFailures=${this.pluginHost.loadFailures} .providerChoices=${(machineId: string) => this.plugins.providerChoices(machineId)} .onProviderChange=${() => { this.requestUpdate(); }} .onRenameMachine=${async (machine: Machine, name: string) => { await this.renameMachine(machine, name); }} .onRemoveMachine=${(machine: Machine) => { this.removeMachine(machine); }} .onMachineConnection=${this.hasAddMachineEntry() ? (machine: Machine) => { this.openMachineConnection(machine); } : undefined} .fleetReport=${this.shownFleetReport()} .fleetStatuses=${this.fleetStatuses} .instantActions=${this.instantActions.list()} .onRemovePiPackage=${(target: SettingsMachineTarget, source: string, scope: PiPackageScope, adopt?: boolean) => { this.removePiPackage(target, source, scope, adopt); }} .onForgetPageAccess=${(entry: ApprovedMachineOrigin) => { this.forgetPageAccess(entry); }} ?fleetLoading=${this.fleetLoading} .fleetError=${this.fleetError} .onRefreshFleet=${() => this.refreshFleet()} .onRunFleet=${(operation: "restart" | "update", machineIds?: readonly string[]) => this.runFleetOperation(operation, machineIds)} .themes=${selectableThemeContributions(this.plugins.getThemes())} .selectedThemeId=${this.appearance.selectedThemeId()} .activeThemeId=${this.appearance.appliedThemeId} ?followSystemTheme=${this.appearance.preference.auto} .onSelectTheme=${(themeId: QualifiedContributionId) => { this.appearance.selectTheme(themeId); }} .onToggleFollowSystem=${(follow: boolean) => { this.appearance.setFollowSystemTheme(follow); }} .sharedTheme=${this.appearance.shared} .sharedThemeError=${this.appearance.sharedError} .onToggleSharedTheme=${(share: boolean) => { this.appearance.setSharedTheme(share); }}></settings-dialog>` : null}
         ${this.pluginDialogs.map((entry) => html`<div class=${PLUGIN_DIALOG_CLASS[entry.dialog.presentation ?? "overlay"]}><modal-surface .label=${entry.dialog.label} .onClose=${entry.close}>${entry.dialog.content}</modal-surface></div>`)}
       </div>
       ${this.renderNewSessionSheet()}

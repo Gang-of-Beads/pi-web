@@ -224,12 +224,14 @@ function machineInput(body: ServerPluginRouteBody | undefined): CreateMachineInp
   const name = stringField(body, "name");
   const baseUrl = stringField(body, "baseUrl");
   const connectFrom = stringField(body, "connectFrom");
+  const serverFallback = booleanField(body, "serverFallback");
   const token = stringField(body, "token");
   const headers = headersField(body);
   return {
     ...(name === undefined ? {} : { name }),
     ...(baseUrl === undefined ? {} : { baseUrl }),
     ...(connectFrom === undefined ? {} : { connectFrom }),
+    ...(serverFallback === undefined ? {} : { serverFallback }),
     ...(token === undefined ? {} : { token }),
     ...(headers === undefined ? {} : { headers }),
   };
@@ -240,6 +242,12 @@ function stringField(body: Record<string, unknown>, field: string): string | und
   if (value === undefined) return undefined;
   if (typeof value !== "string") throw new MachineValidationError(`Field "${field}" must be a string`);
   return value;
+}
+
+function booleanField(body: Record<string, unknown>, field: string): boolean | undefined {
+  const value = body[field];
+  if (value === undefined || typeof value === "boolean") return value;
+  throw new MachineValidationError(`Field "${field}" must be true or false`);
 }
 
 function headersField(body: Record<string, unknown>): Record<string, string> | undefined {

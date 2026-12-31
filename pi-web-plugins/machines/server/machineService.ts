@@ -11,6 +11,8 @@ export interface CreateMachineInput {
   baseUrl?: string;
   /** "browser" or "server"; checked by the service. */
   connectFrom?: string;
+  /** With "browser", saves the machine as Auto; read only together with `connectFrom`. */
+  serverFallback?: boolean;
   token?: string;
   headers?: Record<string, string>;
 }
@@ -73,7 +75,7 @@ export class MachineService {
     const baseUrl = validateBaseUrl(input.baseUrl);
     const secrets = optionalSecrets(input);
     const connectFrom = validateConnection(input.connectFrom, secrets);
-    const stored = await this.store.add({ name, baseUrl, ...(connectFrom === undefined ? {} : { connectFrom }), ...secrets });
+    const stored = await this.store.add({ name, baseUrl, ...(connectFrom === undefined ? {} : savedConnection(connectFrom, input.serverFallback)), ...secrets });
     return publicMachine(stored);
   }
 
@@ -88,7 +90,7 @@ export class MachineService {
       }
       return await this.localMachine();
     }
-    const patch: Partial<Pick<StoredMachine, "name" | "baseUrl" | "connectFrom" | "token" | "headers">> = {};
+    const patch: Partial<Pick<StoredMachine, "name" | "baseUrl" | "connectFrom" | "serverFallback" | "token" | "headers">> = {};
     if (input.name !== undefined) patch.name = validateName(input.name);
     if (input.baseUrl !== undefined) patch.baseUrl = validateBaseUrl(input.baseUrl);
     if (input.token !== undefined) patch.token = input.token;
@@ -96,7 +98,7 @@ export class MachineService {
     if (input.connectFrom !== undefined || input.token !== undefined || input.headers !== undefined) {
       const current = (await this.store.list()).find((machine) => machine.id === id);
       const connectFrom = validateConnection(input.connectFrom ?? current?.connectFrom, { ...current, ...patch });
-      if (input.connectFrom !== undefined && connectFrom !== undefined) patch.connectFrom = connectFrom;
+      if (input.connectFrom !== undefined && connectFrom !== undefined) Object.assign(patch, savedConnection(connectFrom, input.serverFallback));
     }
     const stored = await this.store.update(id, patch);
     if (stored !== undefined) {
@@ -227,7 +229,7 @@ export function defaultLocalMachineName(): string {
 }
 
 function publicMachine(machine: StoredMachine): Machine {
-  return { id: machine.id, name: machine.name, kind: "remote", baseUrl: machine.baseUrl, ...(machine.connectFrom === undefined ? {} : { connectFrom: machine.connectFrom }), ...(machine.connectFrom !== "browser" || machine.token === undefined || machine.token === "" ? {} : { accessToken: machine.token }), createdAt: machine.createdAt, updatedAt: machine.updatedAt };
+  return { id: machine.id, name: machine.name, kind: "remote", baseUrl: machine.baseUrl, ...(machine.connectFrom === undefined ? {} : { connectFrom: machine.connectFrom }), ...(machine.serverFallback === true ? { serverFallback: true } : {}), ...(machine.connectFrom !== "browser" || machine.token === undefined || machine.token === "" ? {} : { accessToken: machine.token }), createdAt: machine.createdAt, updatedAt: machine.updatedAt };
 }
 
 export class MachineValidationError extends Error {}
@@ -264,6 +266,11 @@ function validateConnection(value: string | undefined, secrets: { token?: string
   if (!isConnectFrom(value)) throw new MachineValidationError("connectFrom must be browser or server");
   if (value === "browser" && Object.keys(secrets.headers ?? {}).length > 0) throw new MachineValidationError("A machine with headers is reached through this server");
   return value;
+}
+
+/** A connection as it is saved: only a machine reached from the browser can have this server stand in for it. */
+function savedConnection(connectFrom: ConnectFrom, serverFallback: boolean | undefined): Required<Pick<StoredMachine, "connectFrom" | "serverFallback">> {
+  return { connectFrom, serverFallback: connectFrom === "browser" && serverFallback === true };
 }
 
 function optionalSecrets(input: CreateMachineInput): { token?: string; headers?: Record<string, string> } {

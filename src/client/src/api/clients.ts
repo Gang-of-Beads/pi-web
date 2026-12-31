@@ -1,6 +1,6 @@
 import { getProperty, isRecord } from "../../../shared/unknownValues";
 import { APPLICATION_BUS_READER, parseBusRequestAnswer, parseBusSnapshot } from "../../../shared/extensionBusFrames";
-import type { ExtensionCompletionItem, ExtensionTerminalKey, SessionInfo, DeleteWorkspaceFileResponse, ExtensionDialogAnswer, FileSuggestion, MoveWorkspaceFileOptions, PiPackageInstallRequest, PiPackageRemoveRequest, PiPackageScope, PiPackageUpdateRequest, PiWebConfigValues, PiWebSharedThemeConfig, PromptAttachment, RunTerminalCommandInput, SessionBulkMutationRef, SessionCleanupRequest, SessionNotificationDismissThrough, SessionRef, SessionTreeForkRequest, SessionTreeForkResult, SessionTreeNavigateRequest, SessionUnreadAcknowledgeRequest, TerminalCommandRun, TerminalCommandRunFilter, WorkspaceRemovalRequest, WriteWorkspaceFileOptions, SessionsRevisionResponse, MachineConnection, ProjectFolderListingRequest } from "../../../shared/apiTypes";
+import type { ExtensionCompletionItem, ExtensionTerminalKey, SessionInfo, DeleteWorkspaceFileResponse, ExtensionDialogAnswer, FileSuggestion, MoveWorkspaceFileOptions, PiPackageInstallRequest, PiPackageRemoveRequest, PiPackageScope, PiPackageUpdateRequest, PiWebConfigValues, PiWebSharedThemeConfig, PromptAttachment, RunTerminalCommandInput, SessionBulkMutationRef, SessionCleanupRequest, SessionNotificationDismissThrough, SessionRef, SessionTreeForkRequest, SessionTreeForkResult, SessionTreeNavigateRequest, SessionUnreadAcknowledgeRequest, TerminalCommandRun, TerminalCommandRunFilter, WorkspaceRemovalRequest, WriteWorkspaceFileOptions, SessionsRevisionResponse, MachineConnectionInput, ProjectFolderListingRequest } from "../../../shared/apiTypes";
 import { parseProjectFolderListing } from "./projectFolderParser";
 import { resolveAppUrl } from "../appUrl";
 import { describeError } from "../notice";
@@ -142,11 +142,11 @@ function parseRuntimeRead(value: unknown, machineId: string) {
 
 export const machinesApi = {
   machines: () => request("api/machines", parseMachinesResponse),
-  addMachine: (input: { name: string; baseUrl: string; token?: string; connectFrom?: MachineConnection }) => request("api/machines", parseMachine, { method: "POST", body: JSON.stringify(input) }),
+  addMachine: (input: { name: string; baseUrl: string } & Partial<MachineConnectionInput>) => request("api/machines", parseMachine, { method: "POST", body: JSON.stringify(input) }),
   reorderMachines: (order: readonly string[]) => request("api/machines/order", parseMachinesResponse, { method: "POST", body: JSON.stringify({ order: [...order] }) }),
   deleteMachine: (machineId: string, init?: Pick<RequestInit, "keepalive">) => request(`api/machines/${encodeURIComponent(machineId)}`, (value) => value, { ...init, method: "DELETE" }),
-  /** Rename a machine (including the local machine, which persists as an alias). */
-  updateMachine: (machineId: string, input: { name?: string; baseUrl?: string; token?: string }) => request(`api/machines/${encodeURIComponent(machineId)}`, parseMachine, { method: "PATCH", body: JSON.stringify(input) }),
+  /** Rename a machine (including the local machine, which persists as an alias), or save how it is reached. */
+  updateMachine: (machineId: string, input: { name?: string; baseUrl?: string } & Partial<MachineConnectionInput>) => request(`api/machines/${encodeURIComponent(machineId)}`, parseMachine, { method: "PATCH", body: JSON.stringify(input) }),
   /**
    * A machine this browser reaches directly answers for itself as "local" (directMachineUrl.ts), and
    * stored under that id its health replaced this PI WEB's own; the answer is the asked machine's.
