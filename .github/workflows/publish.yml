@@ -143,13 +143,13 @@ jobs:
           files: pack-out/*.tgz
           generate_release_notes: true
           body: |
-            Install this build without cloning or building:
+            Install this build without cloning the repository. To update on Windows, run `pi-web stop` first.
 
             ```
-            npm i -g https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ steps.pack.outputs.tarball }}
+            npm i -g --allow-remote=root --allow-scripts=node-pty https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ steps.pack.outputs.tarball }}
             ```
 
-            Then run `pi-web` as usual. The tarball is the exact artefact published to npm for this tag, `dist` included.
+            Then run `pi-web restart`, or `pi-web install` on a new machine. npm 12 needs both flags: one to install from a URL, the other to run the install script of the terminal module. The tarball is the exact artefact published to npm for this tag, `dist` included.
 
       # Publish the exact tarball attached to the GitHub Release, so the
       # registry artifact and the release artifact cannot drift. Skipped when
