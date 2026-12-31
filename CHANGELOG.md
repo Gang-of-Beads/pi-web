@@ -1,5 +1,19 @@
 # @gang-of-beads/pi-web
 
+## 2.202701.0
+
+### Patch Changes
+
+- e5866c8: Update the es-toolkit dependency used by Mermaid to 1.54.0 to address GHSA-mc5p-3gj7-h877.
+- 317e6dc: Update minimatch and its matching helpers in Nix and source builds to address excessive CPU use when compiling certain glob patterns (GHSA-p9q2-3w37-w9wr). npm installs keep the version Pi pins until Pi updates it.
+- c2bfb48: Update the WebSocket library to `ws` 8.23.4 for new security advisories. Nix and source builds also get patched file matching (`glob` 15). npm installs do not yet.
+- e5866c8: Keep the Clear queue row steady as messages arrive. Put returned messages and attachments before the draft you are typing.
+- 07c36b2: Show in the README how to extend PI WEB with plugins and how to build your own browser application on PI WEB Core and the UI kit.
+- e5866c8: Manage user and trusted workspace packages separately in Settings and Updates. Reload the current session, selected sessions or a workspace, or leave changes for newly opened sessions. Busy sessions now apply queued reloads when idle and show failures. Workspace plugins follow the session, and compatible machine plugins can update without a restart.
+- e5866c8: Fix a session daemon crash when opening a long conversation with many images. Images and history pages that load at the same time now share one read of the session file.
+- 901fe44: Stop retrying a compaction summary that OpenAI ended at its 15-minute limit for one response. Each retry sent the whole history again and ended at the same mark, so the failure took an hour and four requests to show. The conversation now says so after the first one.
+- e5866c8: Take a message back while Pi is compacting history before sending it. The summary can finish without sending the withdrawn message or leaving a sync indicator over another conversation.
+
 ## 2.202612.9
 
 ### Patch Changes
