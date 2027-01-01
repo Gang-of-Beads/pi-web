@@ -101,6 +101,8 @@ export interface PiWebStatusOptions {
   loadConfig?: () => LoadedPiWebConfig;
   /** This user's nix profile, for an install placed there by `nix profile install`. */
   nixProfile?: () => Promise<NixProfileElements | undefined>;
+  /** npm's global package directory, for an install placed there by `npm install -g`. */
+  npmGlobalRoot?: () => Promise<string | undefined>;
   /** The web process's pi package update check, already read: this module asks no registry for packages. */
   piPackages?: PiPackageUpdates;
   /** The update this machine started and follows, already read by the web process. */
@@ -183,7 +185,7 @@ export async function getPiWebRuntime(daemon: PiWebStatusDaemon = new SessionDae
 export async function getPiWebComponentStatus(component: PiWebServiceComponent, options: PiWebStatusOptions = {}): Promise<PiWebComponentStatus> {
   const [installed, installation] = await Promise.all([
     readInstalledPackageInfo(),
-    detectPiWebInstallation(options.activeAgentProfile?.dir),
+    detectPiWebInstallation(options.activeAgentProfile?.dir, options.npmGlobalRoot ?? readNpmGlobalRoot),
   ]);
   const runtimeVersion = runtimePackageInfo?.version ?? DEFAULT_VERSION;
   const installedVersion = installed?.version;
@@ -321,7 +323,7 @@ function parsePackageInfo(value: unknown, path: string): PackageInfo | undefined
   return { name, version, path };
 }
 
-async function detectPiWebInstallation(agentDir?: string): Promise<PiWebInstallationInfo> {
+async function detectPiWebInstallation(agentDir: string | undefined, npmGlobalRoot: () => Promise<string | undefined>): Promise<PiWebInstallationInfo> {
   const docker = detectDockerInstallation();
   if (docker !== undefined) return docker;
   const root = packageRootPath();
@@ -330,7 +332,7 @@ async function detectPiWebInstallation(agentDir?: string): Promise<PiWebInstalla
     const piPackage = await detectPiPackageInstallation(realRoot, root, agentDir);
     if (piPackage !== undefined) return piPackage;
   }
-  const npmGlobal = await detectNpmGlobalInstallation(realRoot, root);
+  const npmGlobal = await detectNpmGlobalInstallation(realRoot, root, npmGlobalRoot);
   if (npmGlobal !== undefined) return npmGlobal;
   return detectNixInstallation(realRoot) ?? { kind: "local", path: root };
 }
@@ -410,7 +412,7 @@ async function detectPiPackageInstallation(realRoot: string, displayPath: string
   return undefined;
 }
 
-async function detectNpmGlobalInstallation(realRoot: string, displayPath: string): Promise<PiWebInstallationInfo | undefined> {
+async function detectNpmGlobalInstallation(realRoot: string, displayPath: string, npmGlobalRoot: () => Promise<string | undefined>): Promise<PiWebInstallationInfo | undefined> {
   const npmRoot = await npmGlobalRoot();
   if (npmRoot === undefined) return undefined;
   const realNpmRoot = await realPathOrSelf(npmRoot);
@@ -419,7 +421,7 @@ async function detectNpmGlobalInstallation(realRoot: string, displayPath: string
 }
 
 /** npm is a `.cmd` script on Windows, which only a shell can start. */
-async function npmGlobalRoot(): Promise<string | undefined> {
+async function readNpmGlobalRoot(): Promise<string | undefined> {
   const [command, args] = process.platform === "win32" ? ["cmd.exe", ["/d", "/s", "/c", "npm root -g"]] : ["npm", ["root", "-g"]];
   try {
     const { stdout } = await execFileAsync(command, args, { encoding: "utf8" });

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VERSION as PI_CODING_AGENT_VERSION } from "@earendil-works/pi-coding-agent";
-import { comparePackageVersions, getPiWebRuntime, getPiWebStatus, getPiWebVersionStatus, updateCommandFor } from "./piWebStatus.js";
+import { comparePackageVersions, getPiWebRuntime, getPiWebStatus, getPiWebVersionStatus, updateCommandFor, type PiWebStatusOptions } from "./piWebStatus.js";
 import { SessionDaemonClient } from "./sessiondClient/sessionDaemonClient.js";
 import { systemdBooted } from "../../nativeServices/serviceBackendKind.js";
 import type { PiWebInstallationInfo, PiWebRuntimeComponent } from "../../shared/apiTypes.js";
@@ -56,7 +56,7 @@ describe("PI WEB status", () => {
   it("returns installed and running version components without release metadata", async () => {
     const daemon = daemonWithRuntime(runningSessiondRuntime("1.202605.7"));
 
-    const status = await getPiWebVersionStatus(daemon);
+    const status = await versionStatusOf(daemon);
 
     expect(status.packageName).toBe("@gang-of-beads/pi-web");
     expect(status.components.web.component).toBe("web");
@@ -67,7 +67,7 @@ describe("PI WEB status", () => {
   it("reports the loaded Pi version for each component, preferring the daemon report", async () => {
     const daemon = daemonWithRuntime({ ...runningSessiondRuntime(), piVersion: "0.83.0" });
 
-    const status = await getPiWebVersionStatus(daemon);
+    const status = await versionStatusOf(daemon);
     const runtime = await getPiWebRuntime(daemon);
 
     expect(status.components.web.piVersion).toBe(PI_CODING_AGENT_VERSION);
@@ -79,7 +79,7 @@ describe("PI WEB status", () => {
   it("falls back to this process's Pi version when the daemon predates Pi version reporting", async () => {
     const daemon = daemonWithRuntime(runningSessiondRuntime());
 
-    const status = await getPiWebVersionStatus(daemon);
+    const status = await versionStatusOf(daemon);
 
     expect(status.components.sessiond.piVersion).toBe(PI_CODING_AGENT_VERSION);
   });
@@ -87,7 +87,7 @@ describe("PI WEB status", () => {
   it("reports each process's own start time, the daemon's from its runtime answer", async () => {
     const daemon = daemonWithRuntime({ ...runningSessiondRuntime(), startedAt: 42 });
 
-    const status = await getPiWebVersionStatus(daemon);
+    const status = await versionStatusOf(daemon);
 
     expect(status.components.sessiond.startedAt).toBe(42);
     expect(typeof status.components.web.startedAt).toBe("number");
@@ -97,7 +97,7 @@ describe("PI WEB status", () => {
   it("reports no start time for a daemon that predates the report, never the web's", async () => {
     const daemon = daemonWithRuntime(runningSessiondRuntime());
 
-    const status = await getPiWebVersionStatus(daemon);
+    const status = await versionStatusOf(daemon);
 
     expect(status.components.sessiond).not.toHaveProperty("startedAt");
   });
@@ -115,7 +115,7 @@ describe("PI WEB status", () => {
         capabilities: [],
       });
 
-      const status = await getPiWebVersionStatus(daemon, { activeAgentProfile: activeProfile(agentDir) });
+      const status = await versionStatusOf(daemon, { activeAgentProfile: activeProfile(agentDir) });
 
       expect(status.components.sessiond.installation).toMatchObject({ kind: "pi-package", source: process.cwd(), scope: "user" });
     } finally {
@@ -137,7 +137,7 @@ describe("PI WEB status", () => {
         capabilities: [],
       });
 
-      const status = await getPiWebVersionStatus(daemon);
+      const status = await versionStatusOf(daemon);
 
       expect(status.components.web.installation?.kind).not.toBe("pi-package");
       expect(status.components.sessiond.installation?.kind).not.toBe("pi-package");
@@ -242,9 +242,9 @@ describe("PI WEB status", () => {
       .mockResolvedValueOnce(npmVersionResponse("1.202607.2"));
     const daemon = daemonWithRuntime(runningSessiondRuntime("1.202607.0"));
 
-    const first = await getPiWebStatus(daemon, { forceReleaseCheck: true });
-    const cached = await getPiWebStatus(daemon);
-    const forced = await getPiWebStatus(daemon, { forceReleaseCheck: true });
+    const first = await statusOf(daemon, { forceReleaseCheck: true });
+    const cached = await statusOf(daemon);
+    const forced = await statusOf(daemon, { forceReleaseCheck: true });
 
     expect(first.release.latestVersion).toBe("1.202607.1");
     expect(cached.release.latestVersion).toBe("1.202607.1");
@@ -268,7 +268,7 @@ describe("PI WEB status", () => {
       }),
     });
 
-    const status = await getPiWebVersionStatus(daemon);
+    const status = await versionStatusOf(daemon);
     const runtime = await getPiWebRuntime(daemon);
 
     expect(status.components.sessiond.available).toBe(false);
@@ -291,7 +291,7 @@ describe("PI WEB status", () => {
         body: "",
       });
 
-      const status = await getPiWebStatus(daemon);
+      const status = await statusOf(daemon);
 
       expect(status.components.sessiond.available).toBe(false);
       expect(status.components.sessiond.error).toBe("runtime check returned HTTP 500");
@@ -310,7 +310,7 @@ describe("PI WEB status", () => {
       const installedVersion = await installedPackageVersion();
       const daemon = daemonWithRuntime(runningSessiondRuntime("1.202605.7"));
 
-      const status = await getPiWebStatus(daemon);
+      const status = await statusOf(daemon);
 
       expect(status.components.sessiond.stale).toBe(true);
       expect(status.components.sessiond.runtimeVersion).toBe("1.202605.7");
@@ -337,9 +337,9 @@ describe("PI WEB status", () => {
         vi.spyOn(daemon, "request").mockResolvedValue({ statusCode: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ ...runningSessiondRuntime(), runningSessions }) });
         return daemon;
       };
-      const running = await getPiWebStatus(reporting(["pi web", 7, "nix-config"]));
-      const idle = await getPiWebStatus(reporting([]));
-      const older = await getPiWebStatus(daemonWithRuntime(runningSessiondRuntime()));
+      const running = await statusOf(reporting(["pi web", 7, "nix-config"]));
+      const idle = await statusOf(reporting([]));
+      const older = await statusOf(daemonWithRuntime(runningSessiondRuntime()));
       expect([running.runningSessions, idle.runningSessions, "runningSessions" in older]).toEqual([["pi web", "nix-config"], [], false]);
     } finally {
       await rm(home, { recursive: true, force: true });
@@ -353,8 +353,8 @@ describe("PI WEB status", () => {
     try {
       process.env["HOME"] = home;
       const daemon = daemonWithRuntime(runningSessiondRuntime());
-      const phone = await getPiWebStatus(daemon, { updateModes: { piWeb: "auto", extensions: "quiet" }, unmetered: false });
-      const desk = await getPiWebStatus(daemon, { updateModes: { piWeb: "ask", extensions: "ask" }, unmetered: true });
+      const phone = await statusOf(daemon, { updateModes: { piWeb: "auto", extensions: "quiet" }, unmetered: false });
+      const desk = await statusOf(daemon, { updateModes: { piWeb: "ask", extensions: "ask" }, unmetered: true });
       expect([phone.updateModes, phone.onMobileData, phone.autoUpdate, desk.onMobileData, desk.autoUpdate]).toEqual([
         { piWeb: "auto", extensions: "quiet" }, true, { enabled: true }, undefined, { enabled: false },
       ]);
@@ -371,16 +371,16 @@ describe("PI WEB status", () => {
       process.env["HOME"] = home;
       const installedVersion = await installedPackageVersion();
       const waiting = ["Updates", "Goals"];
-      const said = (status: Awaited<ReturnType<typeof getPiWebStatus>>) => status.messages
+      const said = (status: Awaited<ReturnType<typeof statusOf>>) => status.messages
         .filter((message) => message.id === "plugins-waiting" || message.id === "sessiond-stale")
         .map((message) => [message.id, message.title, message.body]);
 
-      const behind = await getPiWebStatus(daemonWithRuntime(runningSessiondRuntime("1.202605.7")), { waitingForDaemon: waiting });
-      const current = await getPiWebStatus(daemonWithRuntime(runningSessiondRuntime(installedVersion)), { waitingForDaemon: ["Background runs"] });
-      const none = await getPiWebStatus(daemonWithRuntime(runningSessiondRuntime(installedVersion)), { waitingForDaemon: [] });
+      const behind = await statusOf(daemonWithRuntime(runningSessiondRuntime("1.202605.7")), { waitingForDaemon: waiting });
+      const current = await statusOf(daemonWithRuntime(runningSessiondRuntime(installedVersion)), { waitingForDaemon: ["Background runs"] });
+      const none = await statusOf(daemonWithRuntime(runningSessiondRuntime(installedVersion)), { waitingForDaemon: [] });
       const silent = new SessionDaemonClient();
       vi.spyOn(silent, "request").mockResolvedValue({ statusCode: 500, headers: { "content-type": "application/json" }, body: "" });
-      const unanswered = await getPiWebStatus(silent, { waitingForDaemon: waiting });
+      const unanswered = await statusOf(silent, { waitingForDaemon: waiting });
 
       expect({
         behind: [behind.waitingForDaemonRestart, said(behind)],
@@ -487,7 +487,7 @@ describe("PI WEB status", () => {
       await installSystemdServiceFiles(home, ["pi-web-sessiond.service", "pi-web-ui-dev.service"]);
       const daemon = daemonWithRuntime({ ...runningSessiondRuntime(), ownService: { kind: "service", name: "pi-web-sessiond.service" } });
 
-      const status = await getPiWebStatus(daemon, { webOwnService: () => Promise.resolve({ kind: "service", name: "pi-web-ui-dev.service" }) });
+      const status = await statusOf(daemon, { webOwnService: () => Promise.resolve({ kind: "service", name: "pi-web-ui-dev.service" }) });
 
       expect(status.commands.restart).toBe("systemd-run --user --collect --unit=pi-web-restart -- systemctl --user restart pi-web-ui-dev.service pi-web-sessiond.service");
       expect(status.commands.restartWeb).toBe("systemd-run --user --collect --unit=pi-web-restart-web -- systemctl --user restart pi-web-ui-dev.service");
@@ -495,7 +495,7 @@ describe("PI WEB status", () => {
       expect(status.messages.find((message) => message.id === "sessiond-stale")?.command).toBe("systemd-run --user --collect --unit=pi-web-restart-sessiond -- systemctl --user restart pi-web-sessiond.service");
       expect(status.components.web.serviceRestart).toBe("runs-under-service");
 
-      const startedByHand = await getPiWebStatus(daemon, { webOwnService: () => Promise.resolve({ kind: "none" }) });
+      const startedByHand = await statusOf(daemon, { webOwnService: () => Promise.resolve({ kind: "none" }) });
 
       expect(startedByHand.components.web.serviceRestart).toBe("not-under-service-manager");
       expect(startedByHand.commands.restartWeb).toBeUndefined();
@@ -503,8 +503,8 @@ describe("PI WEB status", () => {
       expect(startedByHand.commands.restartSessiond).toBe("systemd-run --user --collect --unit=pi-web-restart-sessiond -- systemctl --user restart pi-web-sessiond.service");
 
       const unreportingDaemon = daemonWithRuntime(runningSessiondRuntime());
-      const confirmedWeb = await getPiWebStatus(unreportingDaemon, { webOwnService: () => Promise.resolve({ kind: "service", name: "pi-web-ui-dev.service" }) });
-      const unconfirmedWeb = await getPiWebStatus(unreportingDaemon, { webOwnService: () => Promise.resolve({ kind: "none" }) });
+      const confirmedWeb = await statusOf(unreportingDaemon, { webOwnService: () => Promise.resolve({ kind: "service", name: "pi-web-ui-dev.service" }) });
+      const unconfirmedWeb = await statusOf(unreportingDaemon, { webOwnService: () => Promise.resolve({ kind: "none" }) });
 
       expect(confirmedWeb.components.sessiond.serviceRestart).toBe("installation-runs-under-service");
       expect(confirmedWeb.commands.restartSessiond).toBe("systemd-run --user --collect --unit=pi-web-restart-sessiond -- systemctl --user restart pi-web-sessiond.service");
@@ -512,8 +512,8 @@ describe("PI WEB status", () => {
       expect(unconfirmedWeb.commands.restartSessiond).toBeUndefined();
 
       const confirmedWebJob = { webOwnService: () => Promise.resolve({ kind: "service" as const, name: "pi-web-ui-dev.service" }) };
-      const unknownDaemon = await getPiWebStatus(daemonWithRuntime({ ...runningSessiondRuntime(), ownService: { kind: "unknown" } }), confirmedWebJob);
-      const otherUnitDaemon = await getPiWebStatus(daemonWithRuntime({ ...runningSessiondRuntime(), ownService: { kind: "service", name: "other-pi-web-sessiond.service" } }), confirmedWebJob);
+      const unknownDaemon = await statusOf(daemonWithRuntime({ ...runningSessiondRuntime(), ownService: { kind: "unknown" } }), confirmedWebJob);
+      const otherUnitDaemon = await statusOf(daemonWithRuntime({ ...runningSessiondRuntime(), ownService: { kind: "service", name: "other-pi-web-sessiond.service" } }), confirmedWebJob);
 
       expect(unknownDaemon.components.sessiond.serviceRestart).toBe("unknown");
       expect(unknownDaemon.commands.restartSessiond).toBeUndefined();
@@ -537,7 +537,7 @@ describe("PI WEB status", () => {
     process.env["PATH"] = "";
     const daemon = daemonWithRuntime(runningSessiondRuntime());
 
-    const status = await getPiWebStatus(daemon);
+    const status = await statusOf(daemon);
 
     expect(status.components.web.installation).toEqual({ kind: "docker", path: "/srv/pi-web-docker", dockerMode: "runtime" });
     expect(status.commands).toEqual({
@@ -559,7 +559,7 @@ describe("PI WEB status", () => {
     process.env["PATH"] = "";
     const daemon = daemonWithRuntime(runningSessiondRuntime());
 
-    const status = await getPiWebStatus(daemon);
+    const status = await statusOf(daemon);
 
     expect(status.commands).toEqual({
       update: "pi-web-docker --dev update",
@@ -578,7 +578,7 @@ describe("PI WEB status", () => {
     process.env["PATH"] = "";
     const daemon = daemonWithRuntime(runningSessiondRuntime());
 
-    const status = await getPiWebStatus(daemon);
+    const status = await statusOf(daemon);
 
     expect(status.components.web.installation).toEqual({ kind: "docker", path: "/workspace/pi-web", dockerMode: "dev" });
     expect(status.commands.update).toBe("pi-web-docker --dev update");
@@ -593,7 +593,7 @@ describe("PI WEB status", () => {
       process.env["HOME"] = home;
       const daemon = daemonWithRuntime(runningSessiondRuntime(await installedPackageVersion()));
 
-      const status = await getPiWebStatus(daemon);
+      const status = await statusOf(daemon);
 
       expect(status.commands.restart).toBeUndefined();
       expect(status.messages.some((message) => message.id === "sessiond-stale")).toBe(false);
@@ -603,6 +603,20 @@ describe("PI WEB status", () => {
     }
   });
 });
+
+/**
+ * These tests run from a checkout, which npm did not install. Said here, no test asks the real npm:
+ * every status did, and one slow answer on a busy Windows runner took longer than a test may.
+ */
+const checkout: PiWebStatusOptions = { npmGlobalRoot: () => Promise.resolve(undefined) };
+
+function statusOf(daemon: SessionDaemonClient, options: PiWebStatusOptions = {}) {
+  return getPiWebStatus(daemon, { ...checkout, ...options });
+}
+
+function versionStatusOf(daemon: SessionDaemonClient, options: PiWebStatusOptions = {}) {
+  return getPiWebVersionStatus(daemon, { ...checkout, ...options });
+}
 
 function activeProfile(dir: string) {
   return {
