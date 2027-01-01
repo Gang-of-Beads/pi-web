@@ -199,7 +199,7 @@ async function readResponse(url: string, response: Response, observation: Transp
     if (accessRequired !== undefined) throw ACCESS_REQUIRED_ANSWER[accessRequired](response, machineId);
     throw new HttpError(apiErrorMessage({ error: text }) ?? text, response.status, machineId, namedMachineId === undefined ? undefined : "gateway", errorCode(body), transportFailureOf(body));
   }
-  if (answeredWithPage(response)) throw new HttpError(ROUTE_MISSING_WORDS, 404, machineIdFromUrl(url), undefined, ROUTE_MISSING_CODE);
+  if (answeredWithPage(response)) throw new HttpError(PAGE_ANSWERED_WORDS, 404, machineIdFromUrl(url), undefined, ROUTE_MISSING_CODE);
   const body: unknown = await response.json();
   return body;
 }
@@ -252,6 +252,9 @@ const ACCESS_REQUIRED_ANSWER: Readonly<Record<RequestRouting, (response: Respons
 
 /** What a page says when the machine it asked is older than the page and has no such route. */
 export const ROUTE_MISSING_WORDS = "This machine runs an older PI WEB that cannot do this yet. Update PI WEB there and restart its session daemon.";
+
+/** The same when a web page came back: an older PI WEB's answer to a route it lacks, a proxy's sign-in page, and any answer of an address that is not PI WEB's. */
+const PAGE_ANSWERED_WORDS = "This machine answered with a web page instead of data. Reload the page if you have to sign in again. Otherwise its address is not PI WEB's, or its PI WEB is too old for this: check the address, or update PI WEB there and restart its session daemon.";
 
 /**
  * A machine whose web process predates a route answers its path with the app's own page, at 200: the
