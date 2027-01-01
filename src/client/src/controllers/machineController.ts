@@ -104,6 +104,8 @@ const FACT_WORDS = new Map<ReadFact["kind"], string>([
 export class MachineController {
   private readonly healthRefreshSeqByMachine = new Map<string, number>();
   private readonly runtimeRefreshSeqByMachine = new Map<string, number>();
+  /** The health reads under way that also tell the reader why a machine cannot be used. A newer read would discard their answer. */
+  private readonly reportingReads = new Map<string, number>();
   /**
    * The machines roster, read until answered (B48). A lost read keeps the
    * known roster, reports nothing, and is read again by itself; the app is
@@ -263,7 +265,7 @@ export class MachineController {
     await machineRoutes.settled(machineId);
     if (selectedMachineId(this.getState()) !== machineId) return;
     await this.projects.loadProjects();
-    void this.refreshMachineHealth(machineId);
+    if (!this.reportingReads.has(machineId)) void this.refreshMachineHealth(machineId);
     void this.refreshMachineRuntime(machineId);
   }
 
@@ -444,7 +446,9 @@ export class MachineController {
 
     await machineRoutes.settled(requestedMachine.id);
     const seq = this.beginHealthRead(requestedMachine.id);
+    this.reportingReads.set(requestedMachine.id, seq);
     const health = await this.safeRemoteHealth(requestedMachine, () => this.healthRefreshSeqByMachine.get(requestedMachine.id) === seq && this.preferredMachineId() === requestedMachine.id);
+    if (this.reportingReads.get(requestedMachine.id) === seq) this.reportingReads.delete(requestedMachine.id);
     if (this.healthRefreshSeqByMachine.get(requestedMachine.id) !== seq) return requestedMachine;
     const downNotice = this.preferredMachineId() === requestedMachine.id ? remoteReportedDownNotice(health, requestedMachine) : undefined;
     this.setState({
