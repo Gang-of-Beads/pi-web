@@ -305,13 +305,17 @@ export class MachineController {
     }
   }
 
+  /**
+   * Save a machine and go to it. This answers once the machine is saved: waiting for the machine itself
+   * kept the dialog that asked on "Adding…" for as long as one that does not answer takes to time out.
+   */
   async addMachine(input: MachineCreateInput): Promise<Machine | undefined> {
     this.setState(clearErrorPatch());
     try {
       const machine = await api.addMachine(input);
       this.setState({ machines: [...this.getState().machines.filter((candidate) => candidate.id !== machine.id), machine] });
       this.rosterChanged((listed) => [...listed.filter((candidate) => candidate.id !== machine.id), machine]);
-      await this.selectMachine(machine);
+      void this.selectMachine(machine);
       return machine;
     } catch (error) {
       this.setState(errorNoticePatch(error));
