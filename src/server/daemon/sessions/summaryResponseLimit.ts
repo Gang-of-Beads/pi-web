@@ -26,8 +26,9 @@ function isSummaryRequest(options: Parameters<ModelRuntime["streamSimple"]>[2]):
   return options?.cacheRetention === "none";
 }
 
+/** A request no provider answered has no response id, however long its timeouts and retries took together. */
 function endedAtLimit(message: AssistantMessage, elapsedMs: number): boolean {
-  return elapsedMs >= MARK.from && elapsedMs < MARK.until && message.api.endsWith("responses") && isRetryableAssistantError(message);
+  return message.responseId !== undefined && elapsedMs >= MARK.from && elapsedMs < MARK.until && message.api.endsWith("responses") && isRetryableAssistantError(message);
 }
 
 function withoutRetryAtLimit(message: AssistantMessage, elapsedMs: number): AssistantMessage {
