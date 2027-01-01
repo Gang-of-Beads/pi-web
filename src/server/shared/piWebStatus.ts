@@ -22,6 +22,7 @@ import type { NativeServiceBackendKind } from "../../nativeServices/servicePlan.
 import { termuxRunScriptPath, termuxServiceActionArgs, termuxServiceDirectory } from "../../nativeServices/termuxServices.js";
 import { windowsServicesInstalled } from "../../nativeServices/windowsTaskScheduler.js";
 import { openTerminalsOf, runningSessionsOf, type DaemonActivity } from "./runningSessions.js";
+import { readNpmGlobalRoot } from "./npmGlobalRoot.js";
 import { checkNpmAllowScripts, piWebGlobalInstallCommand, PI_WEB_PACKAGE_NAME, type NpmAllowScriptsVerdict } from "./npmAllowScripts.js";
 import { rememberReleaseNodeRange, updateNodeRefusal } from "./releaseNodeRequirement.js";
 import { ownService } from "./ownService.js";
@@ -267,7 +268,7 @@ export async function getPiWebStatus(daemon: PiWebStatusDaemon = new SessionDaem
       daemonRequired: SESSIOND_REQUIRED_VERSION,
       run: options.updateRun,
       webStartedMs: PROCESS_STARTED_MS,
-      versionFollowsInstall: web.installation?.kind !== "local",
+      versionFollowsInstall: versionFollowsInstall(web.installation),
       nowMs: Date.now(),
       newer: isNewerPackageVersion,
     }),
@@ -332,9 +333,12 @@ async function detectPiWebInstallation(agentDir: string | undefined, npmGlobalRo
     const piPackage = await detectPiPackageInstallation(realRoot, root, agentDir);
     if (piPackage !== undefined) return piPackage;
   }
-  const npmGlobal = await detectNpmGlobalInstallation(realRoot, root, npmGlobalRoot);
-  if (npmGlobal !== undefined) return npmGlobal;
-  return detectNixInstallation(realRoot) ?? { kind: "local", path: root };
+  return detectNixInstallation(realRoot) ?? await detectNpmGlobalInstallation(realRoot, root, npmGlobalRoot) ?? { kind: "local", path: root };
+}
+
+/** A checkout's version moves with the pull, before the build, and an install nobody has named may be a checkout. */
+function versionFollowsInstall(installation: PiWebInstallationInfo | undefined): boolean {
+  return installation?.kind !== "local" && (installation?.kind !== "unknown" || installation.manager !== undefined);
 }
 
 const NIX_STORE_PREFIX = "/nix/store/";
@@ -413,23 +417,16 @@ async function detectPiPackageInstallation(realRoot: string, displayPath: string
 }
 
 async function detectNpmGlobalInstallation(realRoot: string, displayPath: string, npmGlobalRoot: () => Promise<string | undefined>): Promise<PiWebInstallationInfo | undefined> {
-  const npmRoot = await npmGlobalRoot();
+  let npmRoot: string | undefined;
+  try {
+    npmRoot = await npmGlobalRoot();
+  } catch {
+    return { kind: "unknown", path: displayPath };
+  }
   if (npmRoot === undefined) return undefined;
   const realNpmRoot = await realPathOrSelf(npmRoot);
   if (!isSameOrWithin(realNpmRoot, realRoot)) return undefined;
   return { kind: "npm-global", path: displayPath, npmRoot };
-}
-
-/** npm is a `.cmd` script on Windows, which only a shell can start. */
-async function readNpmGlobalRoot(): Promise<string | undefined> {
-  const [command, args] = process.platform === "win32" ? ["cmd.exe", ["/d", "/s", "/c", "npm root -g"]] : ["npm", ["root", "-g"]];
-  try {
-    const { stdout } = await execFileAsync(command, args, { encoding: "utf8" });
-    const root = stdout.trim();
-    return root === "" ? undefined : root;
-  } catch {
-    return undefined;
-  }
 }
 
 function packageRootPath(): string {

@@ -50,10 +50,10 @@ covers the first four; nix is new):
 |---|---|---|---|
 | `docker` | `PI_WEB_DOCKER_MODE` / image roots | the container's own update command (exists) | its restart command |
 | `pi-package` | listed in the active agent profile's packages | `pi update <source>` (exists) | native services or `pi-web restart` |
-| `npm-global` | package root under `npm root -g` | `npm install -g @gang-of-beads/pi-web` (exists) | `pi-web restart` or native services |
 | `nix` (new) | package root under `/nix/store` | see below | native services (launchd / systemd units the nix module installs) |
+| `npm-global` | package root under `npm root -g` | `npm install -g @gang-of-beads/pi-web` (exists) | `pi-web restart` or native services |
 | `git` | a git checkout | no button: the reader pulls and restarts (owner, 2026-10-14: the git-checkout self-update was removed) | native services |
-| `unknown` | none of the above | no button; the offer says which version is out and that this install's manager updates it | none |
+| `unknown` | none of the above, or an npm that has not answered for 30 s | no button; the offer says which version is out and that this install's manager updates it | none |
 
 **Nix**, in order:
 
