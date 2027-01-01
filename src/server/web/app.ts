@@ -109,6 +109,8 @@ export interface AppDependencies {
   piPackages?: PiPackageService;
   /** The pi package update check behind the status; one that asks npm and git when omitted. */
   piPackageUpdates?: PiPackageUpdateCheck;
+  /** npm's global package directory, behind the installation the status names; asks npm when omitted. */
+  npmGlobalRoot?: () => Promise<string | undefined>;
   sessionPins?: SessionPinStore;
   machineAccess?: MachineAccessStore;
   piWebStatusCache?: PiWebStatusCache;
@@ -425,6 +427,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
   await app.register(fastifyWebsocket);
   const registerSignInRoutes = deps.access === undefined ? undefined : registerAccessGate(app, deps.access);
   const runtimeOptions = { accessGate: deps.access !== undefined };
+  const installationOptions = deps.npmGlobalRoot === undefined ? {} : { npmGlobalRoot: deps.npmGlobalRoot };
   const machineAccess = deps.machineAccess ?? new MachineAccessStore();
   await machineAccess.load().catch((error: unknown) => {
     app.log.warn({ err: error }, "The machine access file could not be read; no other machine's page is approved until it is fixed");
@@ -483,6 +486,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       const extensionsPopupOff = (await updateOffer.read().catch(() => undefined))?.packagesEnabled === false;
       const updateModes = machineUpdateModes(extensionsPopupOff);
       return getPiWebStatus(sessionDaemon, {
+        ...installationOptions,
         forceReleaseCheck: force,
         ...(profile === undefined ? {} : { activeAgentProfile: profile }),
         ...(piPackages === undefined ? {} : { piPackages }),
@@ -589,7 +593,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
     : piWebStatusCache.get());
   app.get("/api/pi-web/version", async () => {
     const activeAgentProfile = await agentProfileProvider.getActiveAgentProfile();
-    return getPiWebVersionStatus(sessionDaemon, activeAgentProfile.status === "available" ? { activeAgentProfile: activeAgentProfile.profile } : {});
+    return getPiWebVersionStatus(sessionDaemon, { ...installationOptions, ...(activeAgentProfile.status === "available" ? { activeAgentProfile: activeAgentProfile.profile } : {}) });
   });
   app.get("/api/pi-web/runtime", async () => getPiWebRuntime(sessionDaemon, runtimeOptions));
   app.get("/api/plugins", async (_request, reply) => withProfileDependency(reply, () => piWebPlugins.plugins()));
