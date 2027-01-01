@@ -1,24 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { sessionRowKind, shownArchived, withProjectGone } from "./sessionOrder";
+import { compareRanked, sessionRank } from "./sessionOrder";
 
-describe("a session no listed project holds", () => {
-  const marked = (cwds: readonly string[], roots: readonly string[]): string[] => withProjectGone(cwds.map((cwd) => ({ cwd })), roots).filter((session) => session.projectMissing === true).map((session) => session.cwd);
-
-  it("is one outside every project folder and workspace, whatever the separator or its trailing one", () => {
-    const roots = ["/work/pai", "/work/peasy-collect/", "C:\\Users\\me\\p\\"];
-    expect(marked(["/work/pai", "/work/pai/sub", "/work/peasy-collect", "C:\\Users\\me\\p\\src", "/work/pai-archive", "/work", "/tmp/scratch"], roots)).toEqual(["/work/pai-archive", "/work", "/tmp/scratch"]);
+describe("session rank ordering", () => {
+  it("puts active work before unread turns, and both before read sessions", () => {
+    const rank = (category: "error" | "asking" | "working" | "idle", unread = false) =>
+      sessionRank({ category, unread, interrupted: false });
+    const ordered = [
+      { rank: rank("error"), at: 0 },
+      { rank: rank("asking"), at: 0 },
+      { rank: rank("working"), at: 0 },
+      { rank: rank("idle", true), at: 0 },
+      { rank: rank("idle"), at: 0 },
+    ];
+    const sorted = [...ordered].reverse().sort(compareRanked).map((entry) => entry.rank);
+    expect(sorted).toEqual(["error", "asking", "working", "unread", "read"]);
   });
 
-  it("is nobody while the projects have not arrived: an empty list is not \"no project\"", () => {
-    const sessions = [{ cwd: "/work/pai" }];
-    expect(withProjectGone(sessions, [])).toBe(sessions);
+  it("keeps rank ahead of last activity within one rank", () => {
+    const ordered = [
+      { rank: sessionRank({ category: "idle", unread: true, interrupted: false }), at: 1000 },
+      { rank: sessionRank({ category: "working", unread: false, interrupted: false }), at: 0 },
+    ];
+    expect(ordered.sort(compareRanked).map((entry) => entry.rank)).toEqual(["working", "unread"]);
   });
 
-  it("is shown in Archived without being archived, and still opens: its folder is there", () => {
-    expect({ kind: sessionRowKind({ projectMissing: true }), archived: shownArchived({ projectMissing: true }) }).toEqual({ kind: "project-gone", archived: true });
-  });
-
-  it("gives way to a folder that is gone and to a real archive", () => {
-    expect([sessionRowKind({ projectMissing: true, cwdMissing: true }), sessionRowKind({ projectMissing: true, archived: true }), sessionRowKind({})]).toEqual(["folder-gone", "archived", "live"]);
+  it("keeps a restart-interrupted session at error rank", () => {
+    expect(sessionRank({ category: "idle", unread: false, interrupted: true })).toBe("error");
   });
 });

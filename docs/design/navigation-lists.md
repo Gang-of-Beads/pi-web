@@ -115,8 +115,8 @@ unread flag:
 |---|---|---|
 | 1 | **error** | the run ended badly; the reader must act |
 | 2 | **asking** (a question, a dialog, a confirmation) | the agent is blocked on the reader |
-| 3 | **idle, unread** | a finished reply the reader has not seen |
-| 4 | **working** or **background** (a background task or subagent runs while the turn is idle) | nothing for the reader to do yet |
+| 3 | **working** or **background** (a background task or subagent runs while the turn is idle) | nothing for the reader to do yet |
+| 4 | **idle, unread** | a finished reply the reader has not seen |
 | 5 | **idle, read** | done and seen |
 
 The order agrees with the proposal; the one addition is that `background` ranks
