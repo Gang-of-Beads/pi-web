@@ -1303,7 +1303,9 @@ export class AppNavigatePage extends LitElement {
     const tapOpensMenu = ROW_TAP_REACHES[kind] === "menu" && !isSelecting(this.selection.state);
     const selected = this.rowSelected(group, id);
     const mark = row.machineId === this.view?.listed.scope.machineId ? this.rowMarks.get(`session:${id}`) : undefined;
-    const unread = this.view?.listed.unreadSessionIds?.has(id) === true || this.view?.listed.heldOpenSessionId === id;
+    // The held-open session keeps its rank while the reader is in it, but its
+    // read mark is not held: only unreadSessionIds draws the unread mark.
+    const unread = this.view?.listed.unreadSessionIds?.has(id) === true;
     return this.renderRowShell(sessionRowKey(row), "session", id, label, html`
       <button
         type="button"

@@ -401,6 +401,21 @@ describe("the unread mark", () => {
     page.remove();
   });
 
+  it("keeps held-open rows ranked as unread without drawing the unread mark", async () => {
+    const page = await mount({}, input({
+      sessions: [session("held", "/repos/pi-web", "open now")],
+      sessionStates: new Map([["held", "idle"]]),
+      scope: { machineId: "local", projectId: undefined, folderPath: undefined, sessionId: "held" },
+      heldOpenSessionId: "held",
+    }));
+
+    const row = page.renderRoot.querySelector<HTMLElement>(".row.session");
+    expect(row?.classList.contains("unread")).toBe(false);
+    expect(row?.querySelector(".session-state.unread")).toBeNull();
+    expect(row?.querySelector(".session-state.idle")).not.toBeNull();
+    page.remove();
+  });
+
   it("orders a working session above an older unread session", async () => {
     const older = { ...session("unread-old", "/repos/pi-web", "older unread"), modified: "2026-09-01T00:00:00.000Z" };
     const newer = { ...session("working-now", "/repos/pi-web", "working now"), modified: "2026-09-02T00:00:00.000Z" };
