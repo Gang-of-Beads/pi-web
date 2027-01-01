@@ -19,13 +19,13 @@ export { sessionRowKind, type SessionRowKind } from "./sessionRowKind";
  */
 
 /** What a session asks of the reader, most urgent first. */
-export type SessionRank = "error" | "asking" | "unread" | "working" | "read";
+export type SessionRank = "error" | "asking" | "working" | "unread" | "read";
 
 const RANK_POSITION: Readonly<Record<SessionRank, number>> = {
   error: 0,
   asking: 1,
-  unread: 2,
-  working: 3,
+  working: 2,
+  unread: 3,
   read: 4,
 };
 

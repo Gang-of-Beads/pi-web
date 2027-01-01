@@ -76,9 +76,9 @@ export type NavigateKind = "sessions" | "machine" | "project";
 /** The states that say nothing is going on: a plugin's state takes the idle dot's place, or the empty one of a session not known. */
 const PLUGIN_STATE_SHOWS: ReadonlySet<NavigateSessionState> = new Set(["idle", "unknown"]);
 
-function renderNavigateStateMark(state: NavigateSessionState, pluginState?: NavigateListState) {
+function renderNavigateStateMark(state: NavigateSessionState, unread: boolean, pluginState?: NavigateListState) {
   if (pluginState !== undefined && PLUGIN_STATE_SHOWS.has(state)) return html`<span class="session-state declared" data-tone=${pluginState.tone} role="img" title=${pluginState.label} aria-label=${pluginState.label}></span>`;
-  return renderSessionRowIndicator(sessionRowIndicator(state === "unknown" ? undefined : state, false));
+  return renderSessionRowIndicator(sessionRowIndicator(state === "unknown" ? undefined : state, unread));
 }
 
 /** What one render draws, worked out before it so the rows can be measured where they stand (`ListMotion`). */
@@ -1303,10 +1303,11 @@ export class AppNavigatePage extends LitElement {
     const tapOpensMenu = ROW_TAP_REACHES[kind] === "menu" && !isSelecting(this.selection.state);
     const selected = this.rowSelected(group, id);
     const mark = row.machineId === this.view?.listed.scope.machineId ? this.rowMarks.get(`session:${id}`) : undefined;
+    const unread = this.view?.listed.unreadSessionIds?.has(id) === true || this.view?.listed.heldOpenSessionId === id;
     return this.renderRowShell(sessionRowKey(row), "session", id, label, html`
       <button
         type="button"
-        class=${`row session${row.current ? " current" : ""}${opening ? " opening" : ""}${SESSION_ROW_CLASS[kind]}${markClass(mark)}`}
+        class=${`row session${row.current ? " current" : ""}${unread ? " unread" : ""}${opening ? " opening" : ""}${SESSION_ROW_CLASS[kind]}${markClass(mark)}`}
         aria-current=${row.current ? "true" : "false"}
         aria-busy=${opening ? "true" : "false"}
         aria-pressed=${selected === undefined ? nothing : String(selected)}
@@ -1323,7 +1324,7 @@ export class AppNavigatePage extends LitElement {
         @click=${(event: MouseEvent) => { if (this.selection.click(group, id, event) === "row") this.tapSessionRow(row, event.currentTarget); }}
       >
         ${sessionHeading(label, this.rowIcon(group, id, renderChatIcon()), row.pinned,
-          opening ? renderOpeningSpinner() : renderNavigateStateMark(row.state, this.view?.states.get(sessionRowKey(row))))}
+          opening ? renderOpeningSpinner() : renderNavigateStateMark(row.state, unread, this.view?.states.get(sessionRowKey(row))))}
         ${this.opening?.key === key && this.opening.phase !== "going" ? html`<span class="row-path">${renderOpeningWords(this.opening, key)}</span>` : mark !== undefined ? renderMark(mark) : renderSessionPath(row)}
         ${this.renderLabelLine(sessionRowKey(row))}
       </button>
@@ -1539,6 +1540,7 @@ export class AppNavigatePage extends LitElement {
     .reachability-reason { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .reachability[data-state="error"] { color: var(--pi-danger); }
     .row.folder-missing .row-name, .row.folder-missing .row-icon { color: var(--pi-muted); }
+    .row.session.unread .row-name { color: var(--pi-text-bright); font-weight: var(--pi-weight-strong); }
     .section-title { margin: var(--pi-space-5) 0 0; color: var(--pi-muted); font: var(--pi-text-2xs) var(--pi-font-ui); font-weight: var(--pi-weight-strong); letter-spacing: .08em; text-transform: uppercase; }
     /* A section title stands close to its own rows (owner, 2026-10-09: "the Pinned / Active
        margins are too tall"). The 44px coarse-pointer target no longer sets the box's height; a

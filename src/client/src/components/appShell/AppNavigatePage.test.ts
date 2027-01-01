@@ -372,3 +372,60 @@ describe("the working mark", () => {
     expect(marks).toEqual(["Session hit an error", "Turn ended; work still running", null]);
   });
 });
+
+describe("the unread mark", () => {
+  it("draws a purple dot and bolds the name for an unread idle session", async () => {
+    const page = await mount({}, input({
+      sessions: [session("unread-one", "/repos/pi-web", "unread turn")],
+      sessionStates: new Map([["unread-one", "idle"]]),
+      unreadSessionIds: new Set(["unread-one"]),
+    }));
+
+    const row = page.renderRoot.querySelector<HTMLElement>(".row.session");
+    expect(row?.classList.contains("unread")).toBe(true);
+    expect(row?.querySelector(".session-state.unread")?.getAttribute("aria-label")).toBe("Unread session activity");
+    page.remove();
+  });
+
+  it("bolds the name and lets the live state win when unread and working", async () => {
+    const page = await mount({}, input({
+      sessions: [session("unread-working", "/repos/pi-web", "still running")],
+      sessionStates: new Map([["unread-working", "working"]]),
+      unreadSessionIds: new Set(["unread-working"]),
+    }));
+
+    const row = page.renderRoot.querySelector<HTMLElement>(".row.session");
+    expect(row?.classList.contains("unread")).toBe(true);
+    expect(row?.querySelector(".session-state.running")?.getAttribute("aria-label")).toBe("Session is working");
+    expect(row?.querySelector(".session-state.unread")).toBeNull();
+    page.remove();
+  });
+
+  it("orders a working session above an older unread session", async () => {
+    const older = { ...session("unread-old", "/repos/pi-web", "older unread"), modified: "2026-09-01T00:00:00.000Z" };
+    const newer = { ...session("working-now", "/repos/pi-web", "working now"), modified: "2026-09-02T00:00:00.000Z" };
+    const page = await mount({}, input({
+      sessions: [older, newer],
+      sessionStates: new Map([["unread-old", "idle"], ["working-now", "working"]]),
+      unreadSessionIds: new Set(["unread-old"]),
+    }));
+
+    expect(texts(page, ".row.session .row-name")).toEqual(["working now", "older unread"]);
+    page.remove();
+  });
+
+  it("keeps pinned rows in the reader's pin order even when one is unread", async () => {
+    const older = { ...session("unread-pin", "/repos/pi-web", "pinned unread"), modified: "2026-09-01T00:00:00.000Z" };
+    const newer = { ...session("working-pin", "/repos/pi-web", "pinned working"), modified: "2026-09-02T00:00:00.000Z" };
+    const page = await mount({}, input({
+      sessions: [older, newer],
+      pinned: [{ session: older, machineId: "local" }, { session: newer, machineId: "local" }],
+      pinnedSessionIds: new Set(["unread-pin", "working-pin"]),
+      sessionStates: new Map([["unread-pin", "idle"], ["working-pin", "working"]]),
+      unreadSessionIds: new Set(["unread-pin"]),
+    }));
+
+    expect(texts(page, ".row.session .row-name")).toEqual(["pinned unread", "pinned working"]);
+    page.remove();
+  });
+});

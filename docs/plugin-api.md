@@ -463,7 +463,7 @@ interface SessionSectionContribution {
 }
 ```
 
-Every list of sessions (the Navigate page, the session search) is built from sections. PI WEB's are Pinned (`order` 100), Active (500) and Archived (900). A session lands in the first section, by `order`, whose `claims` returns true; a claim that throws claims nothing. `archived` is whether the session is shown archived: archived, or its folder is gone, which PI WEB lists in Archived without archiving it. Inside a section the host orders sessions by what they need from the reader (failed, asking, unread, running, the rest), then by last activity. Sections fold, and the host remembers each list's folds on the device; `foldedByDefault` starts a section folded.
+Every list of sessions (the Navigate page, the session search) is built from sections. PI WEB's are Pinned (`order` 100), Active (500) and Archived (900). A session lands in the first section, by `order`, whose `claims` returns true; a claim that throws claims nothing. `archived` is whether the session is shown archived: archived, or its folder is gone, which PI WEB lists in Archived without archiving it. Inside a section the host orders sessions by what they need from the reader (failed, asking, running, unread, the rest), then by last activity. Sections fold, and the host remembers each list's folds on the device; `foldedByDefault` starts a section folded.
 
 ### List labels
 
