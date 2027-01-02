@@ -87,8 +87,10 @@ describe("MachineController", () => {
     expect(state.error).toBe("");
     expect(projects.loadProjects).toHaveBeenCalledOnce();
     expect(updateUrl).toHaveBeenCalledOnce();
-    expect(health).toHaveBeenCalledWith(addedMachine.id, undefined, false);
-    expect(runtime).toHaveBeenCalledWith(addedMachine.id, true, { asker: "background" });
+    await vi.waitFor(() => {
+      expect(health).toHaveBeenCalledWith(addedMachine.id, undefined, false);
+      expect(runtime).toHaveBeenCalledWith(addedMachine.id, true, { asker: "background" });
+    });
   });
 
   it("keeps machine status snapshots when switching machines", async () => {

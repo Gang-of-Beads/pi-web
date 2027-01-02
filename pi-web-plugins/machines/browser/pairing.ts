@@ -51,12 +51,18 @@ export type AccessAnswer = { readonly kind: "waiting"; readonly request: Pairing
 const MACHINE_ANSWER_DEADLINE_MS = 15_000;
 
 /**
+ * The same for a machine that can be forwarded to: nothing depends on its answer, and a machine slower
+ * than this is not reached directly afterwards either (the host's machineRoutes.ts).
+ */
+export const FORWARDABLE_ANSWER_DEADLINE_MS = 3_000;
+
+/**
  * `pageName` labels this page on the machine's approval page; the machine trusts only the Origin the browser sets.
  * `cancelled` is the reader leaving the dialog: the request is dropped and its abort passes through as it came.
  */
-export async function requestAccess(machine: PairingMachine, pageName: string, cancelled?: AbortSignal, request: typeof fetch = fetch): Promise<AccessAnswer> {
+export async function requestAccess(machine: PairingMachine, pageName: string, cancelled?: AbortSignal, request: typeof fetch = fetch, deadlineMs = MACHINE_ANSWER_DEADLINE_MS): Promise<AccessAnswer> {
   const { baseUrl } = machine;
-  const answer = await reach(baseUrl, cancelled, (signal) => request(machineUrl(machine, REQUESTS_PATH), { method: "POST", credentials: "omit", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: pageName }), signal }));
+  const answer = await reach(baseUrl, cancelled, deadlineMs, (signal) => request(machineUrl(machine, REQUESTS_PATH), { method: "POST", credentials: "omit", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: pageName }), signal }));
   if (answer.status === 404) throw new PairingError(`${hostOf(baseUrl)} does not answer browser access requests at this URL. Check the URL, update PI WEB there, or choose This server.`);
   if (answer.status === 401 && !requiresAccessToken(answer) && machine.token !== undefined) throw new PairingError(`${hostOf(baseUrl)} runs a PI WEB that cannot take an access token from a page. Update PI WEB there, or choose This server.`, "no-direct-way");
   if (requiresAccessToken(answer)) throw new PairingError(`${hostOf(baseUrl)} requires an access token. ${machine.token === undefined ? "Paste it below." : "The one below was not accepted."}`);
@@ -80,7 +86,7 @@ function isAlreadyApproved(body: unknown): boolean {
 
 /** The request as the machine holds it now; undefined when the machine no longer knows it (restarted, already decided, or removed). */
 export async function readPairing(machine: PairingMachine, id: string, cancelled?: AbortSignal, request: typeof fetch = fetch): Promise<PairingRequest | undefined> {
-  const answer = await reach(machine.baseUrl, cancelled, (signal) => request(machineUrl(machine, `${REQUESTS_PATH}/${encodeURIComponent(id)}`), { credentials: "omit", signal }));
+  const answer = await reach(machine.baseUrl, cancelled, MACHINE_ANSWER_DEADLINE_MS, (signal) => request(machineUrl(machine, `${REQUESTS_PATH}/${encodeURIComponent(id)}`), { credentials: "omit", signal }));
   if (answer.status === 404) return undefined;
   return parsePairing(answered(answer));
 }
@@ -114,14 +120,14 @@ interface MachineAnswer {
 }
 
 /**
- * The machine's answer, abandoned after MACHINE_ANSWER_DEADLINE_MS or when the dialog cancels. One
+ * The machine's answer, abandoned after the deadline or when the dialog cancels. One
  * controller carries both, with a timer, because AbortSignal.any and AbortSignal.timeout are missing
  * on the iOS Home Screen app before 17.4.
  */
-async function reach(baseUrl: string, cancelled: AbortSignal | undefined, send: (signal: AbortSignal) => Promise<Response>): Promise<MachineAnswer> {
+async function reach(baseUrl: string, cancelled: AbortSignal | undefined, deadlineMs: number, send: (signal: AbortSignal) => Promise<Response>): Promise<MachineAnswer> {
   const controller = new AbortController();
   const signal = controller.signal;
-  const timer = setTimeout(() => { controller.abort(); }, MACHINE_ANSWER_DEADLINE_MS);
+  const timer = setTimeout(() => { controller.abort(); }, deadlineMs);
   const cancel = (): void => { controller.abort(); };
   cancelled?.addEventListener("abort", cancel, { once: true });
   if (cancelled?.aborted === true) controller.abort();

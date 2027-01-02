@@ -304,7 +304,7 @@ function machineHttpFailure(machine: Pick<StoredMachine, "id">, checkedAt: strin
   if (refusal !== undefined) return { machineId, ok: false, checkedAt, status: "error", error: `${ACCESS_REFUSAL_WORDS[refusal]}.` };
   const proxyUnanswered = statusCode === 502 || statusCode === 503 || statusCode === 504;
   const reason = isRecord(body) && typeof body["error"] === "string" ? body["error"] : undefined;
-  const error = statusCode >= 200 && statusCode < 300 ? `Remote ${operation} response is invalid` : `Remote ${operation} returned HTTP ${String(statusCode)}${reason === undefined || reason === "" ? "" : `: ${reason}`}`;
+  const error = statusCode >= 200 && statusCode < 300 ? "What answers at this address is not PI WEB, or is a version this one cannot read." : `Remote ${operation} returned HTTP ${String(statusCode)}${reason === undefined || reason === "" ? "" : `: ${reason}`}`;
   return { machineId, ok: false, checkedAt, status: proxyUnanswered ? "offline" : "error", error };
 }
 
