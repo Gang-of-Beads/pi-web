@@ -3,7 +3,7 @@ import { property, query, state } from "lit/decorators.js";
 import type { MachineConnectionInput, MachineCreateInput, PluginMachineConnection } from "@gang-of-beads/pi-web/plugin-api";
 import { renderHostCloseIcon, adoptMachinesHostStyles } from "./hostUi";
 import { keyBelongsToInputMethod } from "./inputMethodKey";
-import { approvalUrl, PairingError, readPairing, requestAccess, type PairingMachine, type PairingRequest, type PairingState } from "./pairing";
+import { approvalUrl, FORWARDABLE_ANSWER_DEADLINE_MS, PairingError, readPairing, requestAccess, type PairingMachine, type PairingRequest, type PairingState } from "./pairing";
 
 type ConnectionChoice = "auto" | "browser" | "server";
 
@@ -202,7 +202,7 @@ export class MachineDialog extends LitElement {
     this.submitError = undefined;
     this.pairingDenied = false;
     try {
-      const answer = await requestAccess(this.asked(input), location.host, this.reaching.signal);
+      const answer = await requestAccess(this.asked(input), location.host, this.reaching.signal, fetch, input.serverFallback === true ? FORWARDABLE_ANSWER_DEADLINE_MS : undefined);
       if (!this.isConnected) return;
       if (answer.kind === "approved") {
         await this.save(input);
