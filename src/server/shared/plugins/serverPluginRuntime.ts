@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
-import { installedRevision, RevisionDirectories, type ModuleLease } from "./revisionDirectories.js";
+import { installedRevision } from "./installedTree.js";
+import { RevisionDirectories, type ModuleLease } from "./revisionDirectories.js";
 import { piWebDataDir } from "../../../config.js";
 import { createPluginScopedStorage } from "./pluginScopedStorage.js";
 import { parsePluginOperations, requirePluginOperation, UnknownPluginOperationError, type PluginOperationMap } from "./pluginOperations.js";

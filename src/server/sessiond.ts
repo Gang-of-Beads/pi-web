@@ -2,7 +2,7 @@
 import { rmSync, statSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import Fastify, { LogController } from "fastify";
 import fastifyWebsocket from "@fastify/websocket";
 import { WorkspaceActivityService } from "./daemon/activity/workspaceActivityService.js";
@@ -60,6 +60,7 @@ import { claimSessiondStateOwnership, type SessiondStateOwnershipLostError } fro
 import { dockerEnvironmentPromptSections } from "./daemon/sessions/dockerEnvironmentFacts.js";
 import { PI_WEB_SESSION_ENV, sessionEnvironmentPromptSections } from "./daemon/sessions/sessionEnvironmentFacts.js";
 import { createServerPluginExecFile } from "./shared/plugins/serverPluginExec.js";
+import { RevisionDirectories } from "./shared/plugins/revisionDirectories.js";
 import { createServerPluginRuntime } from "./shared/plugins/serverPluginRuntime.js";
 import { createSessionTranscriptPort, type TranscriptReader } from "./daemon/plugins/sessionTranscriptPort.js";
 import { PluginModelPorts, type PluginModelRuntime } from "./daemon/plugins/pluginModelPort.js";
@@ -326,8 +327,10 @@ async function createSessionDaemonRuntime() {
     // Capture providers registered by global extensions while the runtime is
     // still mutable, then freeze every later extension-provider mutation before
     // any real session can load project resources.
+    const revisions = new RevisionDirectories(join(piWebDataDir(daemonEnvironment), "package-copies", "sessiond"));
     const extensionPaths = debugExtensionPaths(daemonEnvironment, delimiter);
-    await bootstrapAndFreezeGlobalExtensionProviders(auth.runtime, activeAgentProfile.dir, app.log, extensionPaths);
+    await bootstrapAndFreezeGlobalExtensionProviders(auth.runtime, activeAgentProfile.dir, app.log, extensionPaths, revisions);
+    void revisions.tidy().catch((error: unknown) => { app.log.warn({ err: error }, "old package copies were not removed"); });
     // The shared model runtime is constructed offline so request paths never
     // wait on provider-catalog fetches; this is the single bounded network
     // refresher, and auth changes (login/logout) ask it for a prompt run. It
@@ -379,6 +382,7 @@ async function createSessionDaemonRuntime() {
     const folderHolds = new FolderHolds();
     const terminals = new TerminalService(eventHub, workspaceActivity, folderHolds);
     const workspacePlugins: WorkspacePlugins = new WorkspacePlugins({
+      revisions,
       agentDir: activeAgentProfile.dir,
       facts: serverFacts,
       resources: () => sessions.resources,
@@ -395,6 +399,7 @@ async function createSessionDaemonRuntime() {
       },
     });
     const sessions = new PiSessionService(eventHub, sessionServiceDependencies({
+      revisions,
       modelRuntime: auth.runtime,
       agentDir: activeAgentProfile.dir,
       archiveStore,

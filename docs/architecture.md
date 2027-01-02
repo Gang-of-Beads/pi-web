@@ -89,7 +89,7 @@ Design: [extension-ui-counterpart.md](design/extension-ui-counterpart.md), [inte
 
 | Where | What |
 |---|---|
-| `$PI_WEB_DATA_DIR` (`~/.pi-web` by default) | PI WEB-managed state, not a config API: `projects.json`, `machines.json` (machines plugin), `machine-access.json`, `session-pins.json`, `session-unread.json`, `archived-sessions.json`, `interrupted-runs.json`, the acceptance ledger `operations.jsonl`, `sequence-cursors.json`, per-session inboxes under `inbox/`, and the daemon socket `sessiond.sock` (on Windows a named pipe named after this directory instead) |
+| `$PI_WEB_DATA_DIR` (`~/.pi-web` by default) | PI WEB-managed state, not a config API: `projects.json`, `machines.json` (machines plugin), `machine-access.json`, `session-pins.json`, `session-unread.json`, `archived-sessions.json`, `interrupted-runs.json`, the acceptance ledger `operations.jsonl`, `sequence-cursors.json`, per-session inboxes under `inbox/`, the copies that package code is loaded from under `package-copies/`, and the daemon socket `sessiond.sock` (on Windows a named pipe named after this directory instead) |
 | `$PI_WEB_CONFIG` or `~/.config/pi-web/config.json` | global user and machine configuration ([config.md](config.md)) |
 | `<project>/.pi-web/config.json` | project configuration, meant to be committed |
 | pi's own directories | pi's sessions, settings and extensions, as pi keeps them |
