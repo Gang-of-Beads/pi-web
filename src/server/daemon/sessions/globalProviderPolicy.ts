@@ -8,6 +8,8 @@ import {
   type AgentSessionServices,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import type { RevisionDirectories } from "../../shared/plugins/revisionDirectories.js";
+import { extensionsNotLoaded } from "./resourceVersions.js";
 
 /** Structured logging boundary supplied by the session daemon. */
 export interface GlobalProviderBootstrapLogger {
@@ -230,12 +232,16 @@ function freezeProviderMutations(
  * `extensionPaths` are the host's extra extension files (a test stack's fixtures,
  * `HostContributions.extensionPaths`): sessions load them too, so the providers
  * they register must be in the baseline before it freezes.
+ *
+ * Prepare session copies only after Pi discovers, deduplicates and initializes its extensions in place.
+ * An independent retry of just one failed import could reverse the order of provider registrations.
  */
 export async function bootstrapAndFreezeGlobalExtensionProviders(
   runtime: ModelRuntime,
   agentDir: string,
   logger: GlobalProviderBootstrapLogger,
   extensionPaths: readonly string[] = [],
+  revisions?: RevisionDirectories,
 ): Promise<void> {
   const services = await loadGlobalExtensionServices(runtime, agentDir, extensionPaths);
   const providerIds = Object.freeze([...runtime.getRegisteredProviderIds()].sort());
@@ -243,11 +249,23 @@ export async function bootstrapAndFreezeGlobalExtensionProviders(
   freezeProviderMutations(runtime, logger, captureProviderConfigBaseline(runtime));
 
   for (const diagnostic of services.diagnostics) logBootstrapDiagnostic(logger, diagnostic);
-  for (const extensionError of services.resourceLoader.getExtensions().errors) {
-    logger.error(
-      { context: LOG_CONTEXT, error: extensionError.error },
-      "global extension failed during provider bootstrap",
-    );
+  const listed = services.resourceLoader.getExtensions();
+  const missing = extensionsNotLoaded(listed);
+  for (const item of listed.errors) {
+    const details = { context: LOG_CONTEXT, path: item.path, error: item.error };
+    if (missing.includes(item)) logger.error(details, "global extension failed during provider bootstrap");
+    else logger.warn(details, "global extension conflict during provider bootstrap");
+  }
+  if (revisions) {
+    const roots = new Set(listed.extensions.flatMap(({ sourceInfo }) =>
+      sourceInfo.origin === "package" && sourceInfo.scope === "user" && sourceInfo.baseDir !== undefined ? [sourceInfo.baseDir] : []));
+    for (const root of roots) {
+      try {
+        (await revisions.acquire(root)).release();
+      } catch (error) {
+        logger.warn({ context: LOG_CONTEXT, root, err: error }, "could not prepare a package for sessions");
+      }
+    }
   }
   logger.info(
     { context: LOG_CONTEXT, providerIds },

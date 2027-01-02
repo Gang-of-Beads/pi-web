@@ -36,6 +36,8 @@ export interface SessionServiceDependencyInput {
   serverFacts?: NonNullable<PiSessionServiceDependencies["serverFacts"]>;
   /** The folders a project rename is moving, shared with the terminals; omitted in tests that rename nothing. */
   folderHolds?: NonNullable<PiSessionServiceDependencies["folderHolds"]>;
+  /** The daemon's copies of installed packages; omitted in tests, whose copies go with the service. */
+  revisions?: NonNullable<PiSessionServiceDependencies["revisions"]>;
 }
 
 /**
@@ -69,5 +71,6 @@ export function sessionServiceDependencies(input: SessionServiceDependencyInput)
     ...(input.pluginBackgroundWork === undefined ? {} : { pluginBackgroundWork: input.pluginBackgroundWork }),
     ...(input.serverFacts === undefined ? {} : { serverFacts: input.serverFacts }),
     ...(input.folderHolds === undefined ? {} : { folderHolds: input.folderHolds }),
+    ...(input.revisions === undefined ? {} : { revisions: input.revisions }),
   };
 }

@@ -12,7 +12,7 @@ import type { ServerFactFeed } from "../../shared/plugins/serverFactChannel.js";
 import type { LiveResources } from "../sessions/liveResources.js";
 import { cwdPathsEqual } from "../workingDirectory.js";
 import { setWorkspacePlugin, workspacePolicy } from "./projectPluginPolicy.js";
-import { RevisionDirectories, type ModuleLease } from "../../shared/plugins/revisionDirectories.js";
+import type { ModuleLease, RevisionDirectories } from "../../shared/plugins/revisionDirectories.js";
 
 export interface WorkspaceSelection {
   projectId: string;
@@ -26,6 +26,7 @@ interface WorkspacePluginPorts {
   resources: () => LiveResources;
   runtime: Pick<CreateServerPluginRuntimeOptions, "logger" | "execFile" | "safeStart">;
   facts: ServerFactFeed;
+  revisions: RevisionDirectories;
   changed: () => void;
 }
 
@@ -66,7 +67,6 @@ const INACTIVE = "Workspace or session changed. Select it again.";
  * assets recheck the live owner and trust, not just the previous manifest.
  */
 export class WorkspacePlugins {
-  private readonly versions = new RevisionDirectories();
   private readonly bindings = new Map<string, Binding>();
   private tail = Promise.resolve();
   private stopped = false;
@@ -116,7 +116,7 @@ export class WorkspacePlugins {
         if (previous) await this.release(previous);
         return { plugins: [], entries: [], diagnostics: ["Project resources are not available to this session. Check trust and reload the session."] };
       }
-      const files = pinned ?? await WorkspaceSources.capture(root, this.ports.agentDir, this.versions);
+      const files = pinned ?? await WorkspaceSources.capture(root, this.ports.agentDir, this.ports.revisions);
       let generation: Generation;
       try {
         const policy = workspacePolicy(root);
@@ -289,7 +289,6 @@ export class WorkspacePlugins {
     this.stopped = true;
     await this.serial(async () => {
       for (const binding of this.bindings.values()) await this.release(binding);
-      await this.versions.dispose();
     });
   }
 

@@ -128,7 +128,7 @@ import { lastSessionActivityAt, sessionTreeLeafMatches } from "./sessionEntryAct
 import { LOCAL_HOLD_ID_PREFIX, OwnedPromptQueue, dataDirInboxLocation, entryKey, listWaitingInboxes, memoryInboxLocation, type OwnedQueueEntry, type QueuedCommand } from "./ownedPromptQueue.js";
 import { SessionFileReads } from "./sessionFileReads.js";
 import { RevisionDirectories } from "../../shared/plugins/revisionDirectories.js";
-import { ResourceVersions } from "./resourceVersions.js";
+import { extensionsNotLoaded, ResourceVersions } from "./resourceVersions.js";
 import { LiveResources } from "./liveResources.js";
 import { applyProviderSafeToolSchemas } from "./providerSafeToolSchema.js";
 import { buildTranscriptView } from "./subsessionTranscript.js";
@@ -1486,6 +1486,8 @@ export interface PiSessionServiceDependencies {
   serverFacts?: ServerFactReporter;
   /** Folders a project rename is moving: no session opens or starts inside one. Omitted, none is held. */
   folderHolds?: FolderHolds;
+  /** Where sessions load package code from. Omitted, from copies that go with this service. */
+  revisions?: RevisionDirectories;
   /**
    * Everything the host adds to what sessions receive - prompt sections and
    * unsupported-surface handling - as data. THE seam: a contribution added
@@ -1560,7 +1562,7 @@ export class PiSessionService implements SessionRouteService {
   /** Transcript heads by session manager, valid while its leaf is the one they were computed at. */
   private readonly transcriptHeads = new WeakMap<object, { leafId: string | null; head: TranscriptHead }>();
   private readonly sessionFiles = new SessionFileReads();
-  private readonly revisions = new RevisionDirectories();
+  private readonly revisions: RevisionDirectories;
   private readonly pendingSessionOpens = new Map<string, PendingSessionOpen>();
   private readonly creations = new SessionCreations();
   /** The phase a running startup last reported, so a joining repeat re-states it rather than a generic label. */
@@ -1764,6 +1766,7 @@ export class PiSessionService implements SessionRouteService {
       deps.unreadPublicationRetryDelayMs ?? DEFAULT_UNREAD_PUBLICATION_RETRY_MS,
     );
     this.unreadPublicationRetryDelayMs = this.unreadPublicationRetryInitialMs;
+    this.revisions = deps.revisions ?? new RevisionDirectories();
     this.createRuntime = deps.createRuntime ?? createDefaultRuntimeFactory(
       this.modelRuntime,
       this.revisions,
@@ -5212,12 +5215,12 @@ export class PiSessionService implements SessionRouteService {
       async () => {
         const verify = await this.resources.check(session);
         this.publishActivity(session, "reloading resources", "opening");
-        this.extensionStanding.get(session)?.clear();
-        this.extensionOrigins.forget();
         const priorGeneration = this.notificationGenerationBySession.get(session);
         let candidateGeneration: SessionNotificationGeneration | undefined;
         try {
-          session.resourceVersions?.guardReload(verify);
+          if (verify) await session.resourceVersions?.prepareReload(verify);
+          this.extensionStanding.get(session)?.clear();
+          this.extensionOrigins.forget();
           await session.reload({
             beforeSessionStart: () => {
               session.extensionBus?.forget();
@@ -5234,7 +5237,8 @@ export class PiSessionService implements SessionRouteService {
             this.publishNotificationMutations(this.notificationStore.commitReplacement(candidateGeneration));
           }
           candidateGeneration = undefined;
-          const errors = session.resourceLoader.getExtensions?.().errors ?? [];
+          const listed = session.resourceLoader.getExtensions?.();
+          const errors = listed === undefined ? [] : extensionsNotLoaded(listed);
           if (errors.length > 0) throw new Error(`Some extensions did not load: ${errors.map((item) => `${session.resourceVersions?.diagnostic(item.path) ?? item.path}: ${item.error}`).join("; ")}`);
           this.publishActivity(session, "resources reloaded", "idle");
           this.publishStatus(session);
@@ -5249,7 +5253,7 @@ export class PiSessionService implements SessionRouteService {
           this.publishStatus(session);
           throw error;
         } finally {
-          session.resourceVersions?.guardReload(undefined);
+          session.resourceVersions?.finishReload();
         }
       },
     );
